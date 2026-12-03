@@ -315,6 +315,7 @@ func (u *UI) messageMenuItems(c *model.Chat, m *model.Message) []menuItem {
 		add(menuItem{key: "copy", ic: icCopy, label: "Copy", run: func() { u.copyPhoto(m) }})
 	}
 	items = append(items, u.transcriptItems(m)...)
+	items = append(items, u.translationItems(m)...)
 	if canReact(c.ID, m) && !revoked {
 		add(menuItem{key: "react", ic: icReact, label: "React", run: func() { u.openPicker(pickReaction, m) }})
 	}

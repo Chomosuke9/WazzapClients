@@ -592,6 +592,16 @@ type Transcript struct {
 	Text  string // "" when no words were heard
 }
 
+// Translation is what a message's text was translated to on this computer.
+type Translation struct {
+	From, To string // the languages (internal/translate's codes)
+	// Of is a hash of the text translated: an edit makes it stale.
+	Of string
+	// Text is the translation, with the message's formatting and
+	// mentions; "" when it was found to be in another language already.
+	Text string
+}
+
 // MentionRef is an @mention in text to edit: the text shows "@" + Name,
 // and ID is who it notifies (a JID, or "@all", "@admin" or "@custom").
 type MentionRef struct {
@@ -2008,6 +2018,12 @@ type Backend interface {
 	// SetTranscript keeps a voice message's transcript. It can be called
 	// from any goroutine.
 	SetTranscript(chatID, id string, t Transcript)
+	// Translation returns what a message was translated to on this
+	// computer, or nil.
+	Translation(chatID, id string) *Translation
+	// SetTranslation keeps a message's translation. It can be called from
+	// any goroutine.
+	SetTranslation(chatID, id string, t Translation)
 	// MessageInfo returns who got and read one of your messages, and
 	// when. A ReceiptEvent for the message says it may have changed.
 	MessageInfo(m *Message) *MessageInfo

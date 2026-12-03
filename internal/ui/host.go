@@ -27,6 +27,7 @@ import (
 	"github.com/chomosuke9/wazzapclients/internal/notify"
 	"github.com/chomosuke9/wazzapclients/internal/remote"
 	"github.com/chomosuke9/wazzapclients/internal/transcribe"
+	"github.com/chomosuke9/wazzapclients/internal/translate"
 	"github.com/chomosuke9/wazzapclients/internal/ui/icon"
 )
 
@@ -60,6 +61,9 @@ type Options struct {
 	// TranscriptDir keeps what transcribes voice messages, once it
 	// downloads (transcripts.go). "" transcribes none.
 	TranscriptDir string
+	// TranslateDir keeps what translates messages, once it downloads
+	// (translations.go). "" translates none.
+	TranslateDir string
 	// WallpaperDir keeps the photos chosen as chat wallpapers.
 	WallpaperDir string
 	// Accounts lists the accounts linked on this computer, and Open opens
@@ -106,6 +110,9 @@ func Run(b model.Backend, o Options) error {
 	}
 	if o.TranscriptDir != "" && transcribe.Supported() {
 		speech = transcribe.New(o.TranscriptDir)
+	}
+	if o.TranslateDir != "" && translate.Supported() {
+		translator = translate.New(o.TranslateDir)
 	}
 	wallpaperDir = o.WallpaperDir
 	klipyAppKey, klipyAgent = o.KlipyKey, "WazzapClients/"+cmp.Or(o.Version, "dev")

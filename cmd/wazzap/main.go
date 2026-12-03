@@ -134,6 +134,7 @@ func main() {
 		EmojiDir:      filepath.Join(*dataDir, "emoji"),
 		WallpaperDir:  filepath.Join(*dataDir, "wallpapers"),
 		TranscriptDir: filepath.Join(*dataDir, "transcripts"),
+		TranslateDir:  filepath.Join(*dataDir, "translations"),
 		StallLog:      filepath.Join(*dataDir, "stalls.log"),
 		Accounts:      list,
 		Open:          open,
@@ -154,7 +155,7 @@ func main() {
 			opts.Headless.In = os.Stdin
 		}
 		// Nothing draws emojis: don't download their font.
-		opts.EmojiDir, opts.TranscriptDir = "", ""
+		opts.EmojiDir, opts.TranscriptDir, opts.TranslateDir = "", "", ""
 	}
 	if *demo {
 		opts.NotifyDir = demoDir

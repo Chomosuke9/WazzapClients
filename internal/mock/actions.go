@@ -614,6 +614,26 @@ func (b *Backend) SetTranscript(chatID, id string, t model.Transcript) {
 	b.transcripts[chatID+"/"+id] = t
 }
 
+// Translation implements model.Backend.
+func (b *Backend) Translation(chatID, id string) *model.Translation {
+	b.transcriptMu.Lock()
+	defer b.transcriptMu.Unlock()
+	if t, ok := b.translations[chatID+"/"+id]; ok {
+		return &t
+	}
+	return nil
+}
+
+// SetTranslation implements model.Backend.
+func (b *Backend) SetTranslation(chatID, id string, t model.Translation) {
+	b.transcriptMu.Lock()
+	defer b.transcriptMu.Unlock()
+	if b.translations == nil {
+		b.translations = map[string]model.Translation{}
+	}
+	b.translations[chatID+"/"+id] = t
+}
+
 // MessageInfo makes up when the people a message went to got and read it,
 // in step with its ticks: a minute or two apart, after it was sent.
 func (b *Backend) MessageInfo(m *model.Message) *model.MessageInfo {

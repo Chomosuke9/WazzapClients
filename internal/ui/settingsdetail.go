@@ -121,6 +121,8 @@ var settingsViews = map[string]struct {
 	"commands":       {settingExtras, "commands"},
 	"transcripts":    {settingChats, "transcripts"},
 	"transcriptlang": {settingChats, "transcriptlang"},
+	"translations":   {settingChats, "translations"},
+	"translateto":    {settingChats, "translateto"},
 	"help":           {settingHelp, ""},
 	"videovoice":     {settingMedia, ""},
 	"microphone":     {settingMedia, "mic"},
@@ -160,7 +162,7 @@ func (u *UI) openSettingsSub(sub string) {
 // when something changed (stale), since prefs are read from the database.
 func (u *UI) settingsRows() []settingsSection {
 	s := &u.settings
-	if s.stale || s.page == nil || u.transcriptPageStale() {
+	if s.stale || s.page == nil || u.transcriptPageStale() || u.translatePageStale() {
 		s.page, s.stale = u.settingsPage(), false
 	}
 	return s.page
@@ -184,6 +186,8 @@ func (u *UI) settingsBack() {
 		u.openSettingsSub("emoji")
 	case s.sub == "transcriptlang":
 		u.openSettingsSub("transcripts")
+	case s.sub == "translateto":
+		u.openSettingsSub("translations")
 	case s.sub != "":
 		u.openSettingsSub("")
 	default:
@@ -241,6 +245,10 @@ func settingsSubTitle(sub string) string {
 		return "Transcripts"
 	case "transcriptlang":
 		return "Transcript language"
+	case "translations":
+		return "Translations"
+	case "translateto":
+		return "Translate to"
 	case "advanced":
 		return "Advanced"
 	case "emoji":
@@ -300,6 +308,10 @@ func (u *UI) settingsSubPage(sub string) []settingsSection {
 		return u.transcriptSettings()
 	case "transcriptlang":
 		return u.transcriptLangSettings()
+	case "translations":
+		return u.translationSettings()
+	case "translateto":
+		return u.translateToSettings()
 	case "advanced":
 		return u.advancedSettings()
 	case "emoji":
@@ -382,6 +394,9 @@ func (u *UI) categoryPage(k int) []settingsSection {
 		}
 		if rows := u.transcriptRows(); rows != nil {
 			secs = append(secs, settingsSection{title: "Voice messages", rows: rows})
+		}
+		if rows := u.translationRows(); rows != nil {
+			secs = append(secs, settingsSection{title: "Translations", rows: rows})
 		}
 		return secs
 	case settingAppearance:

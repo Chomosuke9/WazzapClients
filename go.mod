@@ -7,8 +7,11 @@ require (
 	github.com/dop251/goja v0.0.0-20261122185237-35fdc4b88e39
 	github.com/go-text/typesetting v0.3.5
 	github.com/godbus/dbus/v5 v5.2.4
+	github.com/jerbob92/wazero-emscripten-embind v1.5.2
 	github.com/polymorfa/hypermeow v0.0.0-20261121205317-6e3f26d9b53f
+	github.com/slavabobik/fasttext v0.1.0
 	github.com/tc-hib/winres v0.3.1
+	github.com/tetratelabs/wazero v1.12.0
 	golang.org/x/exp v0.0.0-20261124000051-d6646c509b6d
 	golang.org/x/image v0.48.0
 	golang.org/x/net v0.63.0

@@ -937,6 +937,11 @@ func (u *UI) layoutMeta(gtx C, m *model.Message, col color.NRGBA, tickCol *color
 			layout.Rigid(u.label(12.5, "Edited", col).Layout),
 			layout.Rigid(layout.Spacer{Width: 4}.Layout))
 	}
+	if s := u.translateMeta(m); s != "" {
+		children = append(children,
+			layout.Rigid(u.label(12.5, s, col).Layout),
+			layout.Rigid(layout.Spacer{Width: 4}.Layout))
+	}
 	children = append(children, layout.Rigid(u.label(12.5, m.Time.Format("15:04"), col).Layout))
 	// A channel's updates have no receipts: only one still going shows.
 	if m.FromMe && m.Kind != model.KindDeleted &&
@@ -1163,6 +1168,9 @@ func (u *UI) layoutBubble(gtx C, c *model.Chat, m *model.Message, tail bool, max
 		if m.Media == model.MediaVoice {
 			text = "Voice message · " + mediaLabel(m)
 		}
+	}
+	if lead == nil && !voCard {
+		text = u.shownText(m, text) // its translation, when it shows one
 	}
 	var att part // document card or audio player
 	if hasAttachment(m) {

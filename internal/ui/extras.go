@@ -61,6 +61,7 @@ func (u *UI) loadExtras() {
 		}
 	}
 	u.loadTranscripts()
+	u.loadTranslations()
 	u.loadUserCommands()
 	// A window opening in ghost mode shows it at once.
 	u.ghostFx.bar.snap(u.ghostMode())

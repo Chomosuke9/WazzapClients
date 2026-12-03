@@ -63,6 +63,8 @@ var bundled = []struct {
 		[]string{"internal/ui/LICENSE-ayu"}},
 	{"gioui.org/x/styledtext", "https://git.sr.ht/~eliasnaur/gio-x", "copied and modified",
 		[]string{"internal/ui/styledtext/LICENSE"}},
+	{"gobergamot", "https://github.com/KSpaceer/gobergamot", "Bergamot's Go bindings, copied and cut down (the WASM they run downloads)",
+		[]string{"internal/translate/bergamot/LICENSE"}},
 }
 
 // notes says how a module is used, where that matters.

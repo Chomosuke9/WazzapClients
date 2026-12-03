@@ -274,6 +274,7 @@ func (u *UI) infoRows(gtx C, c *model.Chat, info *model.ChatInfo) []layout.Widge
 		item("disappearing", listItem{glyph: disappearingIcon, title: "Disappearing messages", sub: disappearing}),
 		item("privacy", listItem{ic: icShield, title: "Restricted chat", sub: onOff(info.LimitSharing)}),
 		u.infoTranscriptRow(c.ID),
+		u.infoTranslateRow(c.ID),
 	)
 	admin := u.isAdminIn(info)
 	if admin {

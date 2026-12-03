@@ -656,6 +656,26 @@ Gotchas already found in the pinned version (v0.10.x):
   Opus, so ffmpeg makes a WAV. Its paths are relative to its own folder (a Windows profile's
   accents), and `-of -` sends its JSON to stdout, which escapes only quotes and backslashes.
   A long one is cut to three lines by the shaper (`cutTranscript`), as on phones, not by "Read more".
+- Translations are made on this computer too (`internal/translate`), with Firefox's models
+  (Mozilla's Remote Settings, pinned by SHA-256 in the generated `models_gen.go`:
+  `go generate ./internal/translate` for newer ones) run by Bergamot compiled to WASM
+  (KSpaceer/gobergamot's build, downloaded and pinned; its Go bindings are copied into
+  `internal/translate/bergamot`) in wazero: no cgo, no program. Every pair has English on one
+  side, and others go through it (`TranslateViaPivoting`). wazero's own allocator keeps WASM
+  memory in a Go slice it copies at every growth (a model's 433 MB peaked at 1.5 GB), so it's
+  mapped outside the heap (`mem_*.go`, `experimental.WithMemoryAllocator`), where untouched
+  pages cost nothing (~250 MB resident), and the runtime closes after a minute idle. fastText's
+  `lid.176.ftz` (Firefox's, through slavabobik/fasttext) tells a message's language; casual
+  Indonesian reads as Malay or Javanese as often, so a language's score counts its kin's. A
+  message goes line by line as HTML: formatting as tags, and mentions, links and code as
+  numbered spans holding an X, whose original takes their place after (`toHTML`, `fromHTML`).
+  Bergamot moved words into or out of spans that held them, and around empty ones it dropped
+  words and spaces. A chat translating automatically does so only once its languages are
+  downloaded: nothing downloads unasked. Detect language (`translate.Auto`, the dialog's
+  default) finds each message's language (`sourceLang`): the likeliest when it's at least
+  half likely, or else the likeliest of the languages downloaded, as a chat's own are, when
+  it beats the language translated into. One in a language that isn't here shows as it is,
+  unstored, until the chat opens again.
 - `widget.Clickable.Layout` reads and drops the clicks nobody has asked about yet.
   Check `Clicked` before laying the button out (the title bar's privacy button).
 - Many buttons act on their click while they're laid out, after parts of the window
@@ -772,7 +792,10 @@ internal/ui/       Gio UI: login/QR, nav rail, pages (chats, status, channels, c
                    in draft.go;
                    document cards and the voice/audio player in files.go; voice messages' transcripts
                    (the Transcribe link under the player, why there may be none, a chat's language, their
-                   page in Settings > Chats; on unless turned off, but nothing downloads unasked) in transcripts.go; recording a voice
+                   page in Settings > Chats; on unless turned off, but nothing downloads unasked) in transcripts.go;
+                   messages' translations (a message's menu's Translate and Show original, "Translated"
+                   by the time, a chat's languages and Translate automatically in a dialog from its menu
+                   and info, Settings > Chats > Translations) in translations.go; recording a voice
                    message (the composer's mic: the recording bar, pause and play back, send)
                    in voicerec.go; polls (voting by
                    clicking an option), maps, shared contacts and events as cards in bubbles
@@ -975,6 +998,7 @@ internal/wa/       hypermeow backend: pairing, events, SQLite message store, nam
                    avatars' timer badge) in timer.go; chats' themes set for everyone
                    (CHAT_THEME_SETTING, their photos in <data>/chat-themes) in chattheme.go;
                    voice messages' transcripts (wz_transcripts) in transcripts.go;
+                   messages' translations (wz_translations) in translations.go;
                    channels' details and suggestions (wz_channels) in channels.go, their posts,
                    reaction counts, live updates and actions in channelposts.go;
                    the links only the server resolves (channels, business messages,
@@ -1020,6 +1044,9 @@ internal/record/   records voice messages: the microphone (winmm's waveIn throug
                    encodes it to OGG Opus to send. -demo records a made-up voice (Demo)
 internal/transcribe/ turns voice messages into text with whisper.cpp, which downloads (with the
                    model chosen) once the first Transcribe is agreed to, into <data>/transcripts
+internal/translate/ translates messages on this computer: Firefox's models in Bergamot's WASM, run
+                   by wazero (bergamot/), and fastText's language identification (detect.go). A
+                   language downloads, once a translation of it is agreed to, into <data>/translations
 internal/klipy/    searches KLIPY's GIFs (trending, search, the share count) and downloads
                    their media, for the picker's GIF tab
 internal/linkpreview/ reads a page's Open Graph tags (or title) for the preview of a link you
@@ -1277,6 +1304,8 @@ go run ./cmd/screenshot -compare info.png -crop 0,0,795,1597 -win 2560,1600 -rig
 # custom mentions: mentions (a group's page), custommention, newmention (its name's error), custompick (the picker offering them), mentionpeople (a message's custom mention clicked: its people);
 # privatemention (the picker in a private chat: -ochat rina); voice messages' transcripts: transcripts (in each of their states: -ochat work), transcriptwhy,
 # transcriptlang (a chat's language), transcriptinfo (its row in the chat's info), transcriptsettings;
+# translations: translated (messages translated, kept as they came and translating: -ochat work),
+# translate and translatepick (a chat's translation dialog, and its languages), translateinfo, translatesettings;
 # a group's info being edited: groupname, groupdesc, groupphoto (its picture's menu); descmore (a long description cut with Read more); statusmore, statuscaption, statuswhole (a long text status and caption, and the caption shown whole); picview (the chat's picture, big); the list column listwide, listnarrow, listhidden; the send view: tray, sendedit, sendcrop, sendfilter, senddoc, sendslash (the command picker over the caption), with
 # WAZZAP_DEMO_PHOTO=<a photo> to edit) into <out>/overlay-<name>.png:
 go run ./cmd/screenshot -overlay msgmenu -at 700,300 -out /tmp/shots

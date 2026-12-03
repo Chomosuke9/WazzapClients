@@ -189,8 +189,9 @@ type UI struct {
 	replies                 repliesPopup   // the replies to an announcement (replies.go)
 	dialog                  dialogState
 	picker                  emojiPicker
-	gifs                    gifSearch   // the picker's GIF tab (gifs.go)
-	transcripts             transcripts // voice messages' (transcripts.go)
+	gifs                    gifSearch    // the picker's GIF tab (gifs.go)
+	transcripts             transcripts  // voice messages' (transcripts.go)
+	translations            translations // messages' (translations.go)
 	viewer                  mediaViewer
 	picView                 picView // a profile picture shown big (photoview.go)
 	toastMsg                toastState
@@ -458,6 +459,9 @@ func (u *UI) Start(notify func()) {
 	}
 	if speech != nil {
 		speech.SetNotify(notify)
+	}
+	if translator != nil {
+		translator.SetNotify(notify)
 	}
 	u.setChats(u.backend.Chats())
 	u.loadLists()
@@ -1332,6 +1336,7 @@ func (u *UI) escape() {
 // applyEvents drains the backend queue into UI state.
 func (u *UI) applyEvents() {
 	u.takeTranscripts()
+	u.takeTranslations()
 	for _, ev := range u.backend.Poll() {
 		switch e := ev.(type) {
 		case model.ConnEvent:
@@ -1699,6 +1704,10 @@ func (u *UI) applyReceipt(e model.ReceiptEvent) {
 // "transcripts" shows a voice message's transcript in each of its states
 // (-ochat work), "transcriptwhy" why there may be none, "transcriptlang" a
 // chat's language, "transcriptinfo" its row in the chat's info and "transcriptsettings" the settings.
+// "translated" shows messages translated, kept as they came and
+// translating (-ochat work), "translate" a chat's translation dialog,
+// "translatepick" its list of languages, "translateinfo" its row in the
+// chat's info and "translatesettings" the settings.
 // "graywarning" opens the acknowledgment for Keep deleted messages.
 // Menus open at (x, y) px in content coordinates.
 func (u *UI) ShowOverlay(name string, x, y int) {
@@ -2496,6 +2505,22 @@ func (u *UI) ShowOverlay(name string, x, y int) {
 			u.applyEvents()
 		case "transcriptsettings":
 			u.ShowPage("transcripts")
+		}
+	case "translated", "translate", "translatepick", "translateinfo", "translatesettings":
+		u.demoTranslations()
+		switch name {
+		case "translate", "translatepick":
+			u.openTranslateDialog(u.selected.ID, nil)
+			if name == "translatepick" {
+				u.dialog.translate.picking = "from"
+			}
+			u.dialog.anim.snap(true)
+		case "translateinfo":
+			u.openInfo(u.selected.ID)
+			u.info.anim.snap(true)
+			u.applyEvents()
+		case "translatesettings":
+			u.ShowPage("translations")
 		}
 	case "mentions", "custommention", "newmention", "custompick", "mentionpeople":
 		// Custom mentions: a group's page, one being edited, a new one, the

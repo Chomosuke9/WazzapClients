@@ -40,6 +40,7 @@ const (
 	dialogSync       // the history sync's progress (syncprogress.go)
 	dialogLockCode   // Chat lock's secret code (chatlock.go)
 	dialogPollOption // adding an option to a poll (polladd.go)
+	dialogTranslate  // a chat's translations: its language, automatically (translations.go)
 )
 
 type dialogButton struct {
@@ -110,6 +111,7 @@ type dialogState struct {
 	versions []model.Version
 
 	transcriptOf string            // dialogTranscript's chat
+	translate    translateDialog   // dialogTranslate's
 	shortcuts    []settingsSection // dialogShortcuts'
 }
 
@@ -246,6 +248,8 @@ func (u *UI) layoutDialog(gtx C) {
 		panel = record(gtx, u.lockCodePanel)
 	case dialogPollOption:
 		panel = record(gtx, u.pollOptionPanel)
+	case dialogTranslate:
+		panel = record(gtx, u.translatePanel)
 	}
 	x, y := (sz.X-panel.size.X)/2, (sz.Y-panel.size.Y)/2
 	r := gtx.Dp(16)

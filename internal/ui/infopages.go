@@ -640,6 +640,9 @@ func (u *UI) infoChatActions(gtx C, c *model.Chat, info *model.ChatInfo) {
 	if clicked("transcripts") {
 		u.openInfoSub(infoTranscripts)
 	}
+	if clicked("translate") {
+		u.openTranslateDialog(c.ID, nil)
+	}
 	if clicked("theme") {
 		u.openChatTheme(chat)
 	}

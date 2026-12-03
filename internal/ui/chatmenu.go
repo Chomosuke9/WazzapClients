@@ -49,6 +49,9 @@ func (u *UI) convMenuItems(c *model.Chat) []menuItem {
 	}
 	add(menuItem{key: "search", ic: icSearch, label: "Search", run: u.openChatSearch})
 	add(menuItem{key: "select", ic: icCheckBox, label: "Select messages", run: u.startSelectNone})
+	if u.translationsOn() {
+		add(menuItem{key: "translate", ic: icTranslate, label: "Translate messages", run: func() { u.openTranslateDialog(id, nil) }})
+	}
 	if !c.Self || c.Muted {
 		add(u.muteRow(c))
 	}

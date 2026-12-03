@@ -97,6 +97,7 @@ var (
 	icCampaign      = icon.CampaignFill
 	icInfo          = icon.Info
 	icPublic        = icon.Public
+	icTranslate     = icon.Translate
 	icLiveHelp      = icon.LiveHelp
 	icSort          = icon.Sort
 

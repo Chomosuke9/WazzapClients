@@ -70,6 +70,9 @@ type Backend struct {
 	// transcriptMu guards them.
 	transcripts  map[string]model.Transcript
 	transcriptMu sync.Mutex
+	// translations are messages' translations, by chat and message ID;
+	// transcriptMu guards them too.
+	translations map[string]model.Translation
 	packs        packs // sticker packs opened and added (packs.go)
 
 	// Running as a background account (see background.go).

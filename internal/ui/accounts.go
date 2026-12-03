@@ -33,7 +33,7 @@ var appPrefs = append([]string{prefTheme, prefAccent, prefScheme, prefSchemeAcce
 	prefPrivacy, prefPrivacyToggle, prefNoCapture, prefVolume, prefVoiceRate, prefEmojiStyle, prefEmojiStill,
 	prefKlipy, prefKlipyKey, prefKlipyID, prefKlipyFavs, prefAutoUpdate, prefEmojiTone, prefAppLock, prefAppLockAfter,
 	prefRemote, prefRemoteToken, prefRemoteAll, prefRemotePort, prefPhotoQuality, prefUserCommands,
-	prefTranscripts, prefTranscriptLang, prefTranscriptModel}, append(perfPrefs, stickerPrefs...)...)
+	prefTranscripts, prefTranscriptLang, prefTranscriptModel, prefTranslations, prefTranslateTo}, append(perfPrefs, stickerPrefs...)...)
 
 // accountRow is an account in the switcher.
 type accountRow struct {
