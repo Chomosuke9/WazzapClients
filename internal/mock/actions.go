@@ -243,7 +243,7 @@ func (b *Backend) KeepInChat(m *model.Message, keep bool) {
 	b.update(m, func(x *model.Message) { x.Kept = keep })
 }
 
-func (b *Backend) SaveMedia(*model.Message) {
+func (b *Backend) SaveMedia(...*model.Message) {
 	b.emit(model.NoticeEvent{Text: "Demo mode doesn't save files."})
 }
 

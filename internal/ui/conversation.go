@@ -731,7 +731,7 @@ func (u *UI) layoutMessageRow(gtx C, c *model.Chat, r convRow, maxW, margin int)
 			u.openMessageMenu(m)
 		}
 		// A double click on the text selects a word instead.
-		if double && m.Kind != model.KindDeleted && m.Revoked.IsZero() && (u.textSel.id != m.ID || u.textSel.clicks < 2) && u.sendBlocked(c) == "" {
+		if double && m.Kind != model.KindDeleted && (u.textSel.id != m.ID || u.textSel.clicks < 2) && u.sendBlocked(c) == "" {
 			u.startReply(m)
 		}
 		chev := u.btn("chev:" + m.ID)

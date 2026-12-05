@@ -275,8 +275,12 @@ func (u *UI) messageMenuItems(c *model.Chat, m *model.Message) []menuItem {
 		add(menuItem{key: "delete", ic: icDelete, label: "Delete", run: func() { u.confirmDelete([]*model.Message{m}) }})
 		return items
 	}
+	if ms := u.albumOf(c, m); len(ms) > 1 {
+		return u.albumMenuItems(c, ms)
+	}
 	deleted := m.Kind == model.KindDeleted
-	// A message kept after its sender deleted it is gone for everyone else.
+	// A message kept after its sender deleted it is gone for everyone else,
+	// but can still be replied to: the reply quotes what it said.
 	revoked := !m.Revoked.IsZero()
 	if m.FromMe && !deleted && !isChannelID(c.ID) && m.Receipt != model.Pending && m.Receipt != model.Failed {
 		add(menuItem{key: "info", ic: icInfo, label: "Message info", run: func() { u.openMsgInfo(m) }})
@@ -284,17 +288,8 @@ func (u *UI) messageMenuItems(c *model.Chat, m *model.Message) []menuItem {
 	if m.CanEdit(u.now()) && (!isChannelID(c.ID) || u.ownsChannel(c.ID)) && u.sendBlocked(c) == "" {
 		add(menuItem{key: "edit", ic: icEdit, label: "Edit", run: func() { u.startEdit(m) }})
 	}
-	if !deleted && !revoked && !isChannelID(c.ID) && u.sendBlocked(c) == "" {
-		if ms := u.albumOf(c, m); ms != nil {
-			what := "photo"
-			if m.Media == model.MediaVideo {
-				what = "video"
-			}
-			add(menuItem{key: "reply", ic: icReply, label: "Reply", run: func() { u.startReply(wholeAlbum(ms)) }})
-			add(menuItem{key: "replyone", ic: icReply, label: "Reply to this " + what, run: func() { u.startReply(m) }})
-		} else {
-			add(menuItem{key: "reply", ic: icReply, label: "Reply", run: func() { u.startReply(m) }})
-		}
+	if !deleted && !isChannelID(c.ID) && u.sendBlocked(c) == "" {
+		add(menuItem{key: "reply", ic: icReply, label: "Reply", run: func() { u.startReply(m) }})
 	}
 	if u.announcementsOf(c) != nil && u.takesReplies(m) {
 		label := "Reply to announcement"
@@ -624,7 +619,7 @@ func (u *UI) layoutCtxMenu(gtx C) {
 	defer pushPopup(gtx, v, origin).Pop()
 	menu.at(gtx, pos.X, pos.Y)
 	if reactH > 0 {
-		u.layoutReactionBar(gtx, m.msg, image.Pt(pos.X+menu.size.X/2, pos.Y-gtx.Dp(7)))
+		u.layoutReactionBar(gtx, u.reactTarget(m.msg), image.Pt(pos.X+menu.size.X/2, pos.Y-gtx.Dp(7)))
 	}
 	u.layoutSubmenu(gtx, image.Rectangle{Min: pos, Max: pos.Add(menu.size)})
 }

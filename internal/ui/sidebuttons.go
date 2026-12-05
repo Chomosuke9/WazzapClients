@@ -228,5 +228,5 @@ func (u *UI) layoutReactMenu(gtx C) {
 		top.Y = m.at.Y + off + gtx.Dp(43)
 	}
 	defer pushPopup(gtx, v, m.at).Pop()
-	u.layoutReactionBar(gtx, m.msg, top)
+	u.layoutReactionBar(gtx, u.reactTarget(m.msg), top)
 }

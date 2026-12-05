@@ -4,6 +4,7 @@ import (
 	"image"
 	"slices"
 	"strconv"
+	"strings"
 
 	"gioui.org/layout"
 	"gioui.org/op"
@@ -16,9 +17,12 @@ import (
 // show as one bubble, a grid of up to four tiles; from five on, the fourth
 // is covered by "+N" for it and the rest, and the viewer pages through all
 // of them. Their captions (usually one picture's, the first) go under the
-// grid. Each picture keeps its own menu and selection, from its tile or
-// its caption; a reply from there is to the whole album, unless the menu's
-// "Reply to this photo" is picked.
+// grid. As on WhatsApp's phones, the album is one message to act on: its
+// menu (from any tile, caption or the bubble) and the buttons beside it
+// reply to it, react to it and pin it by the album's own message ID (the
+// albumMessage, whose reactions and pin show on its first picture), and
+// forward, star, keep, download and delete all its pictures. One picture
+// alone is acted on from the viewer.
 
 // albumMember reports whether m shows in its album's grid.
 func albumMember(m *model.Message) bool {
@@ -109,6 +113,95 @@ func wholeAlbum(ms []*model.Message) *model.Message {
 	return &whole
 }
 
+// reactTarget is what reacting to m reacts to: the whole album m is a
+// picture of in the open chat's grid, or m.
+func (u *UI) reactTarget(m *model.Message) *model.Message {
+	if m == nil || m.Whole != nil {
+		return m
+	}
+	if ms := u.albumOf(u.selected, m); len(ms) > 1 {
+		return wholeAlbum(ms)
+	}
+	return m
+}
+
+// albumMenuItems is the menu of an album, ms its pictures: like a
+// message's, for all of them.
+func (u *UI) albumMenuItems(c *model.Chat, ms []*model.Message) []menuItem {
+	b := u.backend
+	m0 := ms[0]
+	whole := wholeAlbum(ms)
+	var items []menuItem
+	add := func(it menuItem) { items = append(items, it) }
+	revoked := !m0.Revoked.IsZero()
+	every := func(f func(m *model.Message)) func() {
+		return func() {
+			for _, m := range ms {
+				f(m)
+			}
+		}
+	}
+	if m0.FromMe && !isChannelID(c.ID) && m0.Receipt != model.Pending && m0.Receipt != model.Failed {
+		add(menuItem{key: "info", ic: icInfo, label: "Message info", run: func() { u.openMsgInfo(m0) }})
+	}
+	if !isChannelID(c.ID) && u.sendBlocked(c) == "" {
+		add(menuItem{key: "reply", ic: icReply, label: "Reply", run: func() { u.startReply(whole) }})
+	}
+	if c.IsGroup && !m0.FromMe && m0.SenderID != "" {
+		add(menuItem{key: "private", ic: icReplyPrivate, label: "Reply privately", run: func() { u.replyPrivately(whole) }})
+		add(menuItem{key: "dm", ic: icChats, label: "Message " + shortName(plainText(m0.Sender)), run: func() { u.openDirect(m0.SenderID, m0.Sender) }})
+	}
+	var captions []string
+	for _, m := range ms {
+		if t := plainText(m.Text); t != "" {
+			captions = append(captions, t)
+		}
+	}
+	if len(captions) > 0 {
+		add(menuItem{key: "copy", ic: icCopy, label: "Copy", run: func() { u.copyText(stripIsolates(strings.Join(captions, "\n"))) }})
+	}
+	if canReact(c.ID, m0) && !revoked {
+		add(menuItem{key: "react", ic: icReact, label: "React", run: func() { u.openPicker(pickReaction, whole) }})
+	}
+	add(menuItem{key: "save", ic: icDownload, label: "Download", run: func() {
+		b.SaveMedia(slices.DeleteFunc(slices.Clone(ms), func(m *model.Message) bool { return !canSave(m) })...)
+	}})
+	add(menuItem{key: "forward", ic: icForward, label: "Forward", run: func() { u.openForward(ms) }})
+	if !isChannelID(c.ID) && !revoked {
+		if slices.ContainsFunc(ms, func(m *model.Message) bool { return m.Pinned }) {
+			add(menuItem{key: "pin", ic: icPin, label: "Unpin", run: func() { b.PinMessage(whole, 0) }})
+		} else {
+			add(menuItem{key: "pin", ic: icPin, label: "Pin", run: func() { u.openPinMenu(whole) }})
+		}
+	}
+	if !slices.ContainsFunc(ms, func(m *model.Message) bool { return !m.Starred }) {
+		add(menuItem{key: "star", ic: icStar, label: "Unstar", run: every(func(m *model.Message) { b.Star(m, false) })})
+	} else {
+		add(menuItem{key: "star", ic: icStar, label: "Star", run: every(func(m *model.Message) {
+			if !m.Starred {
+				b.Star(m, true)
+			}
+		})})
+	}
+	if !revoked && !isChannelID(c.ID) && u.sendBlocked(c) == "" {
+		if slices.ContainsFunc(ms, func(m *model.Message) bool { return m.Kept }) {
+			add(menuItem{key: "keep", ic: icKeep, label: "Unkeep", run: every(func(m *model.Message) {
+				if m.Kept {
+					b.KeepInChat(m, false)
+				}
+			})})
+		} else if m0.Disappears || c.Disappearing > 0 {
+			add(menuItem{key: "keep", ic: icKeep, label: "Keep in chat", run: every(func(m *model.Message) { b.KeepInChat(m, true) })})
+		}
+	}
+	add(menuItem{divider: true})
+	if !m0.FromMe && !isChannelID(c.ID) {
+		add(menuItem{key: "report", ic: icThumbDown, label: "Report", run: func() { u.confirmReport(c, m0) }})
+	}
+	add(menuItem{key: "delete", ic: icDelete, label: "Delete", run: func() { u.confirmDelete(ms) }})
+	return items
+}
+
 // albumOf returns the pictures of the open chat's grid that m is in, or
 // nil.
 func (u *UI) albumOf(c *model.Chat, m *model.Message) []*model.Message {
@@ -195,11 +288,20 @@ func (u *UI) layoutAlbumRow(gtx C, c *model.Chat, r convRow, maxW, margin int) D
 	if !sel {
 		// A double click on the album or beside it replies to all of it.
 		// On a caption's words it selects one instead.
-		_, _, double := u.pressArea(gtx, hoverKey, image.Rect(-margin, 0, w+margin, h))
+		right, at, double := u.pressArea(gtx, hoverKey, image.Rect(-margin, 0, w+margin, h))
 		words := u.textSel.clicks >= 2 && slices.ContainsFunc(ms, func(m *model.Message) bool { return m.ID == u.textSel.id })
 		if double && !words && u.sendBlocked(c) == "" {
 			u.startReply(wholeAlbum(ms))
 		}
+		if right && at.In(image.Rect(x, 0, x+bubble.size.X, h)) && !u.ctx.isOpen() {
+			// Anywhere on the bubble: the tiles and captions open it too.
+			u.openMessageMenu(m0)
+		}
+		// Forward and React beside it (sidebuttons.go), for all of it.
+		st := op.Offset(image.Pt(x, 0)).Push(gtx.Ops)
+		hovered, side := u.sideHover(gtx, c, m0, bubble.size, x, w, margin, true)
+		u.layoutSideButtons(gtx, m0, side, bubble.size, hovered || u.hovered[hoverKey])
+		st.Pop()
 		for i, tr := range tiles {
 			u.albumTile(gtx, ms[i], tr.Add(image.Pt(x, 0)))
 		}
@@ -226,7 +328,7 @@ func (u *UI) layoutAlbumRow(gtx C, c *model.Chat, r convRow, maxW, margin int) D
 func (u *UI) albumTile(gtx C, m *model.Message, tr image.Rectangle) {
 	defer op.Offset(tr.Min).Push(gtx.Ops).Pop()
 	sz := tr.Size()
-	hovered := u.hoverArea(gtx, m.ID, sz)
+	hovered := u.hoverArea(gtx, "tile:"+m.ID, sz)
 	if u.rightClick(gtx, m.ID, sz) {
 		u.openMessageMenu(m)
 	}

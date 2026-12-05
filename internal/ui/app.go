@@ -1675,7 +1675,7 @@ func (u *UI) applyReceipt(e model.ReceiptEvent) {
 }
 
 // ShowOverlay opens a menu, picker or dialog for screenshots: "chatmenu",
-// "mute", "lists", "msgmenu", "reactbar" (a hovered message's React button's), "stickermenu" (a received sticker's), "outmenu" (your last message's),
+// "mute", "lists", "msgmenu", "albummenu" (the first album's: -ochat family), "reactbar" (a hovered message's React button's), "stickermenu" (a received sticker's), "outmenu" (your last message's),
 // "keptmenu" (a message kept in the chat), "report" (Report's question for the last message received), "emoji", "sticker", "gifs" (the GIF tab with demo results), "viewer", "forward", "reply", "replyphoto" (a reply to a photo), "linkpreview" (a link's preview
 // over the composer) and "linkloading" (the card while it loads), "delete", "select", "edit" (your last message in the composer to edit), "recording" (a voice message
 // being recorded) and "recordingpaused" (paused, to play back), "edits" (an edited message's Edit history), "listpick" (a bot's list of choices: -ochat shop), "msginfo" (your last message's Message info), "votes" (the
@@ -1837,6 +1837,15 @@ func (u *UI) ShowOverlay(name string, x, y int) {
 	case "msgmenu":
 		if lastIn != nil {
 			u.openMessageMenu(lastIn)
+		}
+	case "albummenu":
+		// The chat's first album's menu, from its second picture.
+		for _, m := range u.msgs {
+			if ms := u.albumOf(u.selected, m); len(ms) > 1 {
+				u.jumpTo(ms[0].ID)
+				u.openMessageMenu(ms[1])
+				break
+			}
 		}
 	case "reactbar":
 		if lastIn != nil {

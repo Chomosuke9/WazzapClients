@@ -2041,9 +2041,10 @@ type Backend interface {
 	// MessageInfo returns who got and read one of your messages, and
 	// when. A ReceiptEvent for the message says it may have changed.
 	MessageInfo(m *Message) *MessageInfo
-	// SaveMedia saves a message's picture or file to the Downloads folder
-	// in the background; a NoticeEvent reports the result.
-	SaveMedia(m *Message)
+	// SaveMedia saves messages' pictures or files (one, or an album's) to
+	// the Downloads folder in the background; a NoticeEvent reports the
+	// result.
+	SaveMedia(ms ...*Message)
 	// OpenMedia opens a video, voice message, audio file or document with
 	// the system's app for it, downloading it first in the background; a
 	// NoticeEvent reports failures.

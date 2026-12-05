@@ -207,9 +207,7 @@ func (u *UI) galleryUpdate(gtx C) {
 			g.selecting, g.picked = false, nil
 		}
 		if u.btn("gal:save").Clicked(gtx) {
-			for _, m := range picked {
-				u.backend.SaveMedia(m)
-			}
+			u.backend.SaveMedia(picked...)
 			g.selecting, g.picked = false, nil
 		}
 		if u.btn("gal:delete").Clicked(gtx) {

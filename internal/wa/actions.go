@@ -3,6 +3,7 @@ package wa
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -758,7 +759,25 @@ func (b *Backend) React(m *model.Message, emoji string) {
 	}
 	_ = b.store.putReaction(b.ctx, b.db, m.ChatID, m.ID, reaction{who: meVoter, ts: b.sendTime().UnixMilli(), emoji: emoji})
 	b.emitMessage(m.ChatID, m.ID)
-	msg := cli.BuildReaction(jid, b.senderOf(m), m.ID, emoji)
+	// A whole album is reacted to by its own message's ID, as phones do;
+	// its reactions show on its first picture (albumTarget). Taking one
+	// back from that picture goes to both, since either may hold it.
+	targets := []string{m.ID}
+	if m.Album != "" && (m.Whole != nil || emoji == "" && b.albumTarget(b.ctx, m.ChatID, m.Album) == m.ID) {
+		targets = []string{m.Album}
+		if emoji == "" {
+			targets = append(targets, m.ID)
+		}
+	}
+	for _, id := range targets {
+		b.sendReaction(cli, jid, m, id, emoji)
+	}
+}
+
+// sendReaction sends emoji as your reaction to message id of m's chat,
+// sent by m's sender.
+func (b *Backend) sendReaction(cli *whatsmeow.Client, jid types.JID, m *model.Message, id, emoji string) {
+	msg := cli.BuildReaction(jid, b.senderOf(m), id, emoji)
 	go func() {
 		var extra whatsmeow.SendRequestExtra
 		if b.store.announces(b.ctx, m.ChatID) {
@@ -907,6 +926,11 @@ func (b *Backend) PinMessage(m *model.Message, d time.Duration) {
 	ctx := b.ctx
 	now := b.sendTime()
 	jid, key := b.messageKey(m)
+	if m.Whole != nil && m.Album != "" {
+		// A whole album is pinned by its own message's ID, as phones do;
+		// the pin shows on its first picture (albumTarget).
+		key.ID = proto.String(m.Album)
+	}
 	typ := waE2E.PinInChatMessage_PIN_FOR_ALL
 	if !pinned {
 		typ = waE2E.PinInChatMessage_UNPIN_FOR_ALL
@@ -967,41 +991,66 @@ func (b *Backend) emitAllMessages(chatID string) {
 	b.emit(model.DeletedEvent{ChatID: chatID})
 }
 
-// SaveMedia implements model.Backend.
-func (b *Backend) SaveMedia(m *model.Message) {
+// SaveMedia implements model.Backend. Several (an album's pictures) are
+// saved one after the other, and one notice reports them all.
+func (b *Backend) SaveMedia(ms ...*model.Message) {
 	go func() {
-		ctx := b.ctx
-		data, err := os.ReadFile(b.mediaPath(m.ChatID, m.ID))
-		if err != nil {
-			data, err = os.ReadFile(b.mediaFilePath(m))
-		}
-		media, blob, _ := b.store.mediaBlob(ctx, m.ChatID, m.ID)
-		if err != nil {
-			dl := mediaMessage(media, blob)
-			cli := b.client()
-			if dl == nil || cli == nil || !cli.IsConnected() {
-				b.emit(model.NoticeEvent{Text: "This media isn't available."})
-				return
-			}
-			t := b.beginTransfer(m.ChatID, m.ID, false)
-			defer t.end()
-			dctx, cancel := context.WithTimeout(t.context(ctx), 5*time.Minute)
-			defer cancel()
-			if data, err = cli.DownloadAny(dctx, dl); t.canceled() {
-				return
-			} else if err != nil {
-				b.log.Infof("download for saving %s: %v", m.ID, err)
-				b.emit(model.NoticeEvent{Text: "Couldn't download the media."})
-				return
+		var saved []string
+		problem := ""
+		for _, m := range ms {
+			path, p := b.saveMedia(m)
+			if path != "" {
+				saved = append(saved, path)
+			} else if p != "" && problem == "" {
+				problem = p
 			}
 		}
-		path, err := saveDownload(fileName(m, media, blob), data)
-		if err != nil {
-			b.emit(model.NoticeEvent{Text: "Couldn't save the file: " + err.Error()})
-			return
+		switch {
+		case len(saved) == 1 && problem == "":
+			b.emit(model.NoticeEvent{Text: "Saved to " + saved[0]})
+		case len(saved) > 1 && problem == "":
+			b.emit(model.NoticeEvent{Text: fmt.Sprintf("Saved %d files to %s", len(saved), filepath.Dir(saved[0]))})
+		case len(saved) > 0:
+			b.emit(model.NoticeEvent{Text: fmt.Sprintf("Saved %d of %d files to %s. %s", len(saved), len(ms),
+				filepath.Dir(saved[0]), problem)})
+		case problem != "":
+			b.emit(model.NoticeEvent{Text: problem})
 		}
-		b.emit(model.NoticeEvent{Text: "Saved to " + path})
 	}()
+}
+
+// saveMedia saves m's picture or file to the Downloads folder, getting it
+// first when it isn't on this computer, and returns where, or else what
+// went wrong ("" when its download was canceled).
+func (b *Backend) saveMedia(m *model.Message) (path, problem string) {
+	ctx := b.ctx
+	data, err := os.ReadFile(b.mediaPath(m.ChatID, m.ID))
+	if err != nil {
+		data, err = os.ReadFile(b.mediaFilePath(m))
+	}
+	media, blob, _ := b.store.mediaBlob(ctx, m.ChatID, m.ID)
+	if err != nil {
+		dl := mediaMessage(media, blob)
+		cli := b.client()
+		if dl == nil || cli == nil || !cli.IsConnected() {
+			return "", "This media isn't available."
+		}
+		t := b.beginTransfer(m.ChatID, m.ID, false)
+		defer t.end()
+		dctx, cancel := context.WithTimeout(t.context(ctx), 5*time.Minute)
+		defer cancel()
+		if data, err = cli.DownloadAny(dctx, dl); t.canceled() {
+			return "", ""
+		} else if err != nil {
+			b.log.Infof("download for saving %s: %v", m.ID, err)
+			return "", "Couldn't download the media."
+		}
+	}
+	path, err = saveDownload(fileName(m, media, blob), data)
+	if err != nil {
+		return "", "Couldn't save the file: " + err.Error()
+	}
+	return path, ""
 }
 
 // openFile opens a file with the system's default app for its type.

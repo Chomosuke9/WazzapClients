@@ -162,7 +162,11 @@ func (u *UI) layoutAnnSticker(gtx C, m *model.Message, w int) D {
 func (u *UI) forwardButton(gtx C, m *model.Message, h int) {
 	c := u.btn("sfwd:" + m.ID)
 	if c.Clicked(gtx) {
-		u.openForward([]*model.Message{m})
+		msgs := []*model.Message{m}
+		if ms := u.albumOf(u.selected, m); len(ms) > 1 {
+			msgs = ms // beside an album: all of it
+		}
+		u.openForward(msgs)
 	}
 	defer op.Offset(image.Pt(0, (h-gtx.Dp(sideBtn))/2)).Push(gtx.Ops).Pop()
 	u.sideButton(gtx, c, icForward)

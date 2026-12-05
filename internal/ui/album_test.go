@@ -142,8 +142,8 @@ func TestSendAlbum(t *testing.T) {
 	}
 }
 
-// TestReplyAlbum checks a picture's menu replies to its whole album, or to
-// it alone, and that the reply quotes the album.
+// TestReplyAlbum checks a picture's menu replies to its whole album, and
+// that the reply quotes the album.
 func TestReplyAlbum(t *testing.T) {
 	ft := newFloatTest("family")
 	var ms []*model.Message
@@ -164,9 +164,6 @@ func TestReplyAlbum(t *testing.T) {
 		}
 		t.Fatalf("no %s in the menu", key)
 		return nil
-	}
-	if r := pick("replyone"); r != ms[1] {
-		t.Errorf("replies to %+v", r)
 	}
 	r := pick("reply")
 	if r.Album != ms[0].Album || r.Whole == nil || r.Whole.Photos != len(ms) {
@@ -201,5 +198,81 @@ func TestReplyAlbum(t *testing.T) {
 	}
 	if ft.conv.reply == nil {
 		t.Error("a double click didn't reply to the album")
+	}
+}
+
+// TestAlbumMenu checks an album's menu, from any of its pictures, acts on
+// all of it: reacting and pinning target the whole album, starring and
+// forwarding take every picture.
+func TestAlbumMenu(t *testing.T) {
+	ft := newFloatTest("family")
+	var ms []*model.Message
+	for _, r := range ft.rows(ft.selected) {
+		if r.album {
+			ms = r.group
+		}
+	}
+	if len(ms) < 2 {
+		t.Fatal("no album")
+	}
+	items := map[string]menuItem{}
+	for _, it := range ft.messageMenuItems(ft.selected, ms[2]) {
+		items[it.key] = it
+	}
+	for _, k := range []string{"reply", "react", "save", "forward", "pin", "star", "delete"} {
+		if _, ok := items[k]; !ok {
+			t.Errorf("no %s in the album's menu", k)
+		}
+	}
+	if _, ok := items["replyone"]; ok {
+		t.Error("the album's menu replies to one picture")
+	}
+	items["react"].run()
+	if tg := ft.picker.target; tg == nil || tg.Whole == nil || tg.Album != ms[0].Album {
+		t.Errorf("reacts to %+v", tg)
+	}
+	if tg := ft.reactTarget(ms[3]); tg.Whole == nil || tg.Whole.Photos != len(ms) {
+		t.Errorf("the reaction bar reacts to %+v", tg)
+	}
+	ft.closePicker()
+	items["forward"].run()
+	if len(ft.dialog.fwd) != len(ms) {
+		t.Errorf("forwards %d of %d pictures", len(ft.dialog.fwd), len(ms))
+	}
+	items["star"].run()
+	ft.frames(3)
+	for _, m := range ft.msgs {
+		if m.Album == ms[0].Album && !m.Starred {
+			t.Errorf("picture %s isn't starred", m.ID)
+		}
+	}
+}
+
+// TestReplyKeptDeleted checks a message kept after its sender deleted it
+// can still be replied to.
+func TestReplyKeptDeleted(t *testing.T) {
+	ft := newFloatTest("budi")
+	var kept *model.Message
+	for _, m := range ft.msgs {
+		if !m.Revoked.IsZero() && m.Kind != model.KindDeleted {
+			kept = m
+		}
+	}
+	if kept == nil {
+		t.Fatal("no kept deleted message")
+	}
+	for _, it := range ft.messageMenuItems(ft.selected, kept) {
+		if it.key == "reply" {
+			it.run()
+		}
+	}
+	if ft.conv.reply != kept {
+		t.Fatalf("replies to %+v", ft.conv.reply)
+	}
+	ft.frames(5)
+	ft.conv.composer.SetText("why delete it?")
+	ft.sendComposer()
+	if q := ft.msgs[len(ft.msgs)-1].Quote; q == nil || q.ID != kept.ID {
+		t.Errorf("the reply quotes %+v", q)
 	}
 }
