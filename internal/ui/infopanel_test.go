@@ -258,3 +258,33 @@ func TestGroupReactionsPage(t *testing.T) {
 		t.Errorf("reactions %q after Reset", got)
 	}
 }
+
+// TestGroupReactionsLocked: in a group that lets only admins edit its
+// settings, a member who isn't one can't change its reactions or its theme
+// for everyone, and is told why; an admin can.
+func TestGroupReactionsLocked(t *testing.T) {
+	it := newInfoTest(t, "work")
+	u := it.u
+	locked := &model.ChatInfo{ID: "work", IsGroup: true, Locked: true,
+		Members: []model.Member{{ID: "me@lid", Me: true}, {ID: "andre@lid", Admin: true}}}
+	u.conv.members, u.conv.membersFor = locked, "work"
+	it.click("info:reactions")
+	it.click("greact:0")
+	if u.picker.open || !u.dialog.isOpen() {
+		t.Fatalf("a member changed a locked group's reactions: picker %v, dialog %v", u.picker.open, u.dialog.isOpen())
+	}
+	u.closeDialog()
+	if u.mayShareTheme(u.chatByID("work")) || !u.dialog.isOpen() {
+		t.Error("a member may set a locked group's theme for everyone")
+	}
+	u.closeDialog()
+	it.frame()
+	locked.Members[0].Admin = true
+	it.click("greact:0")
+	if !u.picker.open || u.picker.mode != pickGroupReaction {
+		t.Errorf("an admin can't change a locked group's reactions")
+	}
+	if !u.mayShareTheme(u.chatByID("work")) {
+		t.Error("an admin may not set a locked group's theme")
+	}
+}

@@ -707,12 +707,17 @@ func (u *UI) groupReactionRows(gtx C, c *model.Chat) []layout.Widget {
 		c = chat
 	}
 	custom := len(c.Reactions) > 0
+	allowed := u.editsGroup(c)
 	current := quickReactions
 	if custom {
 		current = c.Reactions
 	}
 	for i := range current {
 		if u.btn("greact:"+itoa(i)).Clicked(gtx) && !r.saving {
+			if !allowed {
+				u.inform("Only admins can change this", "Only group admins can change the default reactions in this group.")
+				continue
+			}
 			if r.draft == nil {
 				r.draft = slices.Clone(current)
 			}
@@ -726,6 +731,9 @@ func (u *UI) groupReactionRows(gtx C, c *model.Chat) []layout.Widget {
 	shown := current
 	if r.draft != nil {
 		shown = r.draft
+	}
+	if !allowed {
+		r.draft, r.slot = nil, -1 // the group was locked meanwhile
 	}
 	changed := r.draft != nil && !slices.Equal(r.draft, current)
 	send := func(list []string, done string) {
@@ -747,7 +755,7 @@ func (u *UI) groupReactionRows(gtx C, c *model.Chat) []layout.Widget {
 	if u.btn("greact:save").Clicked(gtx) && changed && !r.saving {
 		send(r.draft, "Group reactions updated")
 	}
-	if u.btn("greact:reset").Clicked(gtx) && (custom || changed) && !r.saving {
+	if u.btn("greact:reset").Clicked(gtx) && (custom || changed) && !r.saving && allowed {
 		if custom {
 			send(nil, "Group reactions reset")
 		} else {
@@ -757,6 +765,10 @@ func (u *UI) groupReactionRows(gtx C, c *model.Chat) []layout.Widget {
 	what := "This group uses WhatsApp's default reactions."
 	if custom {
 		what = "This group uses its own default reactions. Everyone in it sees them first when reacting to a message."
+	}
+	how := "Click a reaction to choose another one in its place."
+	if !allowed {
+		how = "Only admins can change them: this group lets only admins edit its settings."
 	}
 	para := func(txt string, col color.NRGBA, size unit.Sp, top, bottom unit.Dp) layout.Widget {
 		return func(gtx C) D {
@@ -797,8 +809,11 @@ func (u *UI) groupReactionRows(gtx C, c *model.Chat) []layout.Widget {
 			})
 		},
 		para(what, p.TextSecondary, 14, 0, 6),
-		para("Click a reaction to choose another one in its place.", p.TextSecondary, 14, 0, 16),
+		para(how, p.TextSecondary, 14, 0, 16),
 		func(gtx C) D {
+			if !allowed {
+				return D{}
+			}
 			return layout.Inset{Left: infoPadX, Right: 24, Bottom: 16}.Layout(gtx, func(gtx C) D {
 				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 					layout.Rigid(func(gtx C) D {

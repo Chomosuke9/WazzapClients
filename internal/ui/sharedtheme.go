@@ -187,18 +187,26 @@ func (u *UI) shareRows(gtx C, id string) []layout.Widget {
 }
 
 // mayShareTheme reports whether you may set c's theme for everyone, saying
-// why not when you may not. It's one of a group's settings: any member may,
-// unless only admins edit those.
+// why not when you may not. It's one of a group's settings (editsGroup).
 func (u *UI) mayShareTheme(c *model.Chat) bool {
-	if !c.IsGroup {
-		return true
-	}
-	info := u.chatMembers(c.ID)
-	if info == nil || !info.Locked || len(info.Members) == 0 || u.isAdminIn(info) {
+	if u.editsGroup(c) {
 		return true
 	}
 	u.inform("Only admins can change this", "Only group admins can set the theme for everyone in this group.")
 	return false
+}
+
+// editsGroup reports whether you may change c's group settings shared with
+// everyone in it (its theme for everyone, its default reactions): any member
+// may, unless the group lets only admins edit its info (ChatInfo.Locked).
+// Until its members are known it's taken that you may; WhatsApp refuses
+// what you may not.
+func (u *UI) editsGroup(c *model.Chat) bool {
+	if !c.IsGroup {
+		return true
+	}
+	info := u.chatMembers(c.ID)
+	return info == nil || !info.Locked || len(info.Members) == 0 || u.isAdminIn(info)
 }
 
 // shareTheme sets chat id's look for everyone, and keeps it as yours.

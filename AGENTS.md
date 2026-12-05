@@ -556,7 +556,8 @@ Gotchas already found in the pinned version (v0.10.x):
   notification, and both are read here too. Save and Reset send WhatsApp Web's group
   property mutation (`xwa2_group_update_property`, query 9418211574894172, `setGroupReactions`)
   with `update: {group_custom_reactions: {default_reactions: [...]}}`; a w:g2 set of the stanza
-  went unanswered.
+  went unanswered. Like the theme set for everyone, they're one of a group's settings: any
+  member may change them unless only admins edit its info (`editsGroup`, `ChatInfo.Locked`).
 - Keep in chat is a `KeepInChatMessage` (kept in `wz_messages.kept`; history sync says it
   in `WebMessageInfo.keepInChat`). WhatsApp reports go only from the phone: hypermeow has
   no call for them, so Report asks and offers to block (`confirmReport`).
