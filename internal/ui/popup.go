@@ -269,8 +269,9 @@ func (u *UI) messageMenuItems(c *model.Chat, m *model.Message) []menuItem {
 	b := u.backend
 	var items []menuItem
 	add := func(it menuItem) { items = append(items, it) }
-	if m.Kind == model.KindWaiting {
-		// Nothing came to act on yet.
+	if m.Kind == model.KindWaiting || m.Call != nil {
+		// Nothing came to act on yet, or a call (which the phone only
+		// deletes).
 		add(menuItem{key: "delete", ic: icDelete, label: "Delete", run: func() { u.confirmDelete([]*model.Message{m}) }})
 		return items
 	}
@@ -371,7 +372,7 @@ func (u *UI) messageMenuItems(c *model.Chat, m *model.Message) []menuItem {
 
 // canReact reports whether m, in chat chatID, takes reactions.
 func canReact(chatID string, m *model.Message) bool {
-	return m.Kind != model.KindDeleted && m.Kind != model.KindWaiting
+	return m.Kind != model.KindDeleted && m.Kind != model.KindWaiting && m.Call == nil
 }
 
 func canSave(m *model.Message) bool {

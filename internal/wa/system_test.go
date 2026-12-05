@@ -88,15 +88,18 @@ func TestHistoryStub(t *testing.T) {
 	if !ok {
 		t.Fatal("not stored")
 	}
-	if got := b.resolve(b.ctx, r, true); got.Text != "Missed group video call" || got.Notice != model.NoticeMissedCall {
-		t.Errorf("got %q, notice %d", got.Text, got.Notice)
+	// A missed call is a call's card (calls.go), not a system message.
+	got := b.resolve(b.ctx, r, true)
+	if c := got.Call; got.Kind != model.KindText || c == nil || !c.Video || !c.Group || c.Outcome != model.CallMissed ||
+		c.Title(got.FromMe) != "Missed video call" || got.SenderID == "" {
+		t.Errorf("got kind %d, call %+v, sender %q", got.Kind, got.Call, got.SenderID)
 	}
 	// The chat list shows it as the last message.
-	if c, ok := b.store.chat(b.ctx, g.String()); !ok || c.last == nil || b.resolve(b.ctx, *c.last, true).Text != "Missed group video call" {
+	if c, ok := b.store.chat(b.ctx, g.String()); !ok || c.last == nil || b.resolve(b.ctx, *c.last, true).Call == nil {
 		t.Error("chat list doesn't show it")
 	}
-	if _, err := b.rawMessage(g.String(), "C"); err == nil {
-		t.Error("/catch shows a system message's stub")
+	if pm, err := b.rawMessage(g.String(), "C"); err != nil || pm.GetCallLogMesssage() == nil {
+		t.Errorf("/catch shows %v, %v", pm, err)
 	}
 }
 

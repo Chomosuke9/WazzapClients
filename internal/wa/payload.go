@@ -29,6 +29,10 @@ func (r *rawMsg) fill(raw, edit []byte) {
 	}
 	if m.Kind == model.KindSystem {
 		r.stub, r.stubParams, _ = readStub(raw)
+		if call, ok := missedCallStub(r.stub); ok {
+			// Stored as a system message by earlier versions.
+			m.Kind, m.Call = model.KindText, callOf(call, m.ChatID)
+		}
 		return
 	}
 	c, pm := describeRaw(raw)
@@ -41,6 +45,9 @@ func (r *rawMsg) fill(raw, edit []byte) {
 	m.Sound = c.sound
 	m.Zap = c.zap
 	m.LocationRequest = c.locReq
+	if c.call != nil {
+		m.Call = callOf(c.call, m.ChatID)
+	}
 	m.Duration = c.duration
 	m.Link = c.link
 	m.StatusMention = c.mention

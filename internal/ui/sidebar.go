@@ -828,7 +828,7 @@ func (u *UI) previewParts(c *model.Chat, last *model.Message) []layout.FlexChild
 		if c.IsGroup && !last.FromMe && last.Sender != "" && last.Kind != model.KindSystem {
 			children = append(children, layout.Rigid(u.label(size, shortName(last.Sender)+": ", fg).Layout))
 		}
-		if last.FromMe && last.Kind != model.KindDeleted && last.Kind != model.KindSystem {
+		if last.FromMe && last.Kind != model.KindDeleted && last.Kind != model.KindSystem && last.Call == nil {
 			ic, col := receiptIcon(last.Receipt, p, false)
 			children = append(children, small(ic, col, 18, 3))
 		}
@@ -850,8 +850,13 @@ func (u *UI) previewParts(c *model.Chat, last *model.Message) []layout.FlexChild
 		case last.LocationRequest:
 			children = append(children, small(mediaIcon(model.MediaLocation), p.TextSecondary, 17, 4))
 			txt = "Location request"
-		case last.Kind == model.KindSystem && last.Notice == model.NoticeMissedCall:
-			children = append(children, small(icCall, p.Danger, 18, 4))
+		case last.Call != nil:
+			col := p.TextSecondary
+			if last.Call.Missed(last.FromMe) {
+				col = p.Danger
+			}
+			children = append(children, small(callIcon(last.Call, last.FromMe), col, 18, 4))
+			txt = last.Call.Title(last.FromMe)
 		case last.Kind == model.KindViewOnce:
 			children = append(children, layout.Rigid(func(gtx C) D { return u.viewOnceBadge(gtx, last, 18, p.TextSecondary) }),
 				layout.Rigid(layout.Spacer{Width: 4}.Layout))

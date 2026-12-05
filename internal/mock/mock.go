@@ -509,7 +509,15 @@ func demo(now time.Time) []*demoChat {
 	chats := []*demoChat{
 		rina, family, work,
 		{ID: "budi", Name: "Budi Santoso", Presence: "last seen today at 08:12", Messages: []*model.Message{
-			sys(day(0, 7, 58), "Missed voice call", model.NoticeMissedCall),
+			// Calls: silenced by Do Not Disturb, a group call, missed,
+			// answered, and yours.
+			{Call: &model.Call{Outcome: model.CallSilenced}, Time: day(0, 7, 41)},
+			{Call: &model.Call{Video: true, Outcome: model.CallSilenced}, Time: day(0, 7, 42)},
+			{Call: &model.Call{Outcome: model.CallSilenced, Secs: 15, Group: true, Joined: 1}, Time: day(0, 7, 44)},
+			{Call: &model.Call{}, Time: day(0, 7, 58)},
+			{Call: &model.Call{Video: true, Outcome: model.CallAnswered, Secs: 15}, Time: day(0, 7, 59)},
+			{FromMe: true, Call: &model.Call{}, Time: day(0, 8, 0)},
+			{FromMe: true, Call: &model.Call{Video: true, Outcome: model.CallAnswered, Secs: 192}, Time: day(0, 8, 1)},
 			txt(false, day(0, 8, 2), "Bro, are we still on for futsal tonight?"), {FromMe: true, Text: "Yep, 8 o'clock", Time: day(0, 8, 10), Receipt: model.Read, Reactions: reacts("👍")},
 			// Not decrypted yet: "Waiting for this message".
 			{Kind: model.KindWaiting, Time: day(0, 8, 12)},

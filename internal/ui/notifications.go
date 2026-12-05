@@ -384,6 +384,8 @@ func notificationText(m *model.Message) string {
 		s = viewOnceLabel(m)
 	case m.LocationRequest:
 		s = "📍 Location request"
+	case m.Call != nil:
+		s = m.Call.Title(m.FromMe)
 	case m.Media == model.MediaNone:
 		s = m.Text
 		if s == "" {

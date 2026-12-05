@@ -143,6 +143,13 @@ func (b *Backend) historyStub(ctx context.Context, chat types.JID, w *waWeb.WebM
 		return storedMsg{}, false
 	}
 	at := time.Unix(int64(w.GetMessageTimestamp()), 0)
+	if call, ok := missedCallStub(t); ok {
+		m := callMsg(chat.String(), w.GetKey().GetID(), at, fromMe, call)
+		if !actor.IsEmpty() {
+			m.senderJID = actor.ToNonAD().String()
+		}
+		return m, true
+	}
 	return systemMsg(chat.String(), w.GetKey().GetID(), at, actor, fromMe, t, params...), true
 }
 

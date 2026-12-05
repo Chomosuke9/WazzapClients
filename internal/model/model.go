@@ -309,6 +309,9 @@ type Message struct {
 	// Rich is an AI's answer in sections (rich.go), drawn instead of Text,
 	// which holds it as plain text. Nil on every other message.
 	Rich *RichResponse
+	// Call is set on a voice or video call (call.go): a card in its bubble,
+	// the caller's (Text is empty). Nil on every other message.
+	Call *Call
 }
 
 // StatusMention is the status update a message says mentioned you or a

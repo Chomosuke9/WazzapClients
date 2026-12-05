@@ -34,6 +34,9 @@ type parsed struct {
 	added     *addedOption // an option added to a poll (polladd.go)
 	cancelReq bool         // a location request taken back (locrequest.go)
 	event     *eventDef    // an edit of an event
+	// quiet is set on a message that neither counts as unread nor
+	// notifies: a call answered, or one a sync brought (calls.go).
+	quiet bool
 
 	// An edit's new text, and when it was made; its content is msg's
 	// payload.
@@ -61,9 +64,10 @@ type content struct {
 	link     *model.LinkPreview
 	linkPic  []byte // the link preview's JPEG
 	extra    extraInfo
-	mention  *model.StatusMention // a status mention message (statusmention.go)
-	rich     *model.RichResponse  // an AI's answer (richresponse.go)
-	locReq   bool                 // a request for your location (locrequest.go)
+	mention  *model.StatusMention  // a status mention message (statusmention.go)
+	rich     *model.RichResponse   // an AI's answer (richresponse.go)
+	locReq   bool                  // a request for your location (locrequest.go)
+	call     *waE2E.CallLogMessage // a call (calls.go)
 }
 
 // keptThumb is the thumbnail a message with content c shows: a link
@@ -280,6 +284,8 @@ func describe(m *waE2E.Message) content {
 		return c
 	case m.GetRequestLocationMessage() != nil:
 		return content{locReq: true, ctx: m.GetRequestLocationMessage().GetContextInfo()}
+	case m.GetCallLogMesssage() != nil:
+		return content{call: m.GetCallLogMesssage()}
 	case m.GetLocationMessage() != nil:
 		e := m.GetLocationMessage()
 		return content{text: e.GetName(), media: model.MediaLocation, thumb: e.GetJPEGThumbnail(), ctx: e.GetContextInfo(),
@@ -535,7 +541,7 @@ func (b *Backend) parse(ctx context.Context, evt *events.Message) (p parsed, ok 
 		if c.media != model.MediaImage && c.media != model.MediaVideo && c.media != model.MediaVoice {
 			c.media = model.MediaNone
 		}
-	} else if c.text == "" && c.media == model.MediaNone && c.buttons.empty() && c.mention == nil && !c.locReq {
+	} else if c.text == "" && c.media == model.MediaNone && c.buttons.empty() && c.mention == nil && !c.locReq && c.call == nil {
 		if !hasContent(m) {
 			return p, false
 		}
@@ -551,6 +557,9 @@ func (b *Backend) parse(ctx context.Context, evt *events.Message) (p parsed, ok 
 	msg.Sound = c.sound
 	msg.Zap = c.zap
 	msg.LocationRequest = c.locReq
+	if c.call != nil {
+		msg.Call = callOf(c.call, chat.String())
+	}
 	msg.Duration = c.duration
 	msg.FromMe = evt.Info.IsFromMe
 	msg.Text = c.text

@@ -750,6 +750,17 @@ Gotchas already found in the pinned version (v0.10.x):
   results' slugs end in "--…", which Recent and Items leave off: compare with
   `klipy.BaseSlug`, and send KLIPY the slug as it came.
 
+- Calls are messages of their caller's whose payload is a `callLogMesssage` (WhatsApp's
+  spelling), under the call's ID, drawn as a card in the bubble (`Message.Call`,
+  `internal/wa/calls.go`, `internal/ui/callcard.go`). Linked devices get the `<call>`
+  stanzas: an `offer` (a `<video>` child for video) then a `terminate`, with
+  `reason="accepted_elsewhere"` when the phone answered; a group call is an
+  `offer_notice` alone, without the group's JID. They never say how long a call lasted
+  or that the phone silenced it (Do Not Disturb): only call log records
+  (`CallLogRecord`, in history sync's `callLogRecords` and the `call_log` app state
+  action) do, and one replaces what the stanzas made of its call. History sync's
+  `CALL_MISSED_*` stubs become calls too (older databases' read as calls in `fill`).
+  The arrow in a video call's icon is cut out of the camera (`icon.Cut`).
 - GitHub's API gives 60 requests an hour to an address without a login, shared by
   everyone behind it (a carrier's NAT used them all within 20 minutes of each reset).
   When it answers 403 or 429, `update.Check` reads the latest release from github.com's
@@ -924,7 +935,8 @@ internal/ui/       Gio UI: login/QR, nav rail, pages (chats, status, channels, c
                    Esc itself is `escape` in app.go: the topmost overlay, then the chat list's
                    search, then the open chat)
                    in keyboard.go; a sender's run of stickers, side by side as many to a
-                   line as fit, in stickerrow.go; sticker packs (a shared pack's card, the
+                   line as fit, in stickerrow.go; a voice or video call's card (its icon in a circle, "Silenced voice call",
+                   "While in "Do Not Disturb"" or how long it lasted) in callcard.go; sticker packs (a shared pack's card, the
                    "View sticker pack" dialog, which sends its stickers and adds the pack to
                    the picker, and the picker's tabs of added packs) in stickerpack.go, and Your stickers (the
                    picker's last tab: the added packs, removed or dragged by a handle into
@@ -1031,7 +1043,8 @@ internal/wa/       hypermeow backend: pairing, events, SQLite message store, nam
                    Chat lock (locked chats and the secret code) in chatlock.go; options added
                    to polls in polladd.go; location requests in locrequest.go; statuses'
                    songs in statusmusic.go;
-                   Zaps (instant photos and videos) in zaps.go
+                   Zaps (instant photos and videos) in zaps.go; calls (the <call> stanzas
+                   and call log records, stored as callLogMesssages) in calls.go
 internal/mock/     demo Backend with fake chats (used by -demo and cmd/screenshot); in
                    background.go, what tests of background accounts need (messages kept
                    for the next Start, counted starts and closes)
