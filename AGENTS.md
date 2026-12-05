@@ -544,6 +544,19 @@ Gotchas already found in the pinned version (v0.10.x):
   (`sharedCrop`): a wider one showed off to the right on a phone. In a group any member may set it, unless only admins edit its settings (`Locked`).
   Other clients send scheme IDs WhatsApp Web lacks (`Red@Minimal`). With `-debug`
   each is logged whole, a photo's media key included.
+- A group's custom default reactions (the reaction bar's six, set with WhatsApp Plus) aren't
+  in its `w:g2` node: they come only as a `<notification type="mex">` from the group,
+  `NotificationGroupCustomReactionsPropertyUpdate`, whose JSON holds
+  `xwa2_notify_group_on_prop_change.properties.group_custom_reactions.default_reactions`.
+  `noteGroupReactions` (`internal/wa/groupreactions.go`) keeps them in `wz_chats.reactions`
+  (`Chat.Reactions`); `barReactions` shows them, and so does the info panel's Group reactions
+  page (`groupReactionRows`, overlays `groupreactions` and `groupreactionpick`), where a click on
+  one picks another for its place (`pickGroupReaction`). WhatsApp Web also reads them as a
+  `<group_reaction_settings>` of up to six `<default_reaction>`s, in a group's node and in a w:gp2
+  notification, and both are read here too. Save and Reset send WhatsApp Web's group
+  property mutation (`xwa2_group_update_property`, query 9418211574894172, `setGroupReactions`)
+  with `update: {group_custom_reactions: {default_reactions: [...]}}`; a w:g2 set of the stanza
+  went unanswered.
 - Keep in chat is a `KeepInChatMessage` (kept in `wz_messages.kept`; history sync says it
   in `WebMessageInfo.keepInChat`). WhatsApp reports go only from the phone: hypermeow has
   no call for them, so Report asks and offers to block (`confirmReport`).

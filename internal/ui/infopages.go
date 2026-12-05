@@ -34,6 +34,7 @@ const (
 	infoMentions    = "mentions"
 	infoMentioned   = "mentioned"   // whom a message's @admin or custom mention notifies
 	infoTranscripts = "transcripts" // the chat's transcript language (transcripts.go)
+	infoReactions   = "reactions"   // a group's default reactions
 )
 
 // openInfoSub shows one of the panel's pages.
@@ -52,6 +53,8 @@ func (u *UI) openInfoSub(sub string) {
 		u.info.admins = nil
 	case infoChanges:
 		u.info.changes = u.backend.MemberChanges(u.info.chatID)
+	case infoReactions:
+		u.info.reactions = reactionEdit{slot: -1}
 	}
 }
 
@@ -90,6 +93,8 @@ func infoSubTitle(sub string) string {
 		return "Custom mentions"
 	case infoTranscripts:
 		return "Chat transcript language"
+	case infoReactions:
+		return "Group reactions"
 	}
 	return ""
 }
@@ -115,6 +120,8 @@ func (u *UI) infoSubRows(gtx C, c *model.Chat, info *model.ChatInfo) []layout.Wi
 		return u.mentionPeopleRows(gtx, info)
 	case infoTranscripts:
 		return u.transcriptLangRows(gtx, c)
+	case infoReactions:
+		return u.groupReactionRows(gtx, c)
 	}
 	return nil
 }
@@ -634,6 +641,9 @@ func (u *UI) infoChatActions(gtx C, c *model.Chat, info *model.ChatInfo) {
 	if clicked("perms") {
 		u.openInfoSub(infoPerms)
 	}
+	if clicked("reactions") {
+		u.openInfoSub(infoReactions)
+	}
 	if clicked("mentions") {
 		u.openInfoSub(infoMentions)
 	}
@@ -667,5 +677,139 @@ func (u *UI) infoChatActions(gtx C, c *model.Chat, info *model.ChatInfo) {
 	}
 	if clicked("email") {
 		u.inviteByEmail(c.ID, name)
+	}
+}
+
+// reactionEdit is Group reactions being changed: a slot is picked, and the
+// emoji picker (pickGroupReaction) puts its choice there.
+type reactionEdit struct {
+	draft  []string // the six as changed, or nil while unchanged
+	slot   int      // the slot being picked for, or -1
+	saving bool     // a change is on its way
+}
+
+// set puts an emoji picked in the picker in the slot being picked for.
+func (r *reactionEdit) set(e string) {
+	if r.slot >= 0 && r.slot < len(r.draft) {
+		r.draft[r.slot] = e
+	}
+	r.slot = -1
+}
+
+// groupReactionRows is Group reactions: the six emoji the reaction bar
+// offers in the group, its own (Chat.Reactions, set with WhatsApp Plus) or
+// WhatsApp's. A click on one picks another for its place; Save sends them
+// and Reset brings WhatsApp's back.
+func (u *UI) groupReactionRows(gtx C, c *model.Chat) []layout.Widget {
+	p := u.pal
+	r := &u.info.reactions
+	if chat := u.chatByID(c.ID); chat != nil {
+		c = chat
+	}
+	custom := len(c.Reactions) > 0
+	current := quickReactions
+	if custom {
+		current = c.Reactions
+	}
+	for i := range current {
+		if u.btn("greact:"+itoa(i)).Clicked(gtx) && !r.saving {
+			if r.draft == nil {
+				r.draft = slices.Clone(current)
+			}
+			r.slot = i
+			u.openPicker(pickGroupReaction, nil)
+		}
+	}
+	if !u.picker.open && r.slot >= 0 {
+		r.slot = -1 // the picker was closed without a pick
+	}
+	shown := current
+	if r.draft != nil {
+		shown = r.draft
+	}
+	changed := r.draft != nil && !slices.Equal(r.draft, current)
+	send := func(list []string, done string) {
+		if slices.Equal(list, quickReactions) {
+			list = nil // WhatsApp's own: a reset
+		}
+		r.saving = true
+		chatID := c.ID
+		slashHost{u: u}.Group(model.GroupRequest{ChatID: chatID, Action: model.GroupReactions, Reactions: list}, func(ev model.GroupEvent) {
+			u.info.reactions.saving = false
+			if ev.Err != "" {
+				u.toast(ev.Err)
+				return
+			}
+			u.info.reactions.draft = nil
+			u.toast(done)
+		})
+	}
+	if u.btn("greact:save").Clicked(gtx) && changed && !r.saving {
+		send(r.draft, "Group reactions updated")
+	}
+	if u.btn("greact:reset").Clicked(gtx) && (custom || changed) && !r.saving {
+		if custom {
+			send(nil, "Group reactions reset")
+		} else {
+			r.draft = nil
+		}
+	}
+	what := "This group uses WhatsApp's default reactions."
+	if custom {
+		what = "This group uses its own default reactions. Everyone in it sees them first when reacting to a message."
+	}
+	para := func(txt string, col color.NRGBA, size unit.Sp, top, bottom unit.Dp) layout.Widget {
+		return func(gtx C) D {
+			return layout.Inset{Left: infoPadX, Right: 24, Top: top, Bottom: bottom}.Layout(gtx, u.infoPara(txt, col, size))
+		}
+	}
+	return []layout.Widget{
+		func(gtx C) D {
+			defer u.emojiIn(emojiReactions)()
+			return layout.Inset{Top: 18, Bottom: 14}.Layout(gtx, func(gtx C) D {
+				pill := record(gtx, func(gtx C) D {
+					gtx.Constraints.Min = image.Point{}
+					return layout.Inset{Left: 8, Right: 8, Top: 6, Bottom: 6}.Layout(gtx, func(gtx C) D {
+						var cells []layout.FlexChild
+						for i, e := range shown {
+							cells = append(cells, layout.Rigid(func(gtx C) D {
+								c := u.btn("greact:" + itoa(i))
+								return clickable(gtx, c, func(gtx C) D {
+									sz := gtx.Dp(48)
+									h := u.hover(gtx, c)
+									if r.slot == i {
+										h = 1
+									}
+									if h > 0 {
+										fillCircle(gtx, image.Pt(sz/2, sz/2), sz/2, faded(p.Popup, h))
+									}
+									return centerIn(gtx, sz, u.label(26, e, p.Text).Layout)
+								})
+							}))
+						}
+						return layout.Flex{Alignment: layout.Middle}.Layout(gtx, cells...)
+					})
+				})
+				x := max(0, (gtx.Constraints.Max.X-pill.size.X)/2)
+				fillRRect(gtx, image.Rectangle{Max: pill.size}.Add(image.Pt(x, 0)), pill.size.Y/2, p.PopupHover)
+				pill.at(gtx, x, 0)
+				return D{Size: image.Pt(gtx.Constraints.Max.X, pill.size.Y)}
+			})
+		},
+		para(what, p.TextSecondary, 14, 0, 6),
+		para("Click a reaction to choose another one in its place.", p.TextSecondary, 14, 0, 16),
+		func(gtx C) D {
+			return layout.Inset{Left: infoPadX, Right: 24, Bottom: 16}.Layout(gtx, func(gtx C) D {
+				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+					layout.Rigid(func(gtx C) D {
+						return u.dialogButton(gtx, "greact:save", dialogButton{label: "Save", primary: true, disabled: !changed || r.saving})
+					}),
+					layout.Rigid(layout.Spacer{Width: 12}.Layout),
+					layout.Rigid(func(gtx C) D {
+						return u.dialogButton(gtx, "greact:reset", dialogButton{label: "Reset to default", disabled: !(custom || changed) || r.saving})
+					}),
+				)
+			})
+		},
 	}
 }

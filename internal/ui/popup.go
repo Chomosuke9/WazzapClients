@@ -827,15 +827,25 @@ func (u *UI) menuRow(gtx C, prefix string, it menuItem) D {
 }
 
 // quickReactions are the reaction bar's emoji, as in WhatsApp.
-var quickReactions = [...]string{"👍", "❤️", "😂", "😮", "😢", "🙏"}
+var quickReactions = []string{"👍", "❤️", "😂", "😮", "😢", "🙏"}
+
+// barReactions are the reaction bar's emoji for a message: its group's own
+// (Chat.Reactions, set with WhatsApp Plus) or else WhatsApp's.
+func (u *UI) barReactions(m *model.Message) []string {
+	if c := u.chatByID(m.ChatID); c != nil && len(c.Reactions) > 0 {
+		return c.Reactions
+	}
+	return quickReactions
+}
 
 // layoutReactionBar draws the emoji pill above a message menu, centered on
 // top (its bottom-center point).
 func (u *UI) layoutReactionBar(gtx C, m *model.Message, top image.Point) {
 	defer u.emojiIn(emojiReactions)()
 	p := u.pal
+	reactions := u.barReactions(m)
 	// The bar keeps drawing after a click: the menu fades out with it.
-	for i, e := range quickReactions {
+	for i, e := range reactions {
 		if u.btn("react:" + itoa(i+1)).Clicked(gtx) {
 			if m.MyReaction == e {
 				e = ""
@@ -868,7 +878,7 @@ func (u *UI) layoutReactionBar(gtx C, m *model.Message, top image.Point) {
 					})
 				})
 			}
-			for i, e := range quickReactions {
+			for i, e := range reactions {
 				children = append(children, cell("react:"+itoa(i+1), u.label(22, e, p.Text).Layout, m.MyReaction == e))
 				children = append(children, layout.Rigid(layout.Spacer{Width: 3}.Layout))
 			}

@@ -35,10 +35,11 @@ type infoState struct {
 	media      model.MediaSummaryEvent
 	list       widget.List
 	closeBtn   widget.Clickable
-	allMembers bool  // the member list is expanded
-	allHours   bool  // a business's opening hours are expanded
-	allDesc    bool  // a group's whole description shows (readmore.go)
-	anim       tween // sliding in and out
+	allMembers bool         // the member list is expanded
+	allHours   bool         // a business's opening hours are expanded
+	allDesc    bool         // a group's whole description shows (readmore.go)
+	reactions  reactionEdit // Group reactions being changed
+	anim       tween        // sliding in and out
 	// memberSearch filters a group's member list by memberQuery.
 	memberSearch bool
 	memberQuery  widget.Editor
@@ -269,6 +270,7 @@ func (u *UI) infoRows(gtx C, c *model.Chat, info *model.ChatInfo) []layout.Widge
 	rows = append(rows,
 		item("starred", listItem{ic: icStar, title: "Starred messages"}),
 		u.infoNotifRow(c, "All messages"),
+		item("reactions", listItem{ic: icThumbUp, title: "Group reactions"}),
 		item("theme", listItem{ic: icPalette, title: "Chat theme"}),
 		item("encryption", listItem{ic: icLockOutline, title: "Encryption", sub: "Messages are end-to-end encrypted. Click to learn more."}),
 		item("disappearing", listItem{glyph: disappearingIcon, title: "Disappearing messages", sub: disappearing}),

@@ -88,6 +88,11 @@ func (b *Backend) ManageGroup(r model.GroupRequest) {
 		info.AdminsAdd = r.On
 	case model.GroupApproval:
 		info.Approval = r.On
+	case model.GroupReactions:
+		if c := b.chat(r.ChatID); c != nil {
+			c.Reactions = slices.Clone(r.Reactions)
+			b.emitChat(c.ID)
+		}
 	case model.GroupLink:
 		if r.On {
 			b.linkResets++

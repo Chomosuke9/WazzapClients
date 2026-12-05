@@ -1001,6 +1001,20 @@ func (b *Backend) handle(evt any) {
 		b.names.clear()
 		b.refreshChatNames()
 	case *events.GroupInfo:
+		for _, c := range e.UnknownChanges {
+			if c.Tag == "group_reaction_settings" {
+				list := reactionSettings(*c)
+				b.updateChat(e.JID, "reactions", joinReactions(list), false)
+				actor := types.EmptyJID
+				if e.Sender != nil {
+					actor = *e.Sender
+				}
+				b.reactionsSystem(ctx, e.JID, e.Timestamp, actor, list)
+				continue
+			}
+			// A new group setting: log it whole.
+			b.log.Infof("group %s has an unknown change: %s", e.JID, c.String())
+		}
 		if len(e.Join) > 0 || len(e.Leave) > 0 {
 			b.store.updateMembers(ctx, e.JID.String(), e.Join, e.Leave)
 		}

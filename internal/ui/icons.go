@@ -84,6 +84,7 @@ var (
 	icAddToList     = icon.SwitchAccount
 	icClear         = icon.DoNotDisturbOn
 	icThumbDown     = icon.ThumbDown
+	icThumbUp       = icon.ThumbUp // a group's reactions (info panel)
 	icChevronRight  = icon.ChevronRight
 	icDelete        = icon.Delete
 	icDragHandle    = icon.DragHandle

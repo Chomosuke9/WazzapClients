@@ -32,6 +32,11 @@ type stubType = waWeb.WebMessageInfo_StubType
 // clients note in the chat without a stub of their own: a number of ours.
 const stubChatTheme stubType = 100034
 
+// stubGroupReactions is a group's default reactions changed ("changed") or
+// reset ("reset"): WhatsApp's GROUP_CUSTOM_REACTIONS, newer than
+// hypermeow's protobufs.
+const stubGroupReactions stubType = 293
+
 // shownStubs are the stubs the chat shows; the others aren't stored.
 var shownStubs = map[stubType]bool{
 	waWeb.WebMessageInfo_GROUP_CREATE:                        true,
@@ -60,8 +65,9 @@ var shownStubs = map[stubType]bool{
 	waWeb.WebMessageInfo_CALL_MISSED_GROUP_VOICE:             true,
 	waWeb.WebMessageInfo_CALL_MISSED_GROUP_VIDEO:             true,
 	waWeb.WebMessageInfo_PINNED_MESSAGE_IN_CHAT:              true,
-	stubChatTheme:     true,
-	stubHistoryShared: true,
+	stubChatTheme:      true,
+	stubHistoryShared:  true,
+	stubGroupReactions: true,
 }
 
 // systemMsg makes a system message of chat: stub t with params, made by
@@ -486,6 +492,11 @@ func (b *Backend) systemText(ctx context.Context, r rawMsg, t stubType, params [
 		return by("changed the chat theme", "The chat theme was changed"), 0
 	case stubHistoryShared:
 		return historySharedText(actor, params, object), 0
+	case stubGroupReactions:
+		if param(0) == "reset" {
+			return by("reset the default group reactions.", "The default group reactions were reset."), model.NoticeReactions
+		}
+		return by("changed the default group reactions.", "The default group reactions were changed."), model.NoticeReactions
 	}
 	return "", 0
 }

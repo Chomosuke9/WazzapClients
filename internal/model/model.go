@@ -61,6 +61,9 @@ const (
 	NoticeSecurity
 	// NoticeTimer is disappearing messages turned on or off.
 	NoticeTimer
+	// NoticeReactions is a group's default reactions changed; its "View
+	// reactions" opens them.
+	NoticeReactions
 )
 
 // ButtonKind is what a message button does.
@@ -631,9 +634,12 @@ type Chat struct {
 	// Locked is a chat locked on the phone (Chat lock): it shows only in
 	// Locked chats, which open with the secret code, and is left out of
 	// the list, its search and the notifications' text.
-	Locked   bool
-	Favorite bool
-	Self     bool // the "message yourself" chat
+	Locked bool
+	// Reactions are a group's own default reactions (the reaction bar's
+	// six), set by a member with WhatsApp Plus; empty means WhatsApp's.
+	Reactions []string
+	Favorite  bool
+	Self      bool // the "message yourself" chat
 	// General is a community's General chat, which shows a speech bubble
 	// while it has no picture.
 	General bool
@@ -1650,6 +1656,9 @@ const (
 	GroupName
 	// GroupPhoto sets the group's picture to Photo (nil removes it).
 	GroupPhoto
+	// GroupReactions sets the group's default reactions to Reactions (up
+	// to six emoji; none brings WhatsApp's back).
+	GroupReactions
 )
 
 // GroupRequest is a change to a group you administer (Backend.ManageGroup).
@@ -1666,6 +1675,8 @@ type GroupRequest struct {
 	Invite  *GroupInvite
 	// Photo is a square JPEG, for GroupPhoto.
 	Photo []byte
+	// Reactions are the emoji of GroupReactions.
+	Reactions []string
 	// ShareHistory, for GroupAdd, shares the group's recent messages with
 	// the people added (up to 100 from the last 14 days).
 	ShareHistory bool

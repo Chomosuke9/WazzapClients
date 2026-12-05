@@ -220,3 +220,41 @@ func TestSelfInfo(t *testing.T) {
 		t.Errorf("%d rows for yourself and %d for someone else, want 3 fewer", self, other)
 	}
 }
+
+// TestGroupReactionsPage changes a group's default reactions: a click on
+// one picks another for its place, Save sends them, the reaction bar
+// offers them, and Reset brings WhatsApp's back.
+func TestGroupReactionsPage(t *testing.T) {
+	it := newInfoTest(t, "work")
+	u := it.u
+	it.click("info:reactions")
+	if u.info.sub != infoReactions {
+		t.Fatalf("Group reactions opened page %q", u.info.sub)
+	}
+	it.click("greact:0")
+	if !u.picker.open || u.picker.mode != pickGroupReaction {
+		t.Fatalf("a reaction's click opened picker %v (mode %v)", u.picker.open, u.picker.mode)
+	}
+	u.pickEmoji("🔥")
+	it.frame()
+	if u.picker.open || u.info.reactions.draft[0] != "🔥" {
+		t.Fatalf("picked into %q, picker open %v", u.info.reactions.draft, u.picker.open)
+	}
+	it.click("greact:save")
+	it.frame()
+	want := []string{"🔥", "❤️", "😂", "😮", "😢", "🙏"}
+	if got := u.chatByID("work").Reactions; !slices.Equal(got, want) {
+		t.Fatalf("saved %q, want %q", got, want)
+	}
+	if u.info.reactions.draft != nil {
+		t.Errorf("draft %q kept after saving", u.info.reactions.draft)
+	}
+	if got := u.barReactions(&model.Message{ChatID: "work"}); !slices.Equal(got, want) {
+		t.Errorf("reaction bar offers %q", got)
+	}
+	it.click("greact:reset")
+	it.frame()
+	if got := u.chatByID("work").Reactions; got != nil {
+		t.Errorf("reactions %q after Reset", got)
+	}
+}

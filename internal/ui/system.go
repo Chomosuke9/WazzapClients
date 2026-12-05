@@ -3,8 +3,10 @@ package ui
 import (
 	"image"
 
+	"gioui.org/font"
 	"gioui.org/layout"
 	"gioui.org/text"
+	"gioui.org/unit"
 
 	"github.com/chomosuke9/wazzapclients/internal/model"
 )
@@ -19,8 +21,13 @@ func (u *UI) layoutSystem(gtx C, c *model.Chat, m *model.Message, maxW int) D {
 	key := "sys:" + m.ID
 	btn := u.btn(key)
 	security := m.Notice == model.NoticeSecurity && !c.IsGroup
+	reactions := m.Notice == model.NoticeReactions && c.IsGroup
 	if security && btn.Clicked(gtx) {
 		u.openEncryption(c, c.Name)
+	}
+	if reactions && btn.Clicked(gtx) {
+		u.openInfo(c.ID)
+		u.openInfoSub(infoReactions)
 	}
 	// Privacy mode shows it under the pointer, as it does a message.
 	defer u.hiding(gtx, key, u.hovered[key] || btn.Hovered())()
@@ -46,6 +53,19 @@ func (u *UI) layoutSystem(gtx C, c *model.Chat, m *model.Message, maxW int) D {
 			return layout.Inset{Left: 12, Right: 12, Top: 5, Bottom: 6}.Layout(gtx, func(gtx C) D {
 				l := u.label(12.5, txt, p.DateChipText, labelOpts{align: text.Middle})
 				l.MaxLines = 0
+				if reactions {
+					// "View reactions" after the text, as on phones.
+					link := record(gtx, u.label(12.5, "View reactions", p.DateChipText, labelOpts{weight: font.Bold, maxLines: 1}).Layout)
+					gap := gtx.Dp(4)
+					return layout.Flex{Alignment: layout.End}.Layout(gtx,
+						layout.Rigid(func(gtx C) D {
+							gtx.Constraints.Max.X = max(0, gtx.Constraints.Max.X-link.size.X-gap)
+							return l.Layout(gtx)
+						}),
+						layout.Rigid(layout.Spacer{Width: unit.Dp(4)}.Layout),
+						layout.Rigid(func(gtx C) D { link.at(gtx, 0, 0); return D{Size: link.size} }),
+					)
+				}
 				if mark == nil {
 					return l.Layout(gtx)
 				}
@@ -61,7 +81,7 @@ func (u *UI) layoutSystem(gtx C, c *model.Chat, m *model.Message, maxW int) D {
 		})
 	}
 	var dims D
-	if security {
+	if security || reactions {
 		dims = clickable(gtx, btn, chip)
 	} else {
 		dims = chip(gtx)

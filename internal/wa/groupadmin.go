@@ -70,6 +70,9 @@ func (b *Backend) ManageGroup(r model.GroupRequest) {
 			err = cli.SetGroupMemberAddMode(ctx, jid, mode)
 		case model.GroupApproval:
 			err = cli.SetGroupJoinApprovalMode(ctx, jid, r.On)
+		case model.GroupReactions:
+			err = b.setGroupReactions(ctx, cli, jid, r.Reactions)
+			changed = false
 		case model.GroupLink:
 			ev.Link, err = cli.GetGroupInviteLink(ctx, jid, r.On)
 			changed = false

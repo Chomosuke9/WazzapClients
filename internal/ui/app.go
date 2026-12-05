@@ -861,7 +861,7 @@ func (u *UI) layoutWindow(gtx C) D {
 	u.layoutGallery(gtx)
 	u.layoutViewer(gtx)
 	u.layoutPicView(gtx)
-	if u.picker.shown() && (u.picker.mode == pickReaction || u.picker.mode == pickMedia || u.picker.mode == pickAudience || u.picker.mode == pickStatus) {
+	if u.picker.shown() && (u.picker.mode == pickReaction || u.picker.mode == pickMedia || u.picker.mode == pickAudience || u.picker.mode == pickStatus || u.picker.mode == pickGroupReaction) {
 		u.layoutPicker(gtx, image.Point{}, gtx.Constraints.Max.X)
 	}
 	u.layoutReplies(gtx)
@@ -2480,6 +2480,24 @@ func (u *UI) ShowOverlay(name string, x, y int) {
 		} else {
 			u.ctx = ctxMenu{kind: ctxChannelAdd, at: u.mouse}
 		}
+	case "groupreactions":
+		// Group reactions, of a group with its own (-ochat work).
+		if c := u.chatByID(u.selected.ID); c != nil {
+			c.Reactions = []string{"🇮🇱", "😡", "🥹", "😭", "⁉️", "🥺"}
+		}
+		u.openInfo(u.selected.ID)
+		u.info.anim.snap(true)
+		u.openInfoSub(infoReactions)
+		u.applyEvents()
+	case "groupreactionpick":
+		// Group reactions with its second being picked again (-ochat work).
+		u.openInfo(u.selected.ID)
+		u.info.anim.snap(true)
+		u.openInfoSub(infoReactions)
+		u.info.reactions = reactionEdit{draft: []string{"🔥", "❤️", "😂", "😮", "😢", "🙏"}, slot: 1}
+		u.openPicker(pickGroupReaction, nil)
+		u.picker.anim.snap(true)
+		u.applyEvents()
 	case "perms", "starred", "changes", "chatgallery", "timer", "restricted", "admins":
 		// The info panel's pages.
 		u.openInfo(u.selected.ID)

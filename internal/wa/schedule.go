@@ -673,6 +673,7 @@ func (b *Backend) reveal(ctx context.Context, chat, id string, fromMe bool, send
 func (b *Backend) rawNodes(ctx context.Context, node *waBinary.Node) (*waBinary.Node, bool) {
 	if node.Tag == "notification" && node.Attrs["type"] == "mex" {
 		b.noteScheduledMex(ctx, node)
+		b.noteGroupReactions(ctx, node)
 	}
 	b.noteRevealKeys(ctx, node)
 	b.noteOffline(node)

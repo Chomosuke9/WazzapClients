@@ -251,6 +251,11 @@ func (b *Backend) markGeneralChats() {
 	}
 	var general []any
 	for _, g := range groups.GetChildren() {
+		if s, ok := g.GetOptionalChildByTag("group_reaction_settings"); ok && g.Tag == "group" {
+			if id, _ := g.Attrs["id"].(string); id != "" {
+				b.updateChat(types.NewJID(id, types.GroupServer), "reactions", joinReactions(reactionSettings(s)), false)
+			}
+		}
 		if _, ok := g.GetOptionalChildByTag("general_chat"); !ok || g.Tag != "group" {
 			continue
 		}
