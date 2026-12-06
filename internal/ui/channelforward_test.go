@@ -49,6 +49,10 @@ func TestForwardedFromChannel(t *testing.T) {
 // status, and sending to it posts the post with its channel, besides
 // forwarding it to the chats picked, which then name the channel.
 func TestShareChannelPostToStatus(t *testing.T) {
+	// The card is drawn with Gio's headless renderer, which needs a GPU.
+	if !headlessWorks() {
+		t.Skip("no headless GPU renderer")
+	}
 	st := newSlashTest(t, "techdaily@newsletter")
 	u := st.u
 	st.settle()
@@ -161,6 +165,10 @@ func demoPNG(t *testing.T) []byte {
 // TestShareStickerToStatus: an animated sticker post not downloaded yet
 // is shared to status once it is, its first frame on the card.
 func TestShareStickerToStatus(t *testing.T) {
+	// The card is drawn with Gio's headless renderer, which needs a GPU.
+	if !headlessWorks() {
+		t.Skip("no headless GPU renderer")
+	}
 	anim := animatedWebP(t, color.NRGBA{R: 0xd0, A: 0xff}, color.NRGBA{B: 0xd0, A: 0xff})
 	st := newSlashTest(t, "techdaily@newsletter")
 	u := st.u
