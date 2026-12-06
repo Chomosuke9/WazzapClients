@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image"
+	"image/png"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -158,7 +161,7 @@ func (b *Backend) shareStatus(cli *whatsmeow.Client, p model.StatusPost) {
 		if sticker {
 			out, err = b.stickerCardVideo(raw.Message, sh.Base, sh.Media, enc)
 		} else {
-			out, err = b.cardVideo(raw.Message, p.File.Path, sh.Media, enc)
+			out, err = b.cardVideo(raw.Message, p.File.Path, sh.Media, sh.Radius, enc)
 		}
 		if err != nil {
 			b.log.Warnf("share %s to status as a video: %v", raw.ID, err)
@@ -188,9 +191,10 @@ const (
 
 // cardVideo makes the video of a video post's card: the post's video,
 // downloaded if it isn't yet, scaled into area of the card's picture at
-// still, with its sound, encoded as enc says. It returns a temporary MP4
-// to remove.
-func (b *Backend) cardVideo(post *model.Message, still string, area [4]float64, enc cardEnc) (string, error) {
+// still, its corners rounded by radius (a fraction of the card's width) as
+// the picture's are, with its sound, encoded as enc says. It returns a
+// temporary MP4 to remove.
+func (b *Backend) cardVideo(post *model.Message, still string, area [4]float64, radius float64, enc cardEnc) (string, error) {
 	src := b.mediaFilePath(post)
 	if _, err := os.Stat(src); err != nil {
 		t := b.beginTransfer(post.ChatID, post.ID, false)
@@ -205,12 +209,21 @@ func (b *Backend) cardVideo(post *model.Message, still string, area [4]float64, 
 	x, y := even(area[0]*cardVideoW), even(area[1]*cardVideoH)
 	w, h := even((area[2]-area[0])*cardVideoW), even((area[3]-area[1])*cardVideoH)
 	out := filepath.Join(os.TempDir(), "wazzap-card-"+post.ID+".mp4")
+	mask := filepath.Join(os.TempDir(), "wazzap-card-"+post.ID+"-mask.png")
+	if err := writeRoundMask(mask, w, h, radius*cardVideoW); err != nil {
+		return "", err
+	}
+	defer os.Remove(mask)
 	ctx, cancel := context.WithTimeout(b.ctx, 10*time.Minute)
 	defer cancel()
-	filter := fmt.Sprintf("[0:v]scale=%d:%d,setsar=1[bg];[1:v]scale=%d:%d,setsar=1[v];[bg][v]overlay=%d:%d:shortest=1,"+cardOutFormat+"[out]",
+	// The mask's alpha cuts the video's corners, showing the still's
+	// rounded ones under it.
+	filter := fmt.Sprintf("[0:v]scale=%d:%d,setsar=1[bg];[1:v]scale=%d:%d,setsar=1,format=rgba[v0];[2:v]format=gray[m];"+
+		"[v0][m]alphamerge=shortest=1[v];[bg][v]overlay=%d:%d:shortest=1,"+cardOutFormat+"[out]",
 		cardVideoW, cardVideoH, w, h, x, y)
 	cmd := exec.CommandContext(ctx, "ffmpeg", "-y", "-loglevel", "error",
-		"-loop", "1", "-framerate", strconv.Itoa(enc.fps), "-i", still, "-i", src, "-filter_complex", filter,
+		"-loop", "1", "-framerate", strconv.Itoa(enc.fps), "-i", still, "-i", src,
+		"-loop", "1", "-framerate", strconv.Itoa(enc.fps), "-i", mask, "-filter_complex", filter,
 		"-map", "[out]", "-map", "1:a?", "-t", strconv.Itoa(cardVideoMax),
 		"-c:v", "libx264", "-preset", "veryfast", "-crf", strconv.Itoa(enc.crf), "-r", strconv.Itoa(enc.fps),
 		"-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", "-color_range", "tv", "-colorspace", "bt709",
@@ -220,4 +233,31 @@ func (b *Backend) cardVideo(post *model.Message, still string, area [4]float64, 
 		return "", fmt.Errorf("ffmpeg: %v: %s", err, strings.TrimSpace(string(msg)))
 	}
 	return out, nil
+}
+
+// writeRoundMask writes a w x h grayscale PNG, white inside a rectangle
+// whose corners are rounded by r px (anti-aliased) and black outside.
+func writeRoundMask(path string, w, h int, r float64) error {
+	r = min(r, float64(min(w, h))/2)
+	m := image.NewGray(image.Rect(0, 0, w, h))
+	for y := range h {
+		for x := range w {
+			// The distance past the corner's circle, from the pixel's center.
+			px, py := float64(x)+0.5, float64(y)+0.5
+			cx := min(max(px, r), float64(w)-r)
+			cy := min(max(py, r), float64(h)-r)
+			d := math.Hypot(px-cx, py-cy) - r
+			a := min(max(0.5-d, 0), 1)
+			m.Pix[y*m.Stride+x] = uint8(a*255 + 0.5)
+		}
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	if err := png.Encode(f, m); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
 }

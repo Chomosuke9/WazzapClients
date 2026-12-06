@@ -1218,6 +1218,9 @@ type StatusPost struct {
 type StatusShare struct {
 	Post        *Message
 	Card, Media [4]float64
+	// Radius is how round the corners of the card's picture are, as a
+	// fraction of the picture's width: the video is cut to them.
+	Radius float64
 	// Base is the card without the post's animated sticker, a temporary
 	// file the backend removes; "" for other posts.
 	Base string

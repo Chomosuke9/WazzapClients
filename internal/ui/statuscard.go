@@ -35,6 +35,7 @@ import (
 const (
 	shareW, shareH = 1080, 1920
 	sharePx        = 3 // px a dp, as phones draw it
+	cardPicRadius  = 7 // dp, the corners of a post's picture or video
 )
 
 // Card colors, WhatsApp's light ones in either theme, as phones draw it.
@@ -130,6 +131,9 @@ func (u *UI) renderShareCard(m *model.Message) (string, model.StatusShare, error
 	sh.Card = frac(card)
 	if m.Media == model.MediaVideo || m.Media == model.MediaGIF || animated {
 		sh.Media = frac(media)
+		if !animated {
+			sh.Radius = float64(cardPicRadius*sharePx) / shareW
+		}
 	}
 	return path, sh, nil
 }
@@ -232,11 +236,11 @@ func (u *UI) drawShareCard(gtx C, m *model.Message, o *model.ChannelOrigin, pic,
 			s := image.Pt(ps.X+2*in, ps.Y+2*in)
 			fillRRect(gtx, image.Rectangle{Max: s}, gtx.Dp(10), cardHead)
 			if pic != nil {
-				c := clip.UniformRRect(picAt, gtx.Dp(7)).Push(gtx.Ops)
+				c := clip.UniformRRect(picAt, gtx.Dp(cardPicRadius)).Push(gtx.Ops)
 				paintCover(gtx, pic.op, pic.size, picAt)
 				c.Pop()
 			} else {
-				fillRRect(gtx, picAt, gtx.Dp(7), rgb(0xd1d7db))
+				fillRRect(gtx, picAt, gtx.Dp(cardPicRadius), rgb(0xd1d7db))
 			}
 			if m.Media == model.MediaVideo || m.Media == model.MediaGIF {
 				c := picAt.Min.Add(picAt.Size().Div(2))
