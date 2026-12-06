@@ -154,6 +154,19 @@ func (u *UI) openAttachMenu() {
 // with the system's camera app (takePhoto), and New sticker is /sticker's
 // maker.
 func (u *UI) attachMenuItems(c *model.Chat) []menuItem {
+	if isChannelID(c.ID) {
+		// A channel's posts are photos, videos, stickers and polls.
+		return []menuItem{
+			{key: "photos", ic: icPhotosFill, col: attachPhotos, label: "Photos & videos", run: func() {
+				u.pickFiles(c.ID, "Choose photos and videos", []filepick.Filter{
+					{Name: "Photos and videos", Exts: append(append([]string(nil), photoExts...), videoExts...)},
+				})
+			}},
+			{key: "camera", ic: icCameraFill, col: attachCamera, label: "Camera", run: func() { u.takePhoto(c.ID) }},
+			{key: "poll", ic: pollIcon, col: attachPoll, label: "Poll", run: func() { u.openPoll() }},
+			{key: "newsticker", ic: icStickerFill, col: attachSticker, label: "New sticker", run: func() { u.makeSticker(c) }},
+		}
+	}
 	items := []menuItem{
 		{key: "doc", ic: icDocumentFill, col: attachDocument, label: "Document", run: func() {
 			u.pickFiles(c.ID, "Choose documents", nil)
@@ -465,9 +478,14 @@ func (u *UI) addFiles(chatID string, files []*attachFile) {
 		return
 	}
 	if len(a.files) > 0 && a.chatID != chatID || !isStatusDestination(chatID) &&
-		(u.selected == nil || u.selected.ID != chatID || isChannelID(chatID)) {
+		(u.selected == nil || u.selected.ID != chatID || u.closedChannel(chatID)) {
 		removeTemps(files)
 		return
+	}
+	if isChannelID(chatID) {
+		if files = u.channelFiles(files); len(files) == 0 {
+			return
+		}
 	}
 	if len(files) == 0 {
 		return
@@ -499,6 +517,28 @@ func (u *UI) addFiles(chatID string, files []*attachFile) {
 	u.requestFocus(&u.conv.composer)
 }
 
+// closedChannel reports whether id is a channel you can't post in: files
+// dropped, pasted or picked for it go nowhere.
+func (u *UI) closedChannel(id string) bool { return isChannelID(id) && !u.ownsChannel(id) }
+
+// channelFiles keeps the photos and videos of files, which a channel's
+// posts can be, and says the rest went.
+func (u *UI) channelFiles(files []*attachFile) []*attachFile {
+	var keep, drop []*attachFile
+	for _, f := range files {
+		if f.Media == model.MediaImage || f.Media == model.MediaVideo || f.Media == model.MediaGIF {
+			keep = append(keep, f)
+		} else {
+			drop = append(drop, f)
+		}
+	}
+	if len(drop) > 0 {
+		removeTemps(drop)
+		u.toast("Channels can only post photos and videos here.")
+	}
+	return keep
+}
+
 // classify tells how a file is sent: photos and videos as media, the
 // rest as documents.
 func classify(path string) model.Media {
@@ -514,7 +554,7 @@ func classify(path string) model.Media {
 // attachPaths adds dropped or pasted files to the open chat's send view.
 func (u *UI) attachPaths(paths []string) {
 	statusPage := u.page == pageStatus && (len(u.attach.files) == 0 || isStatusDestination(u.attach.chatID))
-	if !statusPage && (u.selected == nil || isChannelID(u.selected.ID) || u.selPage != u.page) {
+	if !statusPage && (u.selected == nil || u.closedChannel(u.selected.ID) || u.selPage != u.page) {
 		u.toast("Open a chat to send files to it.")
 		return
 	}
@@ -642,7 +682,7 @@ func (u *UI) updatePaste(gtx C) {
 			continue
 		}
 		switch {
-		case u.selected != nil && !isChannelID(u.selected.ID):
+		case u.selected != nil && !u.closedChannel(u.selected.ID):
 			u.pasteFiles()
 		case gtx.Focused(&u.conv.composer):
 			gtx.Execute(clipboard.ReadCmd{Tag: &u.conv.composer})

@@ -561,7 +561,11 @@ func (b *Backend) uploadAndSend(jid types.JID, m *model.Message, up upload, msg 
 		fail(err)
 		return
 	}
-	uploaded(inner, res)
+	if channel {
+		channelUploaded(inner, res, up.data)
+	} else {
+		uploaded(inner, res)
+	}
 	if v, ok := inner.(*waE2E.VideoMessage); ok && m.Zap {
 		setInstantVideo(msg, v) // a copy of it travels in the unknown fields
 	}

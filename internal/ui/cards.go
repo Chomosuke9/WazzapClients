@@ -47,13 +47,24 @@ const (
 	buttonContacts                               // every contact a message shares
 	buttonMap                                    // a live location on the map
 	buttonPack                                   // the sticker pack it shares or links to
+	buttonChannel                                // the channel a post was forwarded from (Value: its JID)
 )
 
-// cardButtons are the buttons under m's card.
+// cardButtons are the buttons under m's card, and under a channel's
+// forwarded post its View channel.
 func cardButtons(m *model.Message) []model.Button {
 	if m.Kind == model.KindDeleted || m.Kind == model.KindUnsupported || m.Kind == model.KindWaiting {
 		return nil
 	}
+	bs := ownCardButtons(m)
+	if o := m.FromChannel; o != nil && m.Forwarded && !isChannelID(m.ChatID) {
+		bs = append(bs, model.Button{Kind: buttonChannel, Label: "View channel", Value: o.ID})
+	}
+	return bs
+}
+
+// ownCardButtons are the buttons under m's card.
+func ownCardButtons(m *model.Message) []model.Button {
 	if m.Pack != nil && (m.Media == model.MediaStickerPack || m.Media == model.MediaNone) {
 		return []model.Button{{Kind: buttonPack, Label: "View sticker pack"}}
 	}
@@ -103,6 +114,8 @@ func (u *UI) pressCardButton(m *model.Message, b model.Button) {
 		u.openMap(m.Location)
 	case buttonPack:
 		u.openPackView(m)
+	case buttonChannel:
+		u.viewChannel(b.Value)
 	}
 }
 

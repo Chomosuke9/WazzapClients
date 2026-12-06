@@ -1261,7 +1261,7 @@ func (u *UI) layoutBubble(gtx C, c *model.Chat, m *model.Message, tail bool, max
 	var fwd part
 	if m.Forwarded && m.Kind != model.KindDeleted {
 		fwd = record(cgtx, func(gtx C) D {
-			return u.forwardedLabel(gtx, m, secondary)
+			return u.forwardedLabel(gtx, m, textCol, secondary)
 		})
 		contentW = max(contentW, fwd.size.X+2*textInset)
 	}
@@ -1611,17 +1611,40 @@ func (u *UI) paintBubble(gtx C, w, h int, bg color.NRGBA, out, tail bool) {
 }
 
 // forwardedLabel draws "Forwarded" above a forwarded message's content,
-// or "Forwarded many times" with a double arrow, like WhatsApp.
-func (u *UI) forwardedLabel(gtx C, m *model.Message, secondary color.NRGBA) D {
+// or "Forwarded many times" with a double arrow, like WhatsApp; and under
+// it the name of the channel a post was forwarded from.
+func (u *UI) forwardedLabel(gtx C, m *model.Message, text, secondary color.NRGBA) D {
 	ic, txt := icForwardOne, "Forwarded"
 	if m.ForwardedMany {
 		ic, txt = icForward, "Forwarded many times"
 	}
-	return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-		layout.Rigid(iconW(ic, 16, secondary)),
-		layout.Rigid(layout.Spacer{Width: 4}.Layout),
-		layout.Rigid(u.label(13, txt, secondary, labelOpts{italic: true, maxLines: 1}).Layout),
+	row := func(gtx C) D {
+		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+			layout.Rigid(iconW(ic, 16, secondary)),
+			layout.Rigid(layout.Spacer{Width: 4}.Layout),
+			layout.Rigid(u.label(13, txt, secondary, labelOpts{italic: true, maxLines: 1}).Layout),
+		)
+	}
+	name := ""
+	if o := m.FromChannel; o != nil {
+		name = first(o.Name, u.channelName(o.ID))
+	}
+	if name == "" {
+		return row(gtx)
+	}
+	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+		layout.Rigid(row),
+		layout.Rigid(layout.Spacer{Height: 2}.Layout),
+		layout.Rigid(u.label(14, name, text, labelOpts{weight: font.Medium, maxLines: 1}).Layout),
 	)
+}
+
+// channelName is the name of a channel you follow or are suggested, or "".
+func (u *UI) channelName(id string) string {
+	if ch := u.channelByID(id); ch != nil {
+		return ch.Name
+	}
+	return ""
 }
 
 // quoteStatus follows the poster's name in the quote of a status update.

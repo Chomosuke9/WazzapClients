@@ -219,6 +219,7 @@ var migrations = []string{
 	`ALTER TABLE wz_chats ADD COLUMN locked INTEGER NOT NULL DEFAULT 0`,       // chatlock.go
 	`ALTER TABLE wz_status ADD COLUMN music TEXT NOT NULL DEFAULT ''`,         // statusmusic.go
 	`ALTER TABLE wz_chats ADD COLUMN reactions TEXT NOT NULL DEFAULT ''`,      // groupreactions.go
+	`ALTER TABLE wz_status ADD COLUMN channel TEXT NOT NULL DEFAULT ''`,       // statusforward.go
 }
 
 func (s *msgStore) init(ctx context.Context) error {

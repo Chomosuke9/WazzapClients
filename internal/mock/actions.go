@@ -121,6 +121,19 @@ func (b *Backend) copyTo(src *model.Message, chatID string, forwarded bool, quot
 	m.Sender, m.SenderID, m.Quote, m.Reactions, m.MyReaction, m.Starred, m.Pinned = "", "", quote, nil, "", false, false
 	m.Forwarded = forwarded
 	m.ForwardedMany = forwarded && src.ForwardedMany
+	if !forwarded || strings.HasSuffix(chatID, "@newsletter") {
+		m.FromChannel = nil
+	} else if strings.HasSuffix(src.ChatID, "@newsletter") {
+		// As phones send it: the post's channel, by the name it has.
+		m.FromChannel = &model.ChannelOrigin{ID: src.ChatID}
+		for _, list := range [][]*model.Channel{b.channels, b.suggested} {
+			for _, ch := range list {
+				if ch.ID == src.ChatID {
+					m.FromChannel.Name = ch.Name
+				}
+			}
+		}
+	}
 	b.add(&m)
 	cp := m
 	b.emit(model.MessageEvent{Msg: &cp})

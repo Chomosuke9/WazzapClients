@@ -211,6 +211,25 @@ func (u *UI) channelsChanged() {
 	}
 }
 
+// viewChannel opens a channel a forward names: one you follow, or one
+// suggested to you as a preview, or else the dialog that shows it to
+// follow, which asks the server for it by its JID.
+func (u *UI) viewChannel(id string) {
+	if !isChannelID(id) {
+		return
+	}
+	if ch := u.channelByID(id); ch != nil {
+		u.setPage(pageChannels)
+		u.open(channelChat(ch))
+		ch.Unread = 0
+		return
+	}
+	u.resolving = id
+	u.dialog = dialogState{kind: dialogInvite, invite: inviteState{code: id, channel: true}}
+	u.dialog.invite.desc.Axis = layout.Vertical
+	u.backend.ResolveLink(model.LinkChannel, id)
+}
+
 // openChannel opens a followed channel on the Channels page.
 func (u *UI) openChannel(id string) {
 	ch := u.followedChannel(id)

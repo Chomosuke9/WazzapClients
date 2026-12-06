@@ -15,6 +15,7 @@ import (
 	"gioui.org/widget/material"
 
 	"github.com/chomosuke9/wazzapclients/internal/model"
+	"github.com/chomosuke9/wazzapclients/internal/ui/icon"
 )
 
 type dialogKind int
@@ -81,6 +82,9 @@ type dialogState struct {
 	shareHistory bool
 	members      []string // addTo's members, left out of the list
 	fwd          []*model.Message
+	// statusQuality is what a share to My status goes out at, picked in the
+	// forward bar like the send view's photo quality.
+	statusQuality model.Quality
 	// mentionFor makes it the editor of a custom mention of that group
 	// (custommention.go): a name, then the members it mentions, in listName
 	// and picked. mentionEdit is the one being changed, "" for a new one.
@@ -174,7 +178,7 @@ func (u *UI) openForward(msgs []*model.Message) {
 	if msgs = keep; len(msgs) == 0 {
 		return
 	}
-	u.dialog = dialogState{kind: dialogForward, fwd: msgs}
+	u.dialog = dialogState{kind: dialogForward, fwd: msgs, statusQuality: savedQuality(u.backend, u.rawPhotos)}
 	u.dialog.search.SingleLine = true
 	u.dialog.list.Axis = layout.Vertical
 	u.requestFocus(&u.dialog.search)
@@ -444,7 +448,17 @@ func (u *UI) forwardPanel(gtx C) D {
 				}
 			}
 		} else {
-			u.backend.Forward(d.fwd, d.picked)
+			chats := d.picked
+			if i := indexOf(chats, statusRowID); i >= 0 {
+				// A channel's posts shared to your status, each an update.
+				chats = append(chats[:i:i], chats[i+1:]...)
+				for _, m := range d.fwd {
+					u.shareToStatus(m, d.statusQuality)
+				}
+			}
+			if len(chats) > 0 {
+				u.backend.Forward(d.fwd, chats)
+			}
 			u.endSelect()
 		}
 		u.closeDialog()
@@ -590,7 +604,12 @@ func (u *UI) forwardPanel(gtx C) D {
 								return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 									layout.Rigid(check),
 									layout.Rigid(gap),
-									layout.Rigid(func(gtx C) D { return u.avatar(gtx, r.id, r.name, r.group, 44) }),
+									layout.Rigid(func(gtx C) D {
+										if r.id == statusRowID {
+											return u.avatar(gtx, u.meID, "", false, 44) // your own picture
+										}
+										return u.avatar(gtx, r.id, r.name, r.group, 44)
+									}),
 									layout.Rigid(layout.Spacer{Width: 14}.Layout),
 									layout.Flexed(1, func(gtx C) D {
 										if r.about == "" {
@@ -671,6 +690,10 @@ func (u *UI) forwardRows(d *dialogState) []fwdRow {
 		return true
 	}
 	rows := d.rows[:0] // reused every frame
+	if statusShareable(d.fwd) && (q == "" || strings.Contains("my status", q)) {
+		// As phones offer a channel's post: your status first.
+		rows = append(rows, fwdRow{header: "Status"}, fwdRow{id: statusRowID, name: "My status", about: "Share to your status"})
+	}
 	n := len(rows)
 	for _, c := range u.chats {
 		if !keep(c.ID, c.IsGroup) || (d.contacts && c.Self) || c.Locked {
@@ -704,6 +727,115 @@ func (u *UI) forwardRows(d *dialogState) []fwdRow {
 	return rows
 }
 
+// statusQualityRow offers the qualities a share to My status can go out
+// at, as the send view's quality menu does: Standard, HD and, while that
+// extra feature is on, Raw.
+func (u *UI) statusQualityRow(gtx C, d *dialogState) D {
+	p := u.pal
+	qs := []model.Quality{model.QualityStandard, model.QualityHD}
+	if u.rawPhotos {
+		qs = append(qs, model.QualityRaw)
+	}
+	names := map[model.Quality]string{model.QualityStandard: "Standard", model.QualityHD: "HD", model.QualityRaw: "Raw"}
+	kids := []layout.FlexChild{
+		layout.Rigid(u.label(14, "Status quality", p.TextSecondary, labelOpts{maxLines: 1}).Layout),
+	}
+	for _, q := range qs {
+		c := u.btn("fwd:quality:" + qualityPrefs[q])
+		if c.Clicked(gtx) {
+			d.statusQuality = q
+			u.backend.SetPref(prefPhotoQuality, qualityPrefs[q])
+		}
+		var on float32
+		if d.statusQuality == q {
+			on = 1
+		}
+		kids = append(kids, layout.Rigid(layout.Spacer{Width: 8}.Layout), layout.Rigid(func(gtx C) D {
+			return u.chip(gtx, c, on, func(gtx C) D {
+				col := p.ChipText
+				if on > 0 {
+					col = p.ChipActiveText
+				}
+				return layout.Inset{Left: 12, Right: 12}.Layout(gtx, u.label(14, names[q], col, labelOpts{maxLines: 1}).Layout)
+			})
+		}))
+	}
+	gtx.Constraints.Min.X = gtx.Constraints.Max.X
+	return background(gtx, p.Panel, 0, func(gtx C) D {
+		return layout.Inset{Left: 24, Right: 16, Top: 12}.Layout(gtx, func(gtx C) D {
+			return layout.Flex{Alignment: layout.Middle}.Layout(gtx, kids...)
+		})
+	})
+}
+
+// shareToStatus posts m, a channel's post, to your status as phones share
+// one: a picture of its card (statuscard.go), which the backend turns into
+// a video of a video post. A photo or sticker not downloaded yet is shared
+// once it is (shareDownloaded): its card would show nothing.
+func (u *UI) shareToStatus(m *model.Message, q model.Quality) {
+	if (m.Media == model.MediaImage || m.Media == model.MediaSticker) && u.backend.MediaData(m.ChatID, m.ID) == nil {
+		u.statusShares = append(u.statusShares, pendingShare{m, q})
+		u.toast("Sharing to status once it downloads…")
+		return
+	}
+	u.postShare(m, q)
+}
+
+func (u *UI) postShare(m *model.Message, q model.Quality) {
+	path, sh, err := u.renderShareCard(m)
+	if err != nil {
+		u.toast("Couldn't share to status")
+		return
+	}
+	u.backend.PostStatus(model.StatusPost{File: &model.Attachment{Path: path, Media: model.MediaImage, Quality: q}, Share: &sh})
+}
+
+// pendingShare is a post shared to status waiting for its picture.
+type pendingShare struct {
+	m *model.Message
+	q model.Quality
+}
+
+// shareDownloaded shares the posts that waited for e's download.
+func (u *UI) shareDownloaded(e model.MediaEvent) {
+	keep := u.statusShares[:0]
+	for _, p := range u.statusShares {
+		switch {
+		case p.m.ChatID != e.ChatID || p.m.ID != e.MsgID:
+			keep = append(keep, p)
+		case e.Failed:
+			u.toast("Couldn't share to status: the post didn't download")
+		default:
+			u.postShare(p.m, p.q)
+		}
+	}
+	u.statusShares = keep
+}
+
+// statusRowID is the forward picker's My status row.
+const statusRowID = "status@broadcast"
+
+// statusShareable reports whether msgs can all go to your status: posts of
+// a channel, or messages forwarded from one, that are text, a photo, a
+// video, a GIF or a sticker, as phones share them.
+func statusShareable(msgs []*model.Message) bool {
+	for _, m := range msgs {
+		if !isChannelID(m.ChatID) && m.FromChannel == nil {
+			return false
+		}
+		switch {
+		case m.Kind == model.KindDeleted || m.Kind == model.KindUnsupported || m.Kind == model.KindWaiting:
+			return false
+		case m.Media == model.MediaImage, m.Media == model.MediaGIF, m.Media == model.MediaSticker,
+			m.Media == model.MediaVideo && !m.Round:
+		case m.Media == model.MediaNone && trimSpace(m.Text) != "" && !hasCard(m):
+		default:
+			return false
+		}
+	}
+	return len(msgs) > 0
+}
+
 // digitsOf returns the digits of a phone number.
 func digitsOf(phone string) string {
 	d, _ := typedDigits(phone)
@@ -714,6 +846,9 @@ func digitsOf(phone string) string {
 func (u *UI) forwardName(d *dialogState, id string) string {
 	if d.mentionFor != "" {
 		return u.customMentionMember(d.mentionFor, id)
+	}
+	if id == statusRowID {
+		return "My status"
 	}
 	if c := u.chatByID(id); c != nil {
 		return c.Name
@@ -728,7 +863,6 @@ func (u *UI) forwardName(d *dialogState, id string) string {
 
 // forwardBar names the picked chats next to the send button.
 func (u *UI) forwardBar(gtx C, d *dialogState) D {
-	p := u.pal
 	var names []string
 	for _, id := range d.picked {
 		if n := u.forwardName(d, id); n != "" {
@@ -739,6 +873,19 @@ func (u *UI) forwardBar(gtx C, d *dialogState) D {
 	if d.mentionFor != "" {
 		send = icTick
 	}
+	gtx.Constraints.Min.X = gtx.Constraints.Max.X
+	if indexOf(d.picked, statusRowID) >= 0 {
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Rigid(func(gtx C) D { return u.statusQualityRow(gtx, d) }),
+			layout.Rigid(func(gtx C) D { return u.forwardSendRow(gtx, names, send) }),
+		)
+	}
+	return u.forwardSendRow(gtx, names, send)
+}
+
+// forwardSendRow is the forward bar's row of the names picked and Send.
+func (u *UI) forwardSendRow(gtx C, names []string, send *icon.Icon) D {
+	p := u.pal
 	gtx.Constraints.Min.X = gtx.Constraints.Max.X
 	return background(gtx, p.Panel, 0, func(gtx C) D {
 		return vcenter(gtx, gtx.Dp(72), func(gtx C) D {

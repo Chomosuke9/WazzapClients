@@ -24,6 +24,10 @@ func (b *Backend) PostStatus(p model.StatusPost) {
 	if cli == nil || cli.Store.ID == nil {
 		return
 	}
+	if p.Share != nil {
+		b.shareStatus(cli, p)
+		return
+	}
 	if p.GroupID != "" {
 		j, err := types.ParseJID(p.GroupID)
 		if err != nil || j.Server != types.GroupServer {
@@ -56,6 +60,26 @@ func (b *Backend) PostStatus(p model.StatusPost) {
 		return
 	}
 
+	b.postStatusFile(cli, p, st, nil)
+}
+
+// statusExtra is what a shared channel post's status adds to its file:
+// its context and annotations, and done, run once the file is read.
+type statusExtra struct {
+	ci   *waE2E.ContextInfo
+	ann  []*waE2E.InteractiveAnnotation
+	done func()
+}
+
+// postStatusFile posts p's photo or video as st, with ex (a shared channel
+// post's) when it isn't nil.
+func (b *Backend) postStatusFile(cli *whatsmeow.Client, p model.StatusPost, st storedStatus, ex *statusExtra) {
+	started := false
+	defer func() {
+		if !started && ex != nil && ex.done != nil {
+			ex.done()
+		}
+	}()
 	a := *p.File
 	name := filepath.Base(a.Path)
 	m := &model.Message{ID: st.id, ChatID: statusChat, FromMe: true, Kind: model.KindImage, Media: a.Media,
@@ -97,7 +121,11 @@ func (b *Backend) PostStatus(p model.StatusPost) {
 	if !b.storeStatus(st) {
 		return
 	}
+	started = true
 	go func() {
+		if ex != nil && ex.done != nil {
+			defer ex.done()
+		}
 		if m.Media == model.MediaVideo || m.Media == model.MediaAudio || m.Media == model.MediaVoice {
 			if st, err := os.Stat(a.Path); err == nil && st.Size() <= maxLocalCopy {
 				// Your own update plays without a download. Copied here,
@@ -109,6 +137,15 @@ func (b *Backend) PostStatus(p model.StatusPost) {
 		defer cancel()
 		videoStill(m, &up)
 		msg, inner := fileMessage(m, up, p.Text, nil, false)
+		if ex != nil {
+			setContext(msg, ex.ci)
+			switch x := inner.(type) {
+			case *waE2E.ImageMessage:
+				x.Annotations = ex.ann
+			case *waE2E.VideoMessage:
+				x.Annotations = ex.ann
+			}
+		}
 		res, err := up.push(ctx, cli, m.Media, false)
 		if err != nil {
 			b.statusFailed(st.id, err)

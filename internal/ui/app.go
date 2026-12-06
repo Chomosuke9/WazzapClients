@@ -44,9 +44,12 @@ var filterNames = [...]string{"All", "Unread", "Favourites", "Groups"}
 // It is only touched from the window goroutine; backend updates arrive
 // through Backend.Poll.
 type UI struct {
-	th   *material.Theme
-	pal  *Palette
-	dark bool
+	// statusShares are channel posts shared to status that wait for their
+	// picture to download (shareToStatus).
+	statusShares []pendingShare
+	th           *material.Theme
+	pal          *Palette
+	dark         bool
 	// doodles draws the wallpaper's doodles behind conversations.
 	doodles bool
 	// autoPhotos downloads pictures as they show (Settings > Chats);
@@ -1408,6 +1411,7 @@ func (u *UI) applyEvents() {
 				u.forgetViewerImage(e.MsgID)
 			}
 			u.videoDownloaded(e)
+			u.shareDownloaded(e)
 			u.fileDownloaded(e)
 			u.gifDownloaded(e)
 		case model.TransferEvent:
@@ -2223,7 +2227,7 @@ func (u *UI) ShowOverlay(name string, x, y int) {
 			u.status.viewer.anim.snap(true)
 		}
 	case "statusadd", "statusmenu", "statusprivacy", "statustext", "statussend",
-		"statushidden", "statusrowmenu", "statuspeople", "statusname", "statusnew", "statusaudience", "statusviews":
+		"statushidden", "statusrowmenu", "statuspeople", "statusname", "statusnew", "statusaudience", "statusviews", "statusshared", "statussharedphoto":
 		// Posting a status, from the Status page; the Hidden section open,
 		// a contact's menu (Hide), an update shared with close friends;
 		// Status privacy, an audience's people, its name and emoji, and a
@@ -2238,6 +2242,32 @@ func (u *UI) ShowOverlay(name string, x, y int) {
 			u.status.showHidden = true
 		case "statusrowmenu":
 			u.ctx = ctxMenu{kind: ctxStatusRow, chatID: "budi", at: u.mouse}
+		case "statusshared", "statussharedphoto":
+			// Tech Daily's latest text post shared to your status, or
+			// the latest photo post of a channel.
+			var post *model.Message
+			for _, ch := range u.channels {
+				msgs := u.backend.Messages(ch.ID, 50)
+				for i := len(msgs) - 1; i >= 0 && post == nil; i-- {
+					m := msgs[i]
+					if statusShareable(msgs[i:i+1]) && (name == "statusshared" && m.Media == model.MediaNone && ch.ID == "techdaily@newsletter" ||
+						name == "statussharedphoto" && m.Media == model.MediaImage) {
+						post = m
+					}
+				}
+			}
+			if post != nil {
+				u.shareToStatus(post, model.QualityHD)
+			}
+			u.applyEvents()
+			for _, t := range u.statuses {
+				if t.Mine {
+					u.status.viewer.show(t)
+					u.status.viewer.index = len(t.Updates) - 1
+					u.status.viewer.paused = true
+					u.status.viewer.anim.snap(true)
+				}
+			}
 		case "statusviews":
 			for _, t := range u.statuses {
 				if t.Mine {

@@ -1,7 +1,9 @@
 package wa
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -573,6 +575,11 @@ func (b *Backend) sendCopy(src *model.Message, chatID string, forwarded bool, re
 		// Each forward adds one to the score, which says "Forwarded many
 		// times" from manyForwards on.
 		ci = &waE2E.ContextInfo{IsForwarded: proto.Bool(true), ForwardingScore: proto.Uint32(raw.fwdScore + 1)}
+		if f := b.forwardedFrom(ctx, &raw, jid); f != nil {
+			// The bubble names the channel and offers to view it.
+			ci.ForwardedNewsletterMessageInfo = f
+			ci.ForwardOrigin = waE2E.ContextInfo_UNKNOWN.Enum()
+		}
 	}
 	if reply != nil {
 		if ci == nil {
@@ -626,7 +633,8 @@ func (b *Backend) sendCopy(src *model.Message, chatID string, forwarded bool, re
 		id := m.ID
 		go func() {
 			t := b.beginTransfer(chatID, id, true)
-			handle, err := b.reupload(t.context(ctx), cli, part, isChannel(jid))
+			local, _ := os.ReadFile(b.mediaPath(chatID, id))
+			handle, err := b.reupload(t.context(ctx), cli, part, isChannel(jid), local)
 			if t.end() {
 				b.takeBack(chatID, id)
 				return
@@ -635,6 +643,10 @@ func (b *Backend) sendCopy(src *model.Message, chatID string, forwarded bool, re
 				b.log.Warnf("upload the copy of %s again: %v", src.ID, err)
 				b.sendFailed(chatID, id, "Couldn't send the file.")
 				return
+			}
+			if e := msg.GetStickerMessage(); e != nil && isChannel(jid) {
+				b.log.Infof("post sticker %s to %s: %dx%d %s, %d bytes, %s, handle %q", id, chatID, e.GetWidth(), e.GetHeight(),
+					e.GetMimetype(), e.GetFileLength(), e.GetURL(), handle)
 			}
 			b.sendAsyncExtra(chatID, jid, id, msg, nil, nil, handle)
 		}()
@@ -668,15 +680,20 @@ func mediaPart(m *waE2E.Message) whatsmeow.DownloadableMessage {
 	return nil
 }
 
-// reupload downloads the file part names and uploads it again, for a
-// channel (as it is) or a chat (encrypted), and points part at the new
-// upload. It returns the upload's handle, which a channel's post names.
-func (b *Backend) reupload(ctx context.Context, cli *whatsmeow.Client, part whatsmeow.DownloadableMessage, channel bool) (string, error) {
+// reupload uploads the file part names again, for a channel (as it is)
+// or a chat (encrypted), and points part at the new upload: local, the
+// copy on disk, when it's that file, or else what part's link downloads
+// (a recent or favourite sticker's link has often expired). It returns
+// the upload's handle, which a channel's post names.
+func (b *Backend) reupload(ctx context.Context, cli *whatsmeow.Client, part whatsmeow.DownloadableMessage, channel bool, local []byte) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
-	data, err := cli.Download(ctx, part)
-	if err != nil {
-		return "", err
+	data := local
+	var err error
+	if sum := sha256.Sum256(local); len(local) == 0 || !bytes.Equal(sum[:], part.GetFileSHA256()) {
+		if data, err = cli.Download(ctx, part); err != nil {
+			return "", err
+		}
 	}
 	var res whatsmeow.UploadResponse
 	if mt := whatsmeow.GetMediaType(part); channel {
@@ -688,7 +705,11 @@ func (b *Backend) reupload(ctx context.Context, cli *whatsmeow.Client, part what
 		return "", err
 	}
 	if pm, ok := part.(proto.Message); ok {
-		uploaded(pm, res)
+		if channel {
+			channelUploaded(pm, res, data)
+		} else {
+			uploaded(pm, res)
+		}
 	}
 	return res.Handle, nil
 }

@@ -739,8 +739,36 @@ Gotchas already found in the pinned version (v0.10.x):
   updates and answers an older page with nothing; your own channels' older posts are only
   what arrived live. Files are uploaded as they are (`UploadNewsletter`, its handle sent as
   `MediaHandle`), so a forward between a channel and a chat uploads the file again
-  (`reupload`). The list of followed channels has no follower counts: `refreshChannel`
-  asks for each. In the UI `channelByID` also finds suggested channels (they open as a
+  (`reupload`). A post names its file as phones do (`channelUploaded`, `channelmedia.go`):
+  no key, `https://mmg.whatsapp.net` and the direct path as its URL (the upload answers
+  with a bare host), `mediaDomainInfo` NON_E2EE, and a sticker its size, without which
+  phones showed it blank. Only photos and videos are attached, dropped or pasted into your
+  own channel (`closedChannel`, `channelFiles`), one post each: no albums. The list of followed channels has no follower counts: `refreshChannel`
+  asks for each. A forward of a post (and of a forward of one) carries the channel in
+  `ContextInfo.forwardedNewsletterMessageInfo`: its JID, the post's server ID and the
+  channel's name, with `forwardOrigin` UNKNOWN, as phones send it (`forwardedFrom`); it
+  reads as `Message.FromChannel`, whose name heads the bubble and whose View channel
+  button opens it (`viewChannel`, which asks the server by JID for one you don't know).
+  Phones share a post to status (WhatsApp Web can't) as a picture they draw of its card,
+  a 1080x1920 JPEG (a video post's: a 720x1280 MP4 of the video playing in it), sent as
+  an ordinary status with that forward info (content type `UPDATE_CARD`, the post's text
+  as `accessibilityText`), a RESHARE `statusAttributions` and an annotation naming the
+  channel whose polygon is the card's corners, which viewers make a link to the channel
+  (`wz_status.channel` keeps both, `cardArea`). The forward picker's My status does the
+  same: `renderShareCard` (`statuscard.go`) draws the card offscreen, at the quality picked
+  in the forward bar, and `shareStatus` (`statusforward.go`) lays a video post's video
+  over it with the system's ffmpeg (without it, the still goes). A photo or sticker not
+  downloaded yet waits for its download (`statusShares`, `shareDownloaded`): its card
+  came out blank. An animated sticker's post (WebP or Lottie) goes as a 720x1280 video too:
+  the UI draws the card a second time without it (`StatusShare.Base`), and
+  `stickerCardVideo` (`stickercard.go`) draws its frames (straight alpha; Go's RGBA is
+  premultiplied), pipes them into ffmpeg over that card and loops them to 5-15 s. A premium
+  Lottie sticker's effect plays once from the start, 387% of it and centered, cut to the
+  video (each frame then covers the effect's square). Raw quality makes these videos, and a
+  video post's, 60 frames a second (`cardEncoding`); the others are 30, as phones'. They're BT.709 in TV range
+  (`cardOutFormat`): from the card's JPEG ffmpeg kept full range, which phones clipped, the
+  doodles going white. Without
+  ffmpeg the card with its first frame goes. In the UI `channelByID` also finds suggested channels (they open as a
   preview with a Follow bar); use `followedChannel` where it must be one you follow.
 - GIF search follows KLIPY's integration requirements (docs.klipy.com): requests and
   media loads go from the app straight to KLIPY with the app key in the URL (it isn't
@@ -1325,7 +1353,7 @@ go run ./cmd/screenshot -compare shot.webp -crop 0,0,2000,1250 -scale 1.22 -view
 go run ./cmd/screenshot -compare info.png -crop 0,0,795,1597 -win 2560,1600 -right \
     -scale 1.5616 -view info -infoscroll 7 -infooffset 40
 # Render one overlay with demo data (menu, albummenu (-ochat family), accounts, loginaccounts, acctmode (an account's background modes, over the switcher: -at 1170,455), slash, slashkick, slashcalc, slashrun, scheduled (scheduled messages and the AFK bar), catchup (missed messages being counted), syncbar (the history sync's banner), syncing, syncwaiting, syncdone and syncstopped (its dialog), sendmenu (the send button's menu: -at 1858,1078 with -ochat work), schedule (Schedule message), ghost (/ghost; open a
-# group: -ochat work), statusviews (your status's Viewed by sheet), statusmention and statusmentioned (a status mention's card, and the status it opens: -ochat work), chatmenu, mute, lists, msgmenu, stickermenu, emoji, sticker, gifs (the GIF tab with demo results), viewer, forward, forwardpick (two chats picked), reply, replyphoto, linkpreview, linkloading (its card while it loads), invite,
+# group: -ochat work), statusviews (your status's Viewed by sheet), statusshared and statussharedphoto (a channel's post shared to your status: its card), statusmention and statusmentioned (a status mention's card, and the status it opens: -ochat work), chatmenu, mute, lists, msgmenu, stickermenu, emoji, sticker, gifs (the GIF tab with demo results), viewer, forward, forwardpick (two chats picked), reply, replyphoto, linkpreview, linkloading (its card while it loads), invite,
 # delete, select, edit, edits, recording, recordingpaused (a voice message being recorded, paused), reactions (who reacted: -ochat work), replies (an announcement's: -ochat work-ann), stickerreact (sticker reactions on the chat's last messages), stickerring (20 of them around a bubble), stickerreactors (who gave them), stickersound (stickers with a sound, and reactions: -ochat work), soundpicker (the picker with some), reactpicker (the reaction picker, with its Sticker tab), transfers (files uploading and downloading: -ochat mom -h 2400), mention, mentioned, shortcode (the :emoji: picker), votes (a poll's or event's votes: -ochat design or family), search (WAZZAP_DEMO_SEARCH=<query>), membersearch, listsearch (the chat list's search, the same variable), listchip, newlist, selectchats, applock, applockon, lockscreen, linkbar (the bar asking to open WhatsApp links here), pack and packtab (a sticker pack's dialog, and the picker with the chat's packs added: -ochat clara), mypacks and mypacksdrag (Your stickers with them, and its first pack dragged), channellink (a channel's link, to follow), sharelink (a share link's chat picker), zoombubble, zoommenu, privacy (also
 # privacystatus, privacycommunities); your own commands: usercmds (their page), usercmdadd (its dialog), usercmdpick (one in the picker); the Media panel:
 # gallery, gallerydocs, gallerylinks, galleryselect, starredall (the ⋮ menu's Starred messages); selectmenu, newlistchats; the open chat's convmenu, theme,

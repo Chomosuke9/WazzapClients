@@ -28,7 +28,13 @@ func (b *Backend) ResolveLink(kind model.LinkKind, code string) {
 		switch kind {
 		case model.LinkChannel:
 			var n *types.NewsletterMetadata
-			if n, err = cli.GetNewsletterInfoWithInvite(ctx, code); err == nil {
+			if j, perr := types.ParseJID(code); perr == nil && j.Server == types.NewsletterServer {
+				// A channel a forward names, by its JID.
+				n, err = cli.GetNewsletterInfo(ctx, j)
+			} else {
+				n, err = cli.GetNewsletterInfoWithInvite(ctx, code)
+			}
+			if err == nil {
 				m := metaFromNewsletter(n)
 				// Kept where Avatar finds its picture; a followed or
 				// suggested channel keeps what it has.

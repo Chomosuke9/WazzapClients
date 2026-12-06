@@ -421,6 +421,8 @@ type statusViewer struct {
 	reacts             bool
 	reactAnim          tween
 	mention            widget.Clickable // "Mentioned privately"
+	channel            widget.Clickable // "View channel", on a channel's post shared
+	card               widget.Clickable // the card on a channel's post shared (statuscard.go)
 	deleteBtn          widget.Clickable // delete your own group status
 	backdrop           tween            // the blurred update behind it fading in
 	views              statusViews      // who saw your own update (statusviews.go)
@@ -1001,6 +1003,33 @@ func (u *UI) statusSubtitle(gtx C, up *model.StatusUpdate) D {
 			})
 		}))
 	}
+	if o := up.Channel; o != nil {
+		white := rgb(0xffffff)
+		// A channel's post shared to status, as phones head it.
+		if v.channel.Clicked(gtx) && v.isOpen() {
+			v.close()
+			u.viewChannel(o.ID)
+		}
+		line = append(line, dot, layout.Rigid(func(gtx C) D {
+			return clickable(gtx, &v.channel, func(gtx C) D {
+				ic := gtx.Dp(15)
+				chev := gtx.Dp(18)
+				lg := gtx
+				lg.Constraints.Min.X = 0
+				lg.Constraints.Max.X = max(0, gtx.Constraints.Max.X-chev-ic-gtx.Dp(4))
+				l := record(lg, u.label(size, "View channel", white, labelOpts{weight: font.SemiBold, maxLines: 1}).Layout)
+				t := op.Offset(image.Pt(0, (l.size.Y-ic)/2)).Push(gtx.Ops)
+				channelsIcon(gtx, 15, white, color.NRGBA{}, false)
+				t.Pop()
+				x := ic + gtx.Dp(4)
+				l.at(gtx, x, 0)
+				t = op.Offset(image.Pt(x+l.size.X+gtx.Dp(2), (l.size.Y-gtx.Dp(16))/2)).Push(gtx.Ops)
+				drawIcon(gtx, icChevronRight, 16, white)
+				t.Pop()
+				return D{Size: image.Pt(x+l.size.X+chev, l.size.Y)}
+			})
+		}))
+	}
 	return layout.Flex{Alignment: layout.Middle}.Layout(gtx, line...)
 }
 
@@ -1230,7 +1259,9 @@ func (u *UI) layoutStatusContent(gtx C, t *model.StatusThread, up *model.StatusU
 	}
 	if img != nil {
 		// The whole picture fits inside the frame at zoom 1.
-		paintCover(gtx, img.op, img.size, zp.layout(gtx, r, img.size))
+		pr := zp.layout(gtx, r, img.size)
+		paintCover(gtx, img.op, img.size, pr)
+		u.layoutCardLink(gtx, up, pr)
 	}
 	if vid && u.status.viewer.isOpen() {
 		u.layoutStatusVideoCenter(gtx, t, up, r.Min.Add(r.Size().Div(2)))

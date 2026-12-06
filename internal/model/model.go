@@ -76,6 +76,13 @@ const (
 	ButtonList                    // opens a list to pick a reply from
 )
 
+// ChannelOrigin names the channel post a message was forwarded from.
+type ChannelOrigin struct {
+	ID       string // the channel's JID
+	Name     string // as the forward named it
+	ServerID int    // the post's server ID in the channel
+}
+
 // Button is one of the buttons under a business or bot message.
 type Button struct {
 	Kind  ButtonKind
@@ -225,6 +232,10 @@ type Message struct {
 	// ForwardedMany marks a message forwarded five times or more
 	// ("Forwarded many times").
 	ForwardedMany bool
+	// FromChannel is the channel a message forwarded from one came from
+	// (its ContextInfo's forwardedNewsletterMessageInfo): its name heads
+	// the bubble under "Forwarded", and a View channel button opens it.
+	FromChannel *ChannelOrigin
 	// Footer is the small print under a business message's text, and
 	// Buttons its buttons.
 	Footer  string
@@ -1120,6 +1131,12 @@ type StatusUpdate struct {
 	Liked bool
 	// Song is the song its poster added, or nil.
 	Song *Song
+	// Channel is the channel post it shares, which the viewer's View
+	// channel opens, or nil; CardArea is where its picture shows the
+	// post's card, which opens the channel too, as fractions of the
+	// picture (left, top, right, bottom), or zero.
+	Channel  *ChannelOrigin
+	CardArea [4]float64
 }
 
 // Song is a song added to a status update.
@@ -1181,12 +1198,29 @@ func (t *StatusThread) Latest() *StatusUpdate {
 }
 
 // StatusPost is a status update to post: Text on a Background color, or
-// a photo or video (File) with Text as its caption.
+// a photo or video (File) with Text as its caption, or a forward.
 type StatusPost struct {
 	GroupID    string // empty for a personal status
 	Text       string
 	Background uint32 // ARGB, for text
 	File       *Attachment
+	// Share is set when File is a picture of a channel's post's card,
+	// shared as phones share one. File is then the backend's to remove.
+	Share *StatusShare
+}
+
+// StatusShare is a channel's post shared to your status as phones share
+// it: a picture of the post's card (StatusPost.File) that the post's video
+// plays on, when it's a video or GIF, or its animated sticker, over Base.
+// Card is where the card is on the picture, which opens the channel, and
+// Media where the video or sticker goes, each as fractions of the picture
+// (left, top, right, bottom).
+type StatusShare struct {
+	Post        *Message
+	Card, Media [4]float64
+	// Base is the card without the post's animated sticker, a temporary
+	// file the backend removes; "" for other posts.
+	Base string
 }
 
 // StatusAudience is who sees your status updates.
@@ -1601,7 +1635,7 @@ type PhoneEvent struct {
 type LinkKind int
 
 const (
-	LinkChannel  LinkKind = iota // a channel's invite: https://whatsapp.com/channel/<code>
+	LinkChannel  LinkKind = iota // a channel's invite: https://whatsapp.com/channel/<code>, or its JID
 	LinkBusiness                 // a business's message link: https://wa.me/message/<code>
 	LinkContact                  // a contact's QR link: https://wa.me/qr/<code>
 )

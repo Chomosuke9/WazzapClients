@@ -402,7 +402,7 @@ func (u *UI) layoutAlbum(gtx C, c *model.Chat, r convRow, maxW int) (D, []image.
 	}
 	if m0.Forwarded {
 		fwd = record(cgtx, func(gtx C) D {
-			return u.forwardedLabel(gtx, m0, secondary)
+			return u.forwardedLabel(gtx, m0, textCol, secondary)
 		})
 	}
 	if m0.Quote != nil {

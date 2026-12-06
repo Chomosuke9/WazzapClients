@@ -59,6 +59,7 @@ func (r *rawMsg) fill(raw, edit []byte) {
 	m.Forwarded = c.ctx.GetIsForwarded()
 	m.Disappears = c.ctx.GetExpiration() > 0
 	m.ForwardedMany = forwardedMany(c.ctx)
+	m.FromChannel = channelOrigin(c.ctx)
 	r.fwdScore = c.ctx.GetForwardingScore()
 	m.SenderLabel = c.ctx.GetMemberLabel().GetLabel() // as sent; resolve has the latest
 	if !c.buttons.empty() {
@@ -140,6 +141,42 @@ const manyForwards = 5
 // many times.
 func forwardedMany(ci *waE2E.ContextInfo) bool {
 	return ci.GetIsForwarded() && ci.GetForwardingScore() >= manyForwards
+}
+
+// channelOrigin reads the channel post a message was forwarded from, or
+// returns nil.
+func channelOrigin(ci *waE2E.ContextInfo) *model.ChannelOrigin {
+	f := ci.GetForwardedNewsletterMessageInfo()
+	if f.GetNewsletterJID() == "" {
+		return nil
+	}
+	return &model.ChannelOrigin{ID: f.GetNewsletterJID(), Name: f.GetNewsletterName(), ServerID: int(f.GetServerMessageID())}
+}
+
+// forwardedFrom is what a forward of a channel's post, or of a message
+// forwarded from one, says of the channel, as phones send it. A forward
+// to a channel names none.
+func (b *Backend) forwardedFrom(ctx context.Context, src *rawMsg, to types.JID) *waE2E.ContextInfo_ForwardedNewsletterMessageInfo {
+	if isChannel(to) {
+		return nil
+	}
+	o := src.FromChannel
+	if from, _ := types.ParseJID(src.ChatID); isChannel(from) {
+		_, sid := b.store.postCounts(ctx, src.ChatID, src.ID)
+		name := ""
+		if m, ok := b.store.channelMeta(ctx, src.ChatID); ok {
+			name = m.name
+		}
+		o = &model.ChannelOrigin{ID: src.ChatID, Name: name, ServerID: int(sid)}
+	}
+	if o == nil {
+		return nil
+	}
+	f := &waE2E.ContextInfo_ForwardedNewsletterMessageInfo{NewsletterJID: proto.String(o.ID), NewsletterName: proto.String(o.Name)}
+	if o.ServerID > 0 {
+		f.ServerMessageID = proto.Int32(int32(o.ServerID))
+	}
+	return f
 }
 
 // quoteOf reads the quote in a message's context, or returns nil.

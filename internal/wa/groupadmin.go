@@ -283,9 +283,21 @@ func (b *Backend) sendStickerData(chatID string, jid types.JID, cli *whatsmeow.C
 	go func() {
 		ctx, cancel := context.WithTimeout(b.ctx, 5*time.Minute)
 		defer cancel()
-		res, err := cli.Upload(ctx, webp, whatsmeow.MediaImage)
+		channel := isChannel(jid)
+		var res whatsmeow.UploadResponse
+		var err error
+		if channel {
+			// A channel's files go as they are (channelmedia.go).
+			res, err = cli.UploadNewsletter(ctx, webp, whatsmeow.MediaImage)
+		} else {
+			res, err = cli.Upload(ctx, webp, whatsmeow.MediaImage)
+		}
 		if err == nil {
-			uploaded(e, res)
+			if channel {
+				channelUploaded(e, res, webp)
+			} else {
+				uploaded(e, res)
+			}
 			if sound != nil {
 				if res, err = cli.Upload(ctx, sound.Ogg, whatsmeow.MediaAudio); err == nil {
 					uploaded(audio, res)
@@ -298,8 +310,10 @@ func (b *Backend) sendStickerData(chatID string, jid types.JID, cli *whatsmeow.C
 			return
 		}
 		blob := marshal(e) // before sending, which may add to it
-		b.sendAsync(chatID, jid, m.ID, msg)
-		b.recentSticker(blob, time.Now(), chatID, m.ID)
+		b.sendAsyncExtra(chatID, jid, m.ID, msg, nil, nil, res.Handle)
+		if !channel { // a channel's copy has no key a chat could send it with
+			b.recentSticker(blob, time.Now(), chatID, m.ID)
+		}
 	}()
 	if r, ok := b.store.message(ctx, chatID, m.ID); ok {
 		return b.resolve(ctx, r, jid.Server == types.GroupServer)

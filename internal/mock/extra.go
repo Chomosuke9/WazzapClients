@@ -88,6 +88,25 @@ func (b *Backend) PostStatus(p model.StatusPost) {
 		up.Media = f.Media
 		if st, err := os.Stat(f.Path); f.Media == model.MediaImage && err == nil && st.Size() < 8<<20 {
 			up.Thumb, _ = os.ReadFile(f.Path)
+			b.mu.Lock()
+			if b.media == nil {
+				b.media = map[string][]byte{}
+			}
+			b.media["status@broadcast/"+up.ID] = up.Thumb
+			b.mu.Unlock()
+		}
+	}
+	if sh := p.Share; sh != nil {
+		// A channel's post, as the picture of its card the UI drew.
+		up.Channel, up.CardArea = sh.Post.FromChannel, sh.Card
+		if up.Channel == nil {
+			up.Channel = &model.ChannelOrigin{ID: sh.Post.ChatID}
+		}
+		if p.File != nil {
+			_ = os.Remove(p.File.Path)
+		}
+		if sh.Base != "" {
+			_ = os.Remove(sh.Base)
 		}
 	}
 	var mine *model.StatusThread

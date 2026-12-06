@@ -25,7 +25,8 @@ import (
 func (b *Backend) NewAlbum(chatID string, photos, videos int) string {
 	jid, err := types.ParseJID(chatID)
 	cli := b.client()
-	if err != nil || cli == nil || photos+videos < 2 {
+	if err != nil || cli == nil || photos+videos < 2 || isChannel(jid) {
+		// A channel's pictures go one by one, as phones post them.
 		return ""
 	}
 	id := cli.GenerateMessageID()
