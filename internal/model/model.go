@@ -1137,6 +1137,10 @@ type StatusUpdate struct {
 	// picture (left, top, right, bottom), or zero.
 	Channel  *ChannelOrigin
 	CardArea [4]float64
+	// Reshare is set on someone else's update that you may share to your
+	// own status (Backend.ReshareStatus): its poster allowed sharing
+	// (featureEligibilities.canBeReshared), or it mentioned you privately.
+	Reshare bool
 }
 
 // Song is a song added to a status update.
@@ -1871,6 +1875,14 @@ const PrefGhost = "ghost"
 // deleted". So does a status update someone else deletes.
 const PrefKeepDeleted = "keep_deleted"
 
+// PrefStatusSharing is the Pref key of Status privacy's Allow sharing, on
+// when "on": the status updates you post may be shared by those who see
+// them (featureEligibilities.canBeReshared). WhatsApp syncs no such
+// setting to linked devices, so the backend follows the account: each
+// update your phone posts sets it to what that update allowed. Off until
+// one does, or until it's turned on here.
+const PrefStatusSharing = "status_sharing"
+
 // PrefViewOnceReplay is the Pref key of the "Replay view once" extra
 // feature, on when "on": a view once message opens as often as you like,
 // and screenshots of it aren't blocked.
@@ -2245,6 +2257,10 @@ type Backend interface {
 	// LikeStatus likes someone's status update (the viewer's heart), or
 	// takes the like back. Only its poster learns of it.
 	LikeStatus(statusID string, like bool)
+	// ReshareStatus shares someone else's status update (one with
+	// StatusUpdate.Reshare set) to your own status, without naming its
+	// poster, as phones' Reshare does. It posts like PostStatus.
+	ReshareStatus(statusID string)
 	// StatusViews returns who saw one of your own status updates and the
 	// replies to it. A StatusEvent follows each new view or reply.
 	StatusViews(statusID string) StatusViews

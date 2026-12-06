@@ -418,14 +418,17 @@ type statusViewer struct {
 	// The reply bar's emoji button opens the quick reactions (reacts), and
 	// its heart sends ❤️.
 	emojiBtn, heartBtn widget.Clickable
-	reacts             bool
-	reactAnim          tween
-	mention            widget.Clickable // "Mentioned privately"
-	channel            widget.Clickable // "View channel", on a channel's post shared
-	card               widget.Clickable // the card on a channel's post shared (statuscard.go)
-	deleteBtn          widget.Clickable // delete your own group status
-	backdrop           tween            // the blurred update behind it fading in
-	views              statusViews      // who saw your own update (statusviews.go)
+	// reshareBtn shares the update to your own status, when its poster
+	// allows it (StatusUpdate.Reshare).
+	reshareBtn widget.Clickable
+	reacts     bool
+	reactAnim  tween
+	mention    widget.Clickable // "Mentioned privately"
+	channel    widget.Clickable // "View channel", on a channel's post shared
+	card       widget.Clickable // the card on a channel's post shared (statuscard.go)
+	deleteBtn  widget.Clickable // delete your own group status
+	backdrop   tween            // the blurred update behind it fading in
+	views      statusViews      // who saw your own update (statusviews.go)
 	// more is the update whose whole text shows, after "Read more", in a
 	// list of its own over the darkened update.
 	more     string
@@ -1098,6 +1101,27 @@ func (u *UI) toggleStatusLike() {
 	u.backend.LikeStatus(up.ID, up.Liked)
 }
 
+// confirmReshare asks before sharing the update shown to your own status,
+// as phones' Reshare does: to everyone who sees your status, without its
+// poster's name.
+func (u *UI) confirmReshare() {
+	v := &u.status.viewer
+	t := v.thread
+	if !v.isOpen() || t.Mine || t.Group {
+		return
+	}
+	up := t.Updates[v.index]
+	if !up.Reshare {
+		return
+	}
+	id := up.ID
+	u.confirm("Share to your status?", "It will be shared with the audience of your status, without "+t.Name+"'s name.",
+		dialogButton{label: "Share", run: func() {
+			u.backend.ReshareStatus(id)
+			u.toast("Shared to your status")
+		}})
+}
+
 // statusQuickReactions are the emojis the reply bar's emoji button
 // offers, as WhatsApp's phones do: one sends it as a reply.
 var statusQuickReactions = []string{"😂", "😮", "😍", "😢", "👏", "🔥", "🎉", "💯"}
@@ -1117,6 +1141,9 @@ func (u *UI) layoutStatusReply(gtx C, cx, top, h int) {
 		if v.heartBtn.Clicked(gtx) {
 			u.toggleStatusLike()
 		}
+		if v.reshareBtn.Clicked(gtx) {
+			u.confirmReshare()
+		}
 		for i, em := range statusQuickReactions {
 			if u.btn("st:qr:" + itoa(i)).Clicked(gtx) {
 				v.reacts = false
@@ -1125,8 +1152,14 @@ func (u *UI) layoutStatusReply(gtx C, cx, top, h int) {
 		}
 	}
 	btn := gtx.Dp(44)
-	inputW := max(gtx.Dp(120), min(gtx.Dp(760), sz.X-gtx.Dp(32)-2*btn-gtx.Dp(24)))
-	rowW := btn + gtx.Dp(16) + inputW + gtx.Dp(8) + btn
+	up := v.thread.Updates[v.index]
+	// Reshare, after the heart, when its poster allows it.
+	extra := 0
+	if up.Reshare {
+		extra = gtx.Dp(4) + btn
+	}
+	inputW := max(gtx.Dp(120), min(gtx.Dp(760), sz.X-gtx.Dp(32)-2*btn-gtx.Dp(24)-extra))
+	rowW := btn + gtx.Dp(16) + inputW + gtx.Dp(8) + btn + extra
 	x0 := max(gtx.Dp(16), cx-rowW/2)
 	place := func(x int, w func(gtx C) D) {
 		defer op.Offset(image.Pt(x, top+(h-btn)/2)).Push(gtx.Ops).Pop()
@@ -1170,12 +1203,14 @@ func (u *UI) layoutStatusReply(gtx C, cx, top, h int) {
 			})
 		})
 	} else {
-		up := v.thread.Updates[v.index]
 		ic, col := icHeart, white
 		if up.Liked {
 			ic, col = icHeartFill, likeRed
 		}
 		place(hx, func(gtx C) D { return u.iconButton(gtx, &v.heartBtn, ic, 44, 26, col) })
+	}
+	if up.Reshare {
+		place(hx+btn+gtx.Dp(4), func(gtx C) D { return u.iconButton(gtx, &v.reshareBtn, icRepeat, 44, 26, white) })
 	}
 
 	// The quick reactions, in a pill over the emoji button.

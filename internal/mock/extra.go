@@ -126,6 +126,39 @@ func (b *Backend) PostStatus(p model.StatusPost) {
 	b.emit(model.StatusEvent{})
 }
 
+// ReshareStatus posts a copy of a demo status update as your own, if its
+// poster allowed it.
+func (b *Backend) ReshareStatus(statusID string) {
+	for _, t := range b.statuses {
+		for _, u := range t.Updates {
+			if u.ID != statusID || t.Mine || !u.Reshare {
+				continue
+			}
+			b.mu.Lock()
+			pic := b.media["status@broadcast/"+u.ID]
+			b.mu.Unlock()
+			b.posted++
+			cp := &model.StatusUpdate{ID: "posted-" + strconv.Itoa(b.posted), FromMe: true, Sender: "You", SenderID: "me",
+				Media: u.Media, Text: u.Text, Background: u.Background, Thumb: u.Thumb, Duration: u.Duration, Song: u.Song, Time: b.now()}
+			if pic != nil {
+				b.mu.Lock()
+				b.media["status@broadcast/"+cp.ID] = pic
+				b.mu.Unlock()
+			}
+			for _, m := range b.statuses {
+				if m.Mine {
+					m.Updates = append(m.Updates, cp)
+					b.emit(model.StatusEvent{})
+					return
+				}
+			}
+			b.statuses = append([]*model.StatusThread{{ID: "me", Mine: true, Updates: []*model.StatusUpdate{cp}}}, b.statuses...)
+			b.emit(model.StatusEvent{})
+			return
+		}
+	}
+}
+
 // StatusPrivacy returns the demo setting, as if synced from the phone.
 func (b *Backend) StatusPrivacy() *model.StatusPrivacy {
 	p := b.privacy
@@ -384,6 +417,12 @@ func withSong(up *model.StatusUpdate) *model.StatusUpdate {
 	return up
 }
 
+// reshareable marks a demo update its poster lets others share.
+func reshareable(up *model.StatusUpdate) *model.StatusUpdate {
+	up.Reshare = true
+	return up
+}
+
 // viewedBy marks one of your own updates seen by n people (StatusViews).
 func viewedBy(n int, u *model.StatusUpdate) *model.StatusUpdate {
 	u.Views = n
@@ -406,9 +445,9 @@ func demoExtras(at func(daysAgo, h, m int) time.Time) extras {
 		statuses: []*model.StatusThread{
 			{ID: "me", Mine: true, Updates: []*model.StatusUpdate{viewedBy(4, status("s-me", at(0, 7, 12), false, 0x2c3e50, 0x4ca1af))}},
 			{ID: "rina", Name: "Rina Kartika", Updates: []*model.StatusUpdate{
-				withSong(status("s-r1", at(0, 9, 2), false, 0xee9ca7, 0xffdde1)), closeFriends(status("s-r2", at(0, 9, 5), false, 0x3a7bd5, 0x00d2ff))}},
+				reshareable(withSong(status("s-r1", at(0, 9, 2), false, 0xee9ca7, 0xffdde1))), closeFriends(status("s-r2", at(0, 9, 5), false, 0x3a7bd5, 0x00d2ff))}},
 			{ID: "budi", Name: "Budi Santoso", Updates: []*model.StatusUpdate{
-				textStatus("s-b1", at(0, 6, 40), false, "Futsal tonight? ⚽", 0xff8a8c54)}},
+				reshareable(textStatus("s-b1", at(0, 6, 40), false, "Futsal tonight? ⚽", 0xff8a8c54))}},
 			{ID: "dewi", Name: "Dewi Lestari", Updates: []*model.StatusUpdate{
 				status("s-d1", at(1, 21, 15), true, 0x134e5e, 0x71b280)}},
 			{ID: "landlord", Name: "Mr. Harto (Landlord)", Muted: true, Updates: []*model.StatusUpdate{

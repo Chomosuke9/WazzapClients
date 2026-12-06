@@ -61,3 +61,41 @@ func TestStatusLike(t *testing.T) {
 		t.Fatal("like not taken back")
 	}
 }
+
+// Reshare shares an update its poster allows to your own status, after
+// asking, and isn't offered on one they don't.
+func TestStatusReshare(t *testing.T) {
+	u := New(mock.New())
+	u.Start(func() {})
+	u.setPage(pageStatus)
+	v := &u.status.viewer
+	v.show(u.statusThread("rina"))
+	before := len(u.myStatus().Updates)
+	shared := 0
+	for i, up := range v.thread.Updates {
+		v.index = i
+		u.confirmReshare()
+		if u.dialog.isOpen() != up.Reshare {
+			t.Fatalf("%s (reshare %v): asked %v", up.ID, up.Reshare, u.dialog.isOpen())
+		}
+		if !up.Reshare {
+			continue
+		}
+		song := up.Song
+		u.dialog.buttons[0].run()
+		u.closeDialog()
+		u.applyEvents()
+		ups := u.myStatus().Updates
+		if len(ups) != before+1 {
+			t.Fatalf("my status has %d updates, want %d", len(ups), before+1)
+		}
+		if got := ups[len(ups)-1]; got.Song == nil || got.Song.Title != song.Title || got.Reshare {
+			t.Errorf("reshared as %+v", got)
+		}
+		before++
+		shared++
+	}
+	if shared == 0 {
+		t.Error("nothing was reshared")
+	}
+}

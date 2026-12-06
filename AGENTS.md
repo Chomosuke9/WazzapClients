@@ -448,6 +448,20 @@ Gotchas already found in the pinned version (v0.10.x):
   message (`chatQuery`) and doesn't list a chat (`listed`); the UI skips it the same way
   (`quietMessage`). History sync brings one for nearly every contact: counted, they
   listed ~2000 empty chats.
+- Status privacy's Allow sharing (whether those who see your updates may share
+  them to their own status) is **not synced to linked devices**: no app state
+  action holds it, and the `<privacy>` categories have none either. Each update
+  a status carries says what its poster chose in
+  `ContextInfo.featureEligibilities.canBeReshared`, and an update your phone
+  posts sets the account's setting here from it, the newest winning
+  (`noteStatusSharing`, `internal/wa/statusreshare.go`); off until one does. A
+  status may be reshared when that says so, or when it mentioned you privately
+  (`RESHARED_FROM_MENTION`), never a group's, an audio one or a channel's post.
+  A reshare is the same media under the same keys, its song's attribution kept,
+  posted as yours without the poster's name, with
+  `statusAttributionType` RESHARED_FROM_POST (RESHARED_FROM_POST_MANY_TIMES once
+  it's a reshare already) and a RESHARE `statusAttribution`, as phones send it.
+  Text statuses' payloads aren't kept, so an old one's allows can't be read.
 - Status privacy is the `status_privacy` app state action (regular_high, index
   `["status_privacy"]`): a mode, the people of that mode's list only, and every
   audience of your own (`customLists`, the chosen one `isSelected`). The other

@@ -50,6 +50,8 @@ type statusPrivacyPanel struct {
 	in    [spName + 1]tween // each page sliding in
 
 	p *model.StatusPrivacy // as last read from the backend; nil while loading
+	// sharing is Allow sharing (model.PrefStatusSharing), as last read.
+	sharing bool
 
 	// The people page: whose people they are (for AudienceList, list is
 	// the index in p.Lists, or -1 for a new audience), those picked, and
@@ -97,6 +99,7 @@ func (u *UI) openStatusPrivacy() {
 	sp.search.SingleLine, sp.search.Submit = true, true
 	sp.name.SingleLine, sp.name.Submit, sp.name.MaxLen = true, true, maxAudienceName
 	sp.p = u.backend.StatusPrivacy()
+	sp.sharing = u.backend.Pref(model.PrefStatusSharing) == "on"
 	sp.stack = []spStep{spMain}
 }
 
@@ -124,6 +127,7 @@ func (u *UI) statusPrivacyEvent() {
 	u.settings.stale = true
 	if sp := &u.status.privacy; sp.open() {
 		sp.p = u.backend.StatusPrivacy()
+		sp.sharing = u.backend.Pref(model.PrefStatusSharing) == "on"
 	}
 }
 
@@ -394,6 +398,14 @@ func (u *UI) updateStatusPrivacy(gtx C) {
 	case spMain:
 		if u.btn("sp:new").Clicked(gtx) {
 			u.openAudienceName(-1)
+		}
+		if u.btn("settings:sp:sharing").Clicked(gtx) {
+			sp.sharing = !sp.sharing
+			v := "off"
+			if sp.sharing {
+				v = "on"
+			}
+			u.backend.SetPref(model.PrefStatusSharing, v)
 		}
 		for _, k := range []struct {
 			key  string
@@ -675,6 +687,18 @@ func (u *UI) layoutAudiencesPage(gtx C) D {
 			})
 		}
 	}
+	// Allow sharing: whether those who see your updates may share them.
+	rows = append(rows,
+		func(gtx C) D {
+			return layout.Inset{Left: 29.5, Right: 22, Top: 18, Bottom: 4}.Layout(gtx,
+				u.label(15.2, "Sharing", pal.TextSecondary, labelOpts{maxLines: 1}).Layout)
+		},
+		func(gtx C) D {
+			return u.layoutSettingRow(gtx, &settingRow{key: "sp:sharing", kind: setToggle, on: sp.sharing,
+				title: "Allow sharing",
+				sub:   "Let people who can see your status share it to their own status. It follows your phone: each update it posts sets it again."})
+		},
+	)
 	rows = append(rows, func(gtx C) D {
 		return layout.Inset{Left: 29.5, Right: 29, Top: 14, Bottom: 24}.Layout(gtx, func(gtx C) D {
 			l := u.label(14, "Changes to your privacy settings won't affect status updates you've already shared. "+

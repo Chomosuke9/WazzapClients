@@ -220,6 +220,9 @@ var migrations = []string{
 	`ALTER TABLE wz_status ADD COLUMN music TEXT NOT NULL DEFAULT ''`,         // statusmusic.go
 	`ALTER TABLE wz_chats ADD COLUMN reactions TEXT NOT NULL DEFAULT ''`,      // groupreactions.go
 	`ALTER TABLE wz_status ADD COLUMN channel TEXT NOT NULL DEFAULT ''`,       // statusforward.go
+	// 1 when its poster lets others share it, 0 when not, -1 until
+	// reshareOldStatuses reads it from the payload (statusreshare.go).
+	`ALTER TABLE wz_status ADD COLUMN reshare INTEGER NOT NULL DEFAULT -1`,
 }
 
 func (s *msgStore) init(ctx context.Context) error {
@@ -249,6 +252,9 @@ func (s *msgStore) init(ctx context.Context) error {
 	}
 	if err := s.soundStickers(ctx); err != nil {
 		return fmt.Errorf("find stickers' sounds: %w", err)
+	}
+	if err := s.reshareOldStatuses(ctx); err != nil {
+		return fmt.Errorf("read statuses' sharing: %w", err)
 	}
 	if dropped {
 		s.vacuum(ctx)

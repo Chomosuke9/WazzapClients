@@ -208,6 +208,12 @@ func (b *Backend) sendStatus(cli *whatsmeow.Client, id string, msg *waE2E.Messag
 		}
 		ci.PosterStatusID = proto.String(posterStatusID())
 		ci.StatusAudienceMetadata = meta
+		// Whether those who see it may share it, as Status privacy's
+		// Allow sharing says (statusreshare.go).
+		if ci.FeatureEligibilities == nil {
+			ci.FeatureEligibilities = &waE2E.ContextInfo_FeatureEligibilities{}
+		}
+		ci.FeatureEligibilities.CanBeReshared = proto.Bool(b.statusSharing())
 		setContext(msg, ci)
 		if meta != nil {
 			emoji, name := audienceLabel(meta)

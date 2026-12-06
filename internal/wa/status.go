@@ -40,6 +40,7 @@ type storedStatus struct {
 	audience, emoji  string // the poster's audience it was shared with (audienceLabel)
 	music            string // its song (musicColumn)
 	channel          string // the channel post it shares (channelColumn)
+	reshare          bool   // its poster lets others share it (canBeReshared)
 }
 
 // parseStatus interprets a message posted to status@broadcast.
@@ -70,6 +71,7 @@ func (b *Backend) parseStatus(ctx context.Context, evt *events.Message) (storedS
 		c:      c,
 		music:  musicColumn(statusMusic(m)),
 	}
+	s.reshare, _ = canReshare(c.ctx)
 	if o := channelOrigin(c.ctx); o != nil {
 		s.channel = channelColumn(o, cardArea(m))
 		f := c.ctx.GetForwardedNewsletterMessageInfo()
@@ -130,13 +132,13 @@ func (s *msgStore) putStatus(ctx context.Context, x execer, st storedStatus) err
 	}
 	_, err := x.ExecContext(ctx, `
 		INSERT INTO wz_status (id, sender, push, from_me, ts, media, text, bg, thumb, media_blob, viewed, group_jid, duration, file_type, participant,
-			audience, audience_emoji, music, channel)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			audience, audience_emoji, music, channel, reshare)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET viewed = MAX(wz_status.viewed, excluded.viewed),
 			thumb = COALESCE(excluded.thumb, wz_status.thumb),
 			participant = COALESCE(NULLIF(wz_status.participant, ''), excluded.participant)`,
 		st.id, st.sender, st.push, boolInt(st.fromMe), st.ts.Unix(), int(st.c.media), st.c.text, int64(st.c.bg),
-		st.c.thumb, blob, boolInt(st.viewed), st.group, st.c.duration, st.c.file.Type, st.participant, st.audience, st.emoji, st.music, st.channel)
+		st.c.thumb, blob, boolInt(st.viewed), st.group, st.c.duration, st.c.file.Type, st.participant, st.audience, st.emoji, st.music, st.channel, boolInt(st.reshare))
 	return err
 }
 
@@ -256,7 +258,7 @@ func (s *msgStore) dropStatuses(ctx context.Context, before time.Time) []string 
 // recentStatuses returns updates newer than since, oldest first.
 func (s *msgStore) recentStatuses(ctx context.Context, since time.Time) ([]statusRow, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, sender, push, from_me, ts, media, text, bg, thumb, viewed, revoked, group_jid, duration, file_type,
-			audience, audience_emoji, music, channel
+			audience, audience_emoji, music, channel, reshare
 		FROM wz_status WHERE ts >= ? ORDER BY ts`, since.Unix())
 	if err != nil {
 		return nil, err
@@ -270,9 +272,10 @@ func (s *msgStore) recentStatuses(ctx context.Context, since time.Time) ([]statu
 			fromMe, media, viewed int
 			ts, bg, revoked       int64
 			music, channel        string
+			reshare               int
 		)
 		if err := rows.Scan(&u.ID, &r.sender, &r.push, &fromMe, &ts, &media, &u.Text, &bg, &u.Thumb, &viewed, &revoked, &r.group, &u.Duration, &u.FileType,
-			&u.Audience, &u.AudienceEmoji, &music, &channel); err != nil {
+			&u.Audience, &u.AudienceEmoji, &music, &channel, &reshare); err != nil {
 			return nil, err
 		}
 		readMusic(&u, music)
@@ -288,6 +291,7 @@ func (s *msgStore) recentStatuses(ctx context.Context, since time.Time) ([]statu
 		u.Viewed = viewed != 0 && (fromMe == 0 || r.group != "")
 		u.FromMe = fromMe != 0
 		u.SenderID = r.sender
+		u.Reshare = reshare == 1
 		r.fromMe = fromMe != 0
 		r.u = &u
 		out = append(out, r)
@@ -324,6 +328,13 @@ func (b *Backend) onStatus(e *events.Message) {
 	if err := b.store.putStatus(b.ctx, b.db, st); err != nil {
 		b.log.Warnf("store status %s: %v", st.id, err)
 		return
+	}
+	// An update your phone posted says whether yours may be shared: the
+	// account's Allow sharing, which isn't synced otherwise.
+	if st.fromMe && st.group == "" {
+		if allowed, known := canReshare(st.c.ctx); known {
+			b.noteStatusSharing(b.ctx, st.ts, allowed)
+		}
 	}
 	b.emit(model.StatusEvent{})
 }
@@ -402,6 +413,14 @@ func (b *Backend) Statuses() []*model.StatusThread {
 		r.u.Liked = likes[r.u.ID] && !r.fromMe
 		if k, ok := mentions[r.u.ID]; ok {
 			r.u.MentionChat, r.u.MentionMsg = k[0], k[1]
+			// Someone mentioned privately may share it whatever its
+			// poster's Allow sharing says.
+			if j, err := types.ParseJID(k[0]); err == nil && j.Server != types.GroupServer {
+				r.u.Reshare = true
+			}
+		}
+		if r.fromMe || r.group != "" || (r.u.Media != model.MediaNone && r.u.Media != model.MediaImage && r.u.Media != model.MediaVideo) {
+			r.u.Reshare = false
 		}
 		t.Updates = append(t.Updates, r.u)
 	}

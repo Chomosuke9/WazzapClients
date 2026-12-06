@@ -2563,6 +2563,17 @@ func (u *UI) ShowOverlay(name string, x, y int) {
 		case "transcriptsettings":
 			u.ShowPage("transcripts")
 		}
+	case "statusreshare":
+		// The Reshare button, on an update whose poster allows it. Opened
+		// after the page is chosen: setPage closes the viewer.
+		u.setPage(pageStatus)
+		for _, t := range u.statuses {
+			if t.ID == "rina" {
+				u.status.viewer.show(t)
+				u.status.viewer.paused = true
+				u.status.viewer.anim.snap(true)
+			}
+		}
 	case "translated", "translate", "translatepick", "translateinfo", "translatesettings":
 		u.demoTranslations()
 		switch name {

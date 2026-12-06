@@ -174,6 +174,7 @@ var (
 
 	// The info panel's pages.
 	icShare       = icon.Share
+	icRepeat      = icon.Repeat // a status update's Reshare
 	icRobot       = icon.SmartToy
 	icDevices     = icon.Devices
 	icGroupAdmins = icon.ManageAccounts
