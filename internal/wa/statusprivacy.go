@@ -381,6 +381,20 @@ func newListID() string {
 	return h[:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:]
 }
 
+// audienceCustomList is the audience type phones give an update shared
+// with an audience of your own (CUSTOM_LIST), which hypermeow's protobufs
+// don't have yet. Without it phones ignore the list's name and emoji: your
+// own phone showed no audience on an update posted here.
+const audienceCustomList waE2E.ContextInfo_StatusAudienceMetadata_AudienceType = 2
+
+// posterStatusID is the ID phones give each update they post, in its
+// ContextInfo: 32 random bytes in base64.
+func posterStatusID() string {
+	var id [32]byte
+	_, _ = rand.Read(id[:])
+	return base64.StdEncoding.EncodeToString(id[:])
+}
+
 // errStatusAudience means the audience you chose has nobody in it, or
 // isn't known well enough to send to.
 var errStatusAudience = errors.New("status audience empty or unknown")
@@ -432,7 +446,11 @@ func (b *Backend) statusAudience(ctx context.Context) (*waE2E.ContextInfo_Status
 	case model.AudienceList:
 		l := p.List(p.ListID)
 		ids = l.Members
-		meta = &waE2E.ContextInfo_StatusAudienceMetadata{ListName: proto.String(l.Name), ListEmoji: proto.String(l.Emoji)}
+		meta = &waE2E.ContextInfo_StatusAudienceMetadata{
+			AudienceType: audienceCustomList.Enum(),
+			ListName:     proto.String(l.Name),
+			ListEmoji:    proto.String(l.Emoji),
+		}
 	}
 	seen := map[types.JID]bool{}
 	var to []types.JID

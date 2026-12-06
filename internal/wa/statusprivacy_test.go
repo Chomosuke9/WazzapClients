@@ -1,6 +1,7 @@
 package wa
 
 import (
+	"bytes"
 	"slices"
 	"testing"
 	"time"
@@ -147,6 +148,12 @@ func TestStatusAudienceRecipients(t *testing.T) {
 	meta, to, err := b.statusAudience(b.ctx)
 	if err != nil || len(to) != 2 || to[0].User != "3" || to[1].User != "4" || meta.GetListName() != "Friends" {
 		t.Fatalf("custom list: %v %v %v", meta, to, err)
+	}
+	// Phones show the audience only for type CUSTOM_LIST (2), which must
+	// survive marshaling though hypermeow's enum lacks it.
+	raw, err := proto.Marshal(&waE2E.ContextInfo{StatusAudienceMetadata: meta})
+	if err != nil || !bytes.Contains(raw, []byte{0x08, 0x02}) {
+		t.Fatalf("custom list's audience type: % x %v", raw, err)
 	}
 
 	// Only share with: its one person, as chosen.

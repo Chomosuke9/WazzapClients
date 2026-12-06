@@ -202,13 +202,14 @@ func (b *Backend) sendStatus(cli *whatsmeow.Client, id string, msg *waE2E.Messag
 		}
 		extra.StatusRecipients = recipients
 		b.log.Infof("posting status %s to %d people", id, len(recipients))
+		ci := describe(msg).ctx
+		if ci == nil {
+			ci = &waE2E.ContextInfo{}
+		}
+		ci.PosterStatusID = proto.String(posterStatusID())
+		ci.StatusAudienceMetadata = meta
+		setContext(msg, ci)
 		if meta != nil {
-			ci := describe(msg).ctx
-			if ci == nil {
-				ci = &waE2E.ContextInfo{}
-			}
-			ci.StatusAudienceMetadata = meta
-			setContext(msg, ci)
 			emoji, name := audienceLabel(meta)
 			if _, err := b.db.ExecContext(b.ctx, `UPDATE wz_status SET audience = ?, audience_emoji = ? WHERE id = ?`, name, emoji, id); err != nil {
 				b.log.Warnf("status %s audience: %v", id, err)

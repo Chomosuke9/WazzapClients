@@ -466,7 +466,9 @@ Gotchas already found in the pinned version (v0.10.x):
   and passes them as `SendRequestExtra.StatusRecipients` (the patch); before the
   setting syncs, the server's list stands. It labels close friends and custom
   audiences (`ContextInfo.statusAudienceMetadata`, which viewers show as a chip on
-  the picture). WhatsApp shows the statuses of
+  the picture): a custom audience as type CUSTOM_LIST (2, missing from hypermeow's
+  enum), without which phones ignore its name, and each update with a random
+  `posterStatusID`, as phones send. WhatsApp shows the statuses of
   saved contacts only (`savedContact`).
 - Who saw your status is their read receipts of it (`from="status@broadcast"`, the
   viewer as participant), kept in `wz_receipts` under `status@broadcast`
