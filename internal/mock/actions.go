@@ -211,6 +211,16 @@ func (b *Backend) Delete(m *model.Message, forEveryone bool) {
 	b.emit(model.DeletedEvent{ChatID: m.ChatID, IDs: []string{m.ID}})
 }
 
+// RequestAgain has the phone send a waiting message at once.
+func (b *Backend) RequestAgain(m *model.Message) {
+	if m == nil || m.Kind != model.KindWaiting {
+		return
+	}
+	b.update(m, func(x *model.Message) {
+		x.Kind, x.Text = model.KindText, "Sorry, sent that while the chat was restricted"
+	})
+}
+
 func (b *Backend) DeleteGroupStatus(group, id string) error {
 	for _, t := range b.statuses {
 		if t.Group && t.ID == group {

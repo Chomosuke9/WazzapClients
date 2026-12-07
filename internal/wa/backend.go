@@ -69,6 +69,7 @@ type Backend struct {
 	catchUp catchUp         // the missed messages' (catchup.go)
 
 	receiptQueue receiptQueue // the grouped receipts' (receipts.go)
+	asked        askedMsgs    // waiting messages asked of the phone (waiting.go)
 	// schedKick wakes runScheduled (schedule.go).
 	schedKick chan struct{}
 
@@ -1217,6 +1218,7 @@ func (b *Backend) onMessage(e *events.Message) {
 	}
 	b.noteTimer(ctx, e)
 	b.noteTheme(ctx, b.canonical(ctx, e.Info.Chat).String(), e)
+	b.noteWaitingAnswer(ctx, e)
 	p, ok := b.parse(ctx, e)
 	if !ok || p.target != "" || p.msg.isCopy {
 		// What came after "Waiting for this message" may show nothing of its own.
@@ -1255,6 +1257,7 @@ func (b *Backend) dropWaiting(chat, id string) {
 // Its sender marks what isn't worth a placeholder (reactions, edits and
 // the like) decrypt-fail="hide".
 func (b *Backend) onUndecryptable(e *events.UndecryptableMessage) {
+	b.noteLostRevoke(e)
 	viewOnce := e.IsUnavailable && e.UnavailableType == events.UnavailableTypeViewOnce
 	if isStatus(e.Info.Chat) || isChannel(e.Info.Chat) || e.Info.Edit != types.EditAttributeEmpty ||
 		!viewOnce && e.DecryptFailMode == events.DecryptFailHide ||
@@ -1269,7 +1272,8 @@ func (b *Backend) onUndecryptable(e *events.UndecryptableMessage) {
 	if !viewOnce {
 		var p parsed
 		p.msg.Message = &model.Message{ID: e.Info.ID, ChatID: chat.String(), Kind: model.KindWaiting,
-			FromMe: e.Info.IsFromMe, Time: e.Info.Timestamp, Receipt: model.Sent}
+			FromMe: e.Info.IsFromMe, Time: e.Info.Timestamp, Receipt: model.Sent,
+			Restricted: e.IsUnavailable && e.UnavailableType == unavailableSenderDrop}
 		p.msg.senderJID = e.Info.Sender.ToNonAD().String()
 		p.msg.senderPush = e.Info.PushName
 		b.apply(&e.Info, p)

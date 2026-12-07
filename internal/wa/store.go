@@ -230,7 +230,7 @@ func (s *msgStore) init(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("drop old messages: %w", err)
 	}
-	if _, err := s.db.ExecContext(ctx, schema+receiptsSchema+statusRepliesSchema+statusMentionsSchema+stickerSchema+packSchema+votesSchema+reactionsSchema+stickerReactSchema+snippetSchema+channelPostsSchema+scheduleSchema+commentsSchema+transcriptsSchema+translationsSchema); err != nil {
+	if _, err := s.db.ExecContext(ctx, schema+receiptsSchema+statusRepliesSchema+statusMentionsSchema+lostRevokesSchema+stickerSchema+packSchema+votesSchema+reactionsSchema+stickerReactSchema+snippetSchema+channelPostsSchema+scheduleSchema+commentsSchema+transcriptsSchema+translationsSchema); err != nil {
 		return err
 	}
 	for _, m := range migrations {
@@ -513,10 +513,11 @@ func (s *msgStore) putMessage(ctx context.Context, x execer, m storedMsg) error 
 		err = s.putCopy(ctx, x, m)
 	} else {
 		_, err = x.ExecContext(ctx, `
-		INSERT INTO wz_messages (chat, id, sender_jid, sender_push, from_me, ts, kind, media, text, receipt, whisper, kept, raw_payload, quiet)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO wz_messages (chat, id, sender_jid, sender_push, from_me, ts, kind, media, text, receipt, whisper, kept, raw_payload, quiet, opened)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (chat, id) DO UPDATE SET
 			sender_push = excluded.sender_push, kind = excluded.kind, media = excluded.media,
+			opened = CASE WHEN wz_messages.kind = ? THEN excluded.opened ELSE wz_messages.opened END,
 			text = CASE WHEN wz_messages.edited != 0 OR wz_messages.edit_payload IS NOT NULL
 				THEN wz_messages.text ELSE excluded.text END,
 			receipt = MAX(wz_messages.receipt, excluded.receipt),
@@ -528,7 +529,8 @@ func (s *msgStore) putMessage(ctx context.Context, x execer, m storedMsg) error 
 				ELSE COALESCE(wz_messages.raw_payload, excluded.raw_payload) END
 		WHERE wz_messages.kind != ?`,
 			m.ChatID, m.ID, m.senderJID, m.senderPush, boolInt(m.FromMe), m.Time.Unix(), int(m.Kind), int(m.Media),
-			m.Text, int(m.Receipt), m.whisper, boolInt(m.Kept), m.rawPayload, boolInt(quiet), int(model.KindDeleted))
+			m.Text, int(m.Receipt), m.whisper, boolInt(m.Kept), m.rawPayload, boolInt(quiet),
+			boolInt(m.Kind == model.KindWaiting && m.Restricted), int(model.KindWaiting), int(model.KindDeleted))
 	}
 	if err != nil || quiet {
 		return err
@@ -875,8 +877,11 @@ func scanMessage(sc scanner) (rawMsg, error) {
 		here := r.hasBlob || m.Media == model.MediaNone && m.Text != ""
 		m.Opened, m.OnPhone = opened, !here && !(m.FromMe && m.Receipt <= model.Pending)
 	}
-	// A location request's opened column says it was taken back (locrequest.go).
+	// A location request's opened column says it was taken back (locrequest.go),
+	// and a waiting message's that it came while Restricted chat was on
+	// (waiting.go).
 	m.RequestCanceled = m.LocationRequest && opened
+	m.Restricted = m.Kind == model.KindWaiting && opened
 	return r, nil
 }
 

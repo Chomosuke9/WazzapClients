@@ -68,6 +68,7 @@ var shownStubs = map[stubType]bool{
 	stubChatTheme:      true,
 	stubHistoryShared:  true,
 	stubGroupReactions: true,
+	waWeb.WebMessageInfo_CHANGE_LIMIT_SHARING: true,
 }
 
 // systemMsg makes a system message of chat: stub t with params, made by
@@ -499,6 +500,18 @@ func (b *Backend) systemText(ctx context.Context, r rawMsg, t stubType, params [
 		return by("changed the chat theme", "The chat theme was changed"), 0
 	case stubHistoryShared:
 		return historySharedText(actor, params, object), 0
+	case waWeb.WebMessageInfo_CHANGE_LIMIT_SHARING:
+		// "on" or "off" from a live change (limitSharingSystem).
+		switch param(0) {
+		case "on", "true", "1":
+			return by("turned on restricted chat.", "Restricted chat was turned on.") +
+				" Messages in this chat can only be sent and received on primary devices, so messages sent while it's on" +
+				" won't show on this device. They should show here once restricted chat is turned off.", model.NoticeRestricted
+		case "off", "false", "0":
+			return by("turned off restricted chat.", "Restricted chat was turned off.") +
+				" Messages sent while it was on should show here once your phone sends them.", model.NoticeRestricted
+		}
+		return by("changed restricted chat.", "Restricted chat was changed."), model.NoticeRestricted
 	case stubGroupReactions:
 		if param(0) == "reset" {
 			return by("reset the default group reactions.", "The default group reactions were reset."), model.NoticeReactions

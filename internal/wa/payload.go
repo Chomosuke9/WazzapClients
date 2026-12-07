@@ -220,7 +220,7 @@ func (b *Backend) resolveQuote(ctx context.Context, chat string, q *rawQuote) *m
 			case model.KindUnsupported:
 				quote.Text = "This message couldn't load"
 			case model.KindWaiting:
-				quote.Text = "Waiting for this message"
+				quote.Text = waitingText(orig.Restricted)
 			case model.KindViewOnce:
 				quote.Text, quote.ViewOnce = "", true
 			}

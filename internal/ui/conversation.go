@@ -1143,6 +1143,10 @@ func (u *UI) layoutBubble(gtx C, c *model.Chat, m *model.Message, tail bool, max
 	case m.Kind == model.KindUnsupported:
 		text, textCol, italic = "This message couldn't load. Open the message on your phone to view it.", secondary, true
 		lead = iconW(icUnsupported, 19, secondary)
+	case m.Kind == model.KindWaiting && m.Restricted:
+		text, textCol, italic = "This message isn't available on linked devices while restricted chat is on. "+
+			"It should show here once restricted chat is turned off.", secondary, true
+		lead = iconW(icShield, 19, secondary)
 	case m.Kind == model.KindWaiting:
 		text, textCol, italic = "Waiting for this message. This may take a while.", secondary, true
 		lead = iconW(icClock, 19, secondary)

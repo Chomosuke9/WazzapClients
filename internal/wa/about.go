@@ -154,8 +154,9 @@ func (b *Backend) fetchStatuses(ctx context.Context, jids []types.JID) (map[type
 }
 
 // setLimitSharing records a chat's Advanced chat privacy with its info,
-// unless what's kept is newer (history sync brings old changes too).
-func (b *Backend) setLimitSharing(ctx context.Context, chatID string, on bool, ts int64) {
+// unless what's kept is newer (history sync brings old changes too). It
+// reports whether that changed it, and when.
+func (b *Backend) setLimitSharing(ctx context.Context, chatID string, on bool, ts int64) (bool, time.Time) {
 	if ts > 1e11 {
 		ts /= 1000 // milliseconds
 	}
@@ -168,10 +169,16 @@ func (b *Backend) setLimitSharing(ctx context.Context, chatID string, on bool, t
 		_ = json.Unmarshal([]byte(raw), info)
 	}
 	if info.LimitSharing == on || (!at.IsZero() && at.Before(info.LimitSharingSet)) {
-		return
+		return false, at
 	}
+	was := info.LimitSharing
 	info.LimitSharing, info.LimitSharingSet = on, at
 	raw, _ := json.Marshal(info)
 	_ = b.store.setMetaValue(ctx, "info:"+chatID, string(raw))
 	b.emit(model.InfoEvent{ChatID: chatID})
+	if was && !on {
+		// What came while it was on came empty, and the phone kept it.
+		b.rerequestWaiting(ctx, chatID)
+	}
+	return true, at
 }

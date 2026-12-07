@@ -1,0 +1,147 @@
+package wa
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/polymorfa/hypermeow/proto/waE2E"
+	"github.com/polymorfa/hypermeow/types"
+	"github.com/polymorfa/hypermeow/types/events"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/chomosuke9/wazzapclients/internal/model"
+)
+
+// A message its sender's phone left this device out of while Restricted chat
+// was on is marked so, and the copy your phone sends later replaces it whole.
+func TestRestrictedWaiting(t *testing.T) {
+	b := testBackend(t)
+	ctx := b.ctx
+	group := types.NewJID("120363301345388226", types.GroupServer)
+	vivy := types.NewJID("52416300998887", types.HiddenUserServer)
+	info := func(id string) types.MessageInfo {
+		return types.MessageInfo{MessageSource: types.MessageSource{Chat: group, Sender: vivy, IsGroup: true}, ID: id,
+			Timestamp: time.Unix(1_796_666_070, 0), Type: "text"}
+	}
+	stored := func(id string) *model.Message {
+		t.Helper()
+		r, ok := b.store.message(ctx, group.String(), id)
+		if !ok {
+			t.Fatalf("%s isn't stored", id)
+		}
+		return r.Message
+	}
+	b.handle(&events.UndecryptableMessage{Info: info("R1"), IsUnavailable: true, UnavailableType: unavailableSenderDrop})
+	b.handle(&events.UndecryptableMessage{Info: info("W1")})
+	if m := stored("R1"); m.Kind != model.KindWaiting || !m.Restricted {
+		t.Fatalf("sender_drop: kind %v restricted %v", m.Kind, m.Restricted)
+	}
+	if m := stored("W1"); m.Kind != model.KindWaiting || m.Restricted {
+		t.Fatalf("a failed decryption: kind %v restricted %v", m.Kind, m.Restricted)
+	}
+	b.onMessage(&events.Message{Info: info("R1"), Message: &waE2E.Message{Conversation: proto.String("Hi lol")}})
+	if m := stored("R1"); m.Kind != model.KindText || m.Text != "Hi lol" || m.Restricted {
+		t.Fatalf("after the phone sent it: kind %v %q restricted %v", m.Kind, m.Text, m.Restricted)
+	}
+}
+
+// Restricted chat turned on and off is noted in the chat, once each.
+func TestRestrictedSystem(t *testing.T) {
+	b := testBackend(t)
+	ctx := b.ctx
+	group := "120363301345388226@g.us"
+	vivy := types.NewJID("52416300998887", types.HiddenUserServer)
+	for _, c := range []struct {
+		on bool
+		ms int64
+	}{{true, 1796666042153}, {true, 1796666042153}, {false, 1796666216128}} {
+		if changed, at := b.setLimitSharing(ctx, group, c.on, c.ms); changed {
+			b.limitSharingSystem(ctx, group, c.on, at, vivy)
+		}
+	}
+	ms, _ := b.store.messages(ctx, group, 10)
+	var texts []string
+	for _, m := range ms {
+		r := b.resolve(ctx, m, true)
+		if r.Notice != model.NoticeRestricted {
+			t.Errorf("%q has notice %v", r.Text, r.Notice)
+		}
+		texts = append(texts, r.Text)
+	}
+	if len(texts) != 2 || !strings.Contains(texts[0], "turned on restricted chat. ") ||
+		!strings.Contains(texts[0], "should show here once restricted chat is turned off") || !strings.Contains(texts[1], "turned off restricted chat.") {
+		t.Fatalf("system messages %q", texts)
+	}
+}
+
+// A message older than WhatsApp Web's 14 days isn't asked for again.
+func TestRequestAgainTooOld(t *testing.T) {
+	b := testBackend(t)
+	old := &model.Message{ID: "R1", ChatID: "120363301345388226@g.us", Kind: model.KindWaiting, Restricted: true,
+		Time: b.now().Add(-15 * 24 * time.Hour)}
+	b.RequestAgain(old)
+	for _, ev := range b.Poll() {
+		if n, ok := ev.(model.NoticeEvent); ok && strings.Contains(n.Text, "too old") {
+			return
+		}
+	}
+	t.Fatal("no notice that the message is too old")
+}
+
+// A message deleted while Restricted chat was on: the delete couldn't be
+// read, and once it's off the phone answers the request for the message with
+// nothing. The message shows as deleted; one nobody deleted keeps waiting.
+func TestDeletedWhileRestricted(t *testing.T) {
+	b := testBackend(t)
+	ctx := b.ctx
+	group := types.NewJID("120363301345388226", types.GroupServer)
+	vivy := types.NewJID("52416300998887", types.HiddenUserServer)
+	agus := types.NewJID("112997049577684", types.HiddenUserServer)
+	at := time.Unix(1_796_667_940, 0)
+	info := func(id string, from types.JID, sec int, edit types.EditAttribute) types.MessageInfo {
+		return types.MessageInfo{MessageSource: types.MessageSource{Chat: group, Sender: from, IsGroup: true}, ID: id,
+			Timestamp: at.Add(time.Duration(sec) * time.Second), Type: "text", Edit: edit}
+	}
+	b.setLimitSharing(ctx, group.String(), true, at.Unix()-60)
+	b.handle(&events.UndecryptableMessage{Info: info("M1", vivy, 0, ""), IsUnavailable: true, UnavailableType: unavailableSenderDrop})
+	b.handle(&events.UndecryptableMessage{Info: info("M2", agus, 1, ""), IsUnavailable: true, UnavailableType: unavailableSenderDrop})
+	b.handle(&events.UndecryptableMessage{Info: info("D1", vivy, 5, types.EditAttributeSenderRevoke)})
+	b.setLimitSharing(ctx, group.String(), false, at.Unix()+60)
+
+	answer := func(req string, found bool) {
+		r := &waE2E.PeerDataOperationRequestResponseMessage_PeerDataOperationResult{}
+		if found {
+			r.PlaceholderMessageResendResponse = &waE2E.PeerDataOperationRequestResponseMessage_PeerDataOperationResult_PlaceholderMessageResendResponse{}
+		}
+		me := types.NewJID("219713397325904", types.HiddenUserServer)
+		b.onMessage(&events.Message{Info: types.MessageInfo{MessageSource: types.MessageSource{Chat: me, Sender: me, IsFromMe: true},
+			ID: "P" + req, Timestamp: at.Add(2 * time.Minute), Category: "peer"},
+			Message: &waE2E.Message{ProtocolMessage: &waE2E.ProtocolMessage{
+				Type: waE2E.ProtocolMessage_PEER_DATA_OPERATION_REQUEST_RESPONSE_MESSAGE.Enum(),
+				PeerDataOperationRequestResponseMessage: &waE2E.PeerDataOperationRequestResponseMessage{
+					PeerDataOperationRequestType: waE2E.PeerDataOperationRequestType_PLACEHOLDER_MESSAGE_RESEND.Enum(),
+					StanzaID:                     proto.String(req),
+					PeerDataOperationResult:      []*waE2E.PeerDataOperationRequestResponseMessage_PeerDataOperationResult{r},
+				}}}})
+	}
+	kind := func(id string) model.Kind {
+		r, _ := b.store.message(ctx, group.String(), id)
+		return r.Kind
+	}
+	b.asked.put("R1", askedMsg{chat: group.String(), id: "M1"})
+	b.asked.put("R2", askedMsg{chat: group.String(), id: "M2"})
+	answer("R2", false) // Agus deleted nothing
+	answer("R1", false)
+	if k := kind("M1"); k != model.KindDeleted {
+		t.Errorf("Vivy's deleted message is kind %v", k)
+	}
+	if k := kind("M2"); k != model.KindWaiting {
+		t.Errorf("Agus's message is kind %v, with no delete for it", k)
+	}
+	var left int
+	_ = b.db.QueryRow(`SELECT COUNT(*) FROM wz_lost_revokes`).Scan(&left)
+	if left != 0 {
+		t.Errorf("%d deletes left after being used", left)
+	}
+}

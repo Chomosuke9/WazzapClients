@@ -1,0 +1,281 @@
+package wa
+
+import (
+	"context"
+	"encoding/json"
+	"sync"
+	"time"
+
+	"github.com/polymorfa/hypermeow"
+	"github.com/polymorfa/hypermeow/proto/waE2E"
+	"github.com/polymorfa/hypermeow/proto/waWeb"
+	"github.com/polymorfa/hypermeow/types"
+	"github.com/polymorfa/hypermeow/types/events"
+
+	"github.com/chomosuke9/wazzapclients/internal/model"
+)
+
+// Messages "Waiting for this message" (model.KindWaiting) came without
+// anything this device can read. hypermeow asks your phone for each once, as
+// it comes (a placeholder resend, a PEER_DATA_OPERATION_REQUEST_MESSAGE), and
+// the phone's copy replaces the placeholder (putMessage).
+//
+// While a chat's Restricted chat (Advanced chat privacy) is on, its members'
+// phones leave linked devices out (an <unavailable type="sender_drop"/>
+// stanza), and your phone answers the request with nothing ("Missing
+// response in item #1"). Nothing asks again once it's off, so those messages
+// waited for good: setLimitSharing asks again for a chat's when it goes off,
+// and a waiting message's menu has Request again (RequestAgain).
+
+// unavailableSenderDrop is the <unavailable type> of a message its sender's
+// phone left this device out of, as phones do while Restricted chat is on.
+const unavailableSenderDrop events.UnavailableType = "sender_drop"
+
+// waitingText is a waiting message as a quote words it.
+func waitingText(restricted bool) string {
+	if restricted {
+		return "Not available while restricted chat is on"
+	}
+	return "Waiting for this message"
+}
+
+// limitSharingSystem notes Restricted chat turned on or off in the chat, as
+// phones do, by actor (empty when it isn't known) at at.
+func (b *Backend) limitSharingSystem(ctx context.Context, chatID string, on bool, at time.Time, actor types.JID) {
+	b.liveSystem(ctx, chatID, at, actor, waWeb.WebMessageInfo_CHANGE_LIMIT_SHARING, onOffWord(on))
+}
+
+// Every client asks for one message a request, though the request takes a
+// list: hypermeow, Baileys and whatsapp-rust (which cites WhatsApp Web's
+// WAWebNonMessageDataRequestPlaceholderMessageResendUtils) all do.
+
+// waitingAsked caps how many of a chat's waiting messages are asked for at
+// once, the newest first.
+const waitingAsked = 200
+
+// waitingMaxAge is the oldest message asked for: WhatsApp Web asks for none
+// older than 14 days (Baileys' PLACEHOLDER_MAX_AGE_SECONDS).
+const waitingMaxAge = 14 * 24 * time.Hour
+
+// waitingGap spaces the requests for a chat's waiting messages.
+const waitingGap = time.Second
+
+// RequestAgain asks your phone again for a message still waiting.
+func (b *Backend) RequestAgain(m *model.Message) {
+	if m == nil || m.Kind != model.KindWaiting {
+		return
+	}
+	if b.now().Sub(m.Time) > waitingMaxAge {
+		b.emit(model.NoticeEvent{Text: "This message is too old to ask your phone for. WhatsApp asks for messages up to 14 days old."})
+		return
+	}
+	cli := b.connected()
+	if cli == nil {
+		return
+	}
+	chat, err := types.ParseJID(m.ChatID)
+	if err != nil {
+		return
+	}
+	sender := b.senderOf(m)
+	id := m.ID
+	b.goWork(func() {
+		if err := b.askPhone(cli, chat, sender, id); err != nil {
+			b.log.Warnf("request %s in %s from the phone: %v", id, chat, err)
+			b.emit(model.NoticeEvent{Text: "Couldn't ask your phone for this message."})
+			return
+		}
+		b.log.Infof("asked the phone again for %s in %s", id, chat)
+		b.emit(model.NoticeEvent{Text: "Asked your phone for this message. It should show once your phone sends it."})
+	})
+}
+
+// rerequestWaiting asks your phone again for chat's waiting messages, once
+// Restricted chat is off there.
+func (b *Backend) rerequestWaiting(ctx context.Context, chatID string) {
+	cli := b.client()
+	if cli == nil || !cli.IsConnected() {
+		return
+	}
+	chat, err := types.ParseJID(chatID)
+	if err != nil {
+		return
+	}
+	rows, err := b.db.QueryContext(ctx, `SELECT id, sender_jid, from_me FROM wz_messages
+		WHERE chat = ? AND kind = ? AND ts >= ? ORDER BY ts DESC LIMIT ?`,
+		chatID, int(model.KindWaiting), b.now().Add(-waitingMaxAge).Unix(), waitingAsked)
+	if err != nil {
+		return
+	}
+	type waiting struct {
+		id     string
+		sender types.JID
+	}
+	var ws []waiting
+	for rows.Next() {
+		var id, senderJID string
+		var fromMe bool
+		if rows.Scan(&id, &senderJID, &fromMe) != nil {
+			continue
+		}
+		sender := chat
+		if fromMe {
+			sender = b.ownJID(chatID)
+		} else if j, err := types.ParseJID(senderJID); err == nil && !j.IsEmpty() {
+			sender = j.ToNonAD()
+		}
+		ws = append(ws, waiting{id, sender})
+	}
+	_ = rows.Close()
+	if len(ws) == 0 {
+		return
+	}
+	b.log.Infof("Restricted chat is off in %s: asking the phone again for %d waiting messages", chatID, len(ws))
+	b.goWork(func() {
+		for i, w := range ws {
+			if i > 0 {
+				select {
+				case <-b.ctx.Done():
+					return
+				case <-time.After(waitingGap):
+				}
+			}
+			if err := b.askPhone(cli, chat, w.sender, w.id); err != nil {
+				b.log.Warnf("request %s in %s from the phone: %v", w.id, chatID, err)
+			}
+		}
+	})
+}
+
+// A message deleted while Restricted chat is on: the delete comes to this
+// device (edit="7" from its sender, "8" from an admin), but encrypted with a
+// sender key that was never shared with it, so it can't be read, and it
+// doesn't say which message it deletes. Once Restricted chat is off, your
+// phone has no copy of a deleted message to send: it answers the request
+// with nothing (the "Missing response" of a restricted message). So the
+// deletes that couldn't be read are kept (wz_lost_revokes), and a waiting
+// message the phone has nothing for is taken as deleted by its sender's
+// own (or else an admin's), the first that came after it.
+
+const lostRevokesSchema = `CREATE TABLE IF NOT EXISTS wz_lost_revokes (
+	chat    TEXT NOT NULL,
+	id      TEXT NOT NULL,              -- the delete's own ID
+	revoker TEXT NOT NULL,              -- who sent it, as the stanza named them
+	admin   INTEGER NOT NULL DEFAULT 0, -- 1 for an admin's (edit="8")
+	ts      INTEGER NOT NULL,           -- unix seconds
+	PRIMARY KEY (chat, id)
+) WITHOUT ROWID;`
+
+// askedMsg is a waiting message asked of the phone, by the request's ID.
+type askedMsg struct {
+	chat, id string
+}
+
+type askedMsgs struct {
+	mu sync.Mutex
+	m  map[string]askedMsg
+}
+
+func (a *askedMsgs) put(req string, m askedMsg) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.m == nil {
+		a.m = map[string]askedMsg{}
+	}
+	a.m[req] = m
+}
+
+func (a *askedMsgs) take(req string) (askedMsg, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	m, ok := a.m[req]
+	delete(a.m, req)
+	return m, ok
+}
+
+// askPhone sends one request for a waiting message, remembering it so its
+// answer can be read (noteWaitingAnswer).
+func (b *Backend) askPhone(cli *whatsmeow.Client, chat, sender types.JID, id string) error {
+	resp, err := cli.SendPeerMessage(b.ctx, cli.BuildUnavailableMessageRequest(chat, sender, id))
+	if err != nil {
+		return err
+	}
+	b.asked.put(resp.ID, askedMsg{chat: chat.String(), id: id})
+	return nil
+}
+
+// noteLostRevoke keeps a delete that came but couldn't be decrypted.
+func (b *Backend) noteLostRevoke(e *events.UndecryptableMessage) {
+	if e.Info.Edit != types.EditAttributeSenderRevoke && e.Info.Edit != types.EditAttributeAdminRevoke ||
+		isStatus(e.Info.Chat) || isChannel(e.Info.Chat) {
+		return
+	}
+	ctx := b.ctx
+	chat := b.canonical(ctx, e.Info.Chat).String()
+	_, _ = b.db.ExecContext(ctx, `INSERT OR IGNORE INTO wz_lost_revokes (chat, id, revoker, admin, ts) VALUES (?, ?, ?, ?, ?)`,
+		chat, e.Info.ID, e.Info.Sender.ToNonAD().String(), boolInt(e.Info.Edit == types.EditAttributeAdminRevoke),
+		e.Info.Timestamp.Unix())
+	_, _ = b.db.ExecContext(ctx, `DELETE FROM wz_lost_revokes WHERE ts < ?`, b.now().Add(-waitingMaxAge).Unix())
+}
+
+// noteWaitingAnswer reads what came: a delete that was kept can be read after
+// all (its sender answered the retry), or the phone answers a request for a
+// waiting message.
+func (b *Backend) noteWaitingAnswer(ctx context.Context, e *events.Message) {
+	if e.Info.Edit == types.EditAttributeSenderRevoke || e.Info.Edit == types.EditAttributeAdminRevoke {
+		_, _ = b.db.ExecContext(ctx, `DELETE FROM wz_lost_revokes WHERE chat = ? AND id = ?`,
+			b.canonical(ctx, e.Info.Chat).String(), e.Info.ID)
+		return
+	}
+	pm := e.Message.GetProtocolMessage()
+	resp := pm.GetPeerDataOperationRequestResponseMessage()
+	if resp == nil || resp.GetPeerDataOperationRequestType() != waE2E.PeerDataOperationRequestType_PLACEHOLDER_MESSAGE_RESEND {
+		return
+	}
+	asked, ok := b.asked.take(resp.GetStanzaID())
+	if !ok {
+		return
+	}
+	for _, r := range resp.GetPeerDataOperationResult() {
+		if r.GetPlaceholderMessageResendResponse() != nil {
+			return // it came, and took the placeholder's place
+		}
+	}
+	b.phoneLacks(ctx, asked.chat, asked.id)
+}
+
+// phoneLacks handles a waiting message your phone has no copy of. Once
+// Restricted chat is off that's one deleted, by the first delete kept for it.
+func (b *Backend) phoneLacks(ctx context.Context, chat, id string) {
+	var info model.ChatInfo
+	if raw := b.store.meta(ctx, "info:"+chat); raw != "" && json.Unmarshal([]byte(raw), &info) == nil && info.LimitSharing {
+		return // the phone sends nothing while it's on
+	}
+	m, ok := b.store.message(ctx, chat, id)
+	if !ok || m.Kind != model.KindWaiting {
+		return
+	}
+	var revokeID, revoker string
+	var admin bool
+	err := b.db.QueryRowContext(ctx, `SELECT id, revoker, admin FROM wz_lost_revokes
+		WHERE chat = ? AND ts >= ? AND (revoker = ? AND admin = 0 OR admin = 1)
+		ORDER BY admin, ts LIMIT 1`, chat, m.Time.Unix(), m.senderJID).Scan(&revokeID, &revoker, &admin)
+	if err != nil {
+		b.log.Infof("the phone has no copy of %s in %s, and no delete for it came", id, chat)
+		return
+	}
+	by := ""
+	if admin && revoker != m.senderJID {
+		by = revoker
+	}
+	if _, err := b.db.ExecContext(ctx, `DELETE FROM wz_lost_revokes WHERE chat = ? AND id = ?`, chat, revokeID); err != nil {
+		return
+	}
+	if err := b.store.markDeleted(ctx, chat, id, by); err != nil {
+		b.log.Warnf("mark %s in %s deleted: %v", id, chat, err)
+		return
+	}
+	b.log.Infof("%s in %s was deleted while Restricted chat was on (delete %s)", id, chat, revokeID)
+	b.emitMessage(chat, id)
+	b.emitChat(chat)
+}

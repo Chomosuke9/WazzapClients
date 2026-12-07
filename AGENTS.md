@@ -442,6 +442,24 @@ Gotchas already found in the pinned version (v0.10.x):
   is stored as a `KindWaiting` placeholder, "Waiting for this message". hypermeow sends a
   retry receipt, and the decrypted copy that comes back under the same ID replaces it in
   `putMessage` (and counts as new then); one that shows nothing drops it (`dropWaiting`).
+- While a chat's Restricted chat (Advanced chat privacy) is on, members' phones leave linked
+  devices out: their messages come as `<unavailable type="sender_drop"/>`, hypermeow's
+  request to your phone for them is answered empty ("Missing response in item #1"), and
+  the server refuses anything a linked device sends there (deletes too) with error 421.
+  For a group it comes as a `NotificationGroupLimitSharingPropertyUpdate` mex
+  (`noteGroupLimitSharing`). Such a message is a `KindWaiting` with `Message.Restricted`
+  (kept in its `opened` column), drawn as not available while restricted chat is on.
+  Nothing asks again once it's off, so `setLimitSharing` asks your phone again for the
+  chat's waiting messages then, and a waiting message's menu has Request again
+  (`internal/wa/waiting.go`), one message a request as every client asks (hypermeow,
+  Baileys, whatsapp-rust), a second apart, none older than 14 days (WhatsApp Web's limit);
+  your phone sends them then. Turning it on or off is noted in
+  the chat (`CHANGE_LIMIT_SHARING` stubs, `limitSharingSystem`, `NoticeRestricted`). A
+  message deleted while it's on comes as a delete (`edit="7"`, or `"8"` from an admin)
+  encrypted with a sender key never shared with this device, which doesn't say what it
+  deletes, and the phone then has no copy to send: the delete is kept (`wz_lost_revokes`),
+  and a waiting message the phone answers empty for once it's off is marked deleted by
+  one of them (`phoneLacks`), its sender's own first.
 - A contact's security code changing is a system message (`E2E_IDENTITY_CHANGED`) that
   WhatsApp shows in the chat without making it the chat's activity. It's stored with
   `wz_messages.quiet` set (`quietStub`): it never bumps `last_ts`, is never the list's last
