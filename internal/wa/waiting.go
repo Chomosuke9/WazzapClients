@@ -125,7 +125,7 @@ func (b *Backend) rerequestWaiting(ctx context.Context, chatID string, onlyRestr
 	b.log.Infof("Restricted chat is off in %s: asking the phone again for its waiting messages", chatID)
 	started = true
 	b.goWork(func() {
-		complete := false
+		complete, failed := false, false
 		defer func() { b.finishWaiting(b.ctx, chatID, onlyRestricted, complete) }()
 		asked := 0
 		for len(ws) > 0 {
@@ -145,11 +145,16 @@ func (b *Backend) rerequestWaiting(ctx context.Context, chatID string, onlyRestr
 					return
 				}
 				if b.now().Unix()-w.ts > int64(waitingMaxAge/time.Second) {
-					complete = true // too old by now, and so is the rest
+					complete = !failed // too old by now, and so is the rest
 					return
 				}
 				if err := b.askPhone(b.ctx, cli, chat, w.sender, w.id); err != nil {
 					b.log.Warnf("request %s in %s from the phone: %v", w.id, chatID, err)
+					if !cli.IsConnected() {
+						b.asked.setPending(chatID, onlyRestricted) // it went meanwhile
+						return
+					}
+					failed = true // the pass isn't through: legacyChats keeps the chat
 				}
 				asked++
 			}
@@ -159,7 +164,7 @@ func (b *Backend) rerequestWaiting(ctx context.Context, chatID string, onlyRestr
 				return
 			}
 		}
-		complete = true
+		complete = !failed
 		b.log.Infof("asked the phone again for %d waiting messages in %s", asked, chatID)
 	})
 }
