@@ -443,9 +443,9 @@ func (b *Backend) forgetLostRevoke(ctx context.Context, chat, id string) {
 	_, _ = b.db.ExecContext(ctx, `DELETE FROM wz_lost_revokes WHERE chat = ? AND id = ?`, chat, id)
 }
 
-// phoneLacks handles a waiting message your phone has no copy of. Asked for
-// while Restricted chat was off, and still off since, that's one deleted, by
-// the first delete kept for it.
+// phoneLacks handles a waiting message your phone has no copy of. One that
+// came while Restricted chat was on, asked for while it was off and still
+// off since, is one deleted, by the first delete kept for it.
 func (b *Backend) phoneLacks(ctx context.Context, asked askedMsg) {
 	chat, id := asked.chat, asked.id
 	if asked.restricted || b.asked.epoch(chat) != asked.epoch || b.limitSharing(ctx, chat) {
@@ -458,9 +458,11 @@ func (b *Backend) phoneLacks(ctx context.Context, asked askedMsg) {
 	defer func() { _ = tx.Rollback() }()
 	var senderJID string
 	var ts int64
-	if tx.QueryRowContext(ctx, `SELECT sender_jid, ts FROM wz_messages WHERE chat = ? AND id = ? AND kind = ?`,
+	// Only one that came while Restricted chat was on: one that failed to
+	// decrypt otherwise wasn't left out, and a delete kept isn't its.
+	if tx.QueryRowContext(ctx, `SELECT sender_jid, ts FROM wz_messages WHERE chat = ? AND id = ? AND kind = ? AND restricted = 1`,
 		chat, id, int(model.KindWaiting)).Scan(&senderJID, &ts) != nil {
-		return // it came meanwhile, or it's gone
+		return // it came meanwhile, or it's gone, or it wasn't restricted
 	}
 	var revokeID, revoker string
 	var admin bool

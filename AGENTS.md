@@ -458,7 +458,8 @@ Gotchas already found in the pinned version (v0.10.x):
   message deleted while it's on comes as a delete (`edit="7"`, or `"8"` from an admin)
   encrypted with a sender key never shared with this device, which doesn't say what it
   deletes, and the phone then has no copy to send: the delete is kept (`wz_lost_revokes`),
-  and a waiting message the phone answers empty for once it's off is marked deleted by
+  and a waiting message that came while it was on (not one that just failed to decrypt)
+  and that the phone answers empty for once it's off is marked deleted by
   one of them (`phoneLacks`), its sender's own first, but only for a request made while
   it was off and still off since (`askedMsg`'s epoch, a count of the chat's changes: their
   times are in seconds, and on and off within one went unseen). Asking again offline waits for the next

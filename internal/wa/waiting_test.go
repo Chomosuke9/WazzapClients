@@ -111,6 +111,8 @@ func TestDeletedWhileRestricted(t *testing.T) {
 			Timestamp: at.Add(time.Duration(sec) * time.Second), Type: "text", Edit: edit}
 	}
 	b.setLimitSharing(ctx, group.String(), true, at.Unix()-60, true)
+	// M0 just failed to decrypt: no delete kept is its.
+	b.handle(&events.UndecryptableMessage{Info: info("M0", vivy, -30, "")})
 	b.handle(&events.UndecryptableMessage{Info: info("M1", vivy, 0, ""), IsUnavailable: true, UnavailableType: unavailableSenderDrop})
 	b.handle(&events.UndecryptableMessage{Info: info("M2", agus, 1, ""), IsUnavailable: true, UnavailableType: unavailableSenderDrop})
 	b.handle(&events.UndecryptableMessage{Info: info("D1", vivy, 5, types.EditAttributeSenderRevoke)})
@@ -160,6 +162,11 @@ func TestDeletedWhileRestricted(t *testing.T) {
 	epoch = b.asked.epoch(group.String())
 	b.asked.put("R1", askedMsg{chat: group.String(), id: "M1", epoch: epoch})
 	b.asked.put("R2", askedMsg{chat: group.String(), id: "M2", epoch: epoch})
+	b.asked.put("R4", askedMsg{chat: group.String(), id: "M0", epoch: epoch})
+	answer("R4", false)
+	if k := kind("M0"); k != model.KindWaiting {
+		t.Fatalf("a message that only failed to decrypt took Vivy's delete: kind %v", k)
+	}
 	answer("R2", false) // Agus deleted nothing
 	answer("R1", false)
 	if k := kind("M1"); k != model.KindDeleted {
