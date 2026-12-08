@@ -300,8 +300,9 @@ func TestReadableRevokeForgotten(t *testing.T) {
 	}
 }
 
-// Waiting messages from before they were marked restricted are asked for
-// once, all of them, and those that came while restricted after every start.
+// Waiting messages from before they were marked restricted are asked for,
+// all of them, after every start until their chat's pass gets through, and
+// those that came while restricted after every start.
 func TestResumeLegacyWaiting(t *testing.T) {
 	b := testBackend(t)
 	ctx := b.ctx
@@ -324,10 +325,27 @@ func TestResumeLegacyWaiting(t *testing.T) {
 	if _, ok := got[other.String()]; !ok {
 		t.Error("the restricted one wasn't asked for")
 	}
-	b.asked.scanned = false // as after another start
+	// Never asked for (offline), they're asked for again after a restart.
+	b.asked = askedMsgs{}
+	b.resumeWaiting(ctx)
+	got, _ = b.asked.takePending()
+	if only, ok := got[group.String()]; !ok || only {
+		t.Errorf("after a restart: %v, want every waiting message of %s", got, group)
+	}
+	// Once each chat's pass got through, only the restricted ones are.
+	b.finishWaiting(ctx, group.String(), false, true)
+	b.finishWaiting(ctx, other.String(), true, true) // not every message: still listed
+	b.asked = askedMsgs{}
+	b.resumeWaiting(ctx)
+	got, _ = b.asked.takePending()
+	if only, ok := got[other.String()]; !ok || only || len(got) != 1 {
+		t.Errorf("after the first chat's pass: %v, want only %s, every message", got, other)
+	}
+	b.finishWaiting(ctx, other.String(), false, true)
+	b.asked = askedMsgs{}
 	b.resumeWaiting(ctx)
 	got, _ = b.asked.takePending()
 	if only, ok := got[other.String()]; !ok || !only || len(got) != 1 {
-		t.Errorf("asked after another start: %v, want only the restricted one's chat", got)
+		t.Errorf("after both passes: %v, want only the restricted one's chat", got)
 	}
 }

@@ -464,7 +464,8 @@ Gotchas already found in the pinned version (v0.10.x):
   it was off and still off since (`askedMsg`'s epoch, a count of the chat's changes: their
   times are in seconds, and on and off within one went unseen). Asking again offline waits for the next
   connection, and after a start every chat where it's off is looked through
-  (`resumeWaiting`; the first time, every waiting message, which older versions didn't mark). `Message.Restricted` says how a message came, not that it's still on.
+  (`resumeWaiting`; also every waiting message of the chats older versions left unmarked,
+  until each chat's pass gets through: `legacyChats`, kept in `wz_meta`). `Message.Restricted` says how a message came, not that it's still on.
 - A contact's security code changing is a system message (`E2E_IDENTITY_CHANGED`) that
   WhatsApp shows in the chat without making it the chat's activity. It's stored with
   `wz_messages.quiet` set (`quietStub`): it never bumps `last_ts`, is never the list's last

@@ -3,6 +3,7 @@ package wa
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"sync"
 	"time"
 
@@ -109,21 +110,23 @@ func (b *Backend) rerequestWaiting(ctx context.Context, chatID string, onlyRestr
 	if !b.asked.start(chatID, onlyRestricted) {
 		return // already asking: it asks again once that's done
 	}
-	started := false
+	started, complete := false, false
 	defer func() {
 		if !started {
-			b.finishWaiting(chatID)
+			b.finishWaiting(ctx, chatID, onlyRestricted, complete)
 		}
 	}()
 	cut := b.now().Add(-waitingMaxAge).Unix()
 	ws, err := b.waitingPage(ctx, chat, onlyRestricted, cut, waitingCursor{})
 	if err != nil || len(ws) == 0 {
+		complete = err == nil
 		return
 	}
 	b.log.Infof("Restricted chat is off in %s: asking the phone again for its waiting messages", chatID)
 	started = true
 	b.goWork(func() {
-		defer b.finishWaiting(chatID)
+		complete := false
+		defer func() { b.finishWaiting(b.ctx, chatID, onlyRestricted, complete) }()
 		asked := 0
 		for len(ws) > 0 {
 			for _, w := range ws {
@@ -142,7 +145,8 @@ func (b *Backend) rerequestWaiting(ctx context.Context, chatID string, onlyRestr
 					return
 				}
 				if b.now().Unix()-w.ts > int64(waitingMaxAge/time.Second) {
-					return // too old by now, and so is the rest
+					complete = true // too old by now, and so is the rest
+					return
 				}
 				if err := b.askPhone(b.ctx, cli, chat, w.sender, w.id); err != nil {
 					b.log.Warnf("request %s in %s from the phone: %v", w.id, chatID, err)
@@ -155,13 +159,19 @@ func (b *Backend) rerequestWaiting(ctx context.Context, chatID string, onlyRestr
 				return
 			}
 		}
+		complete = true
 		b.log.Infof("asked the phone again for %d waiting messages in %s", asked, chatID)
 	})
 }
 
 // finishWaiting lets a chat go once rerequestWaiting is done with it, and
-// starts another pass, from the newest, when it was asked for meanwhile.
-func (b *Backend) finishWaiting(chatID string) {
+// starts another pass, from the newest, when it was asked for meanwhile. A
+// pass that asked for every waiting message (complete, not onlyRestricted)
+// takes the chat off the older versions' list (legacyChats).
+func (b *Backend) finishWaiting(ctx context.Context, chatID string, onlyRestricted, complete bool) {
+	if complete && !onlyRestricted {
+		b.legacyDone(ctx, chatID)
+	}
 	if again, onlyRestricted := b.asked.done(chatID); again && b.ctx.Err() == nil {
 		b.rerequestWaiting(b.ctx, chatID, onlyRestricted)
 	}
@@ -232,29 +242,69 @@ func (b *Backend) resumeWaiting(ctx context.Context) {
 			}
 		}
 	}
-	legacy := scan && b.store.meta(ctx, waitingLegacyKey) == ""
 	if scan {
 		add(`SELECT DISTINCT chat FROM wz_messages WHERE kind = ? AND restricted = 1 AND ts >= ?`, true)
-	}
-	if legacy {
-		// Waiting messages from before they were marked restricted (their
-		// column reads 0) are asked for once, whatever they were: their
-		// phone's empty answers then say nothing (phoneLacks).
-		add(`SELECT DISTINCT chat FROM wz_messages WHERE kind = ? AND ts >= ?`, false)
+		for _, chat := range b.legacyChats(ctx) {
+			chats[chat] = mergeOnly(chats, chat, false)
+		}
 	}
 	for chat, onlyRestricted := range chats {
 		if !b.limitSharing(ctx, chat) {
 			b.rerequestWaiting(ctx, chat, onlyRestricted)
 		}
 	}
-	if legacy {
-		_ = b.store.setMetaValue(ctx, waitingLegacyKey, "1")
-	}
 }
 
-// waitingLegacyKey marks, in wz_meta, the waiting messages of older
-// versions asked for (resumeWaiting).
-const waitingLegacyKey = "waiting_legacy_asked"
+// waitingLegacyKey keeps, in wz_meta, the chats whose waiting messages from
+// older versions are still to be asked for (legacyChats), as JSON.
+const waitingLegacyKey = "waiting_legacy"
+
+// legacyChats lists the chats whose waiting messages are to be asked for
+// once, every one of them: older versions didn't mark those that came while
+// Restricted chat was on (their column reads 0), and their phone's empty
+// answers then say nothing (phoneLacks). The list is made the first time
+// and kept until each chat's pass gets through (legacyDone), restarts and
+// lost connections included.
+func (b *Backend) legacyChats(ctx context.Context) []string {
+	b.asked.legacyMu.Lock()
+	defer b.asked.legacyMu.Unlock()
+	var chats []string
+	if raw := b.store.meta(ctx, waitingLegacyKey); raw != "" {
+		_ = json.Unmarshal([]byte(raw), &chats)
+		return chats
+	}
+	rows, err := b.db.QueryContext(ctx, `SELECT DISTINCT chat FROM wz_messages WHERE kind = ? AND ts >= ?`,
+		int(model.KindWaiting), b.now().Add(-waitingMaxAge).Unix())
+	if err != nil {
+		return nil
+	}
+	for rows.Next() {
+		var chat string
+		if rows.Scan(&chat) == nil {
+			chats = append(chats, chat)
+		}
+	}
+	if rows.Close() != nil || rows.Err() != nil {
+		return chats // made again next time
+	}
+	raw, _ := json.Marshal(append([]string{}, chats...))
+	_ = b.store.setMetaValue(ctx, waitingLegacyKey, string(raw))
+	return chats
+}
+
+// legacyDone takes a chat off legacyChats' list.
+func (b *Backend) legacyDone(ctx context.Context, chatID string) {
+	b.asked.legacyMu.Lock()
+	defer b.asked.legacyMu.Unlock()
+	var chats []string
+	if raw := b.store.meta(ctx, waitingLegacyKey); raw == "" || json.Unmarshal([]byte(raw), &chats) != nil ||
+		!slices.Contains(chats, chatID) {
+		return
+	}
+	chats = slices.DeleteFunc(chats, func(c string) bool { return c == chatID })
+	raw, _ := json.Marshal(append([]string{}, chats...))
+	_ = b.store.setMetaValue(ctx, waitingLegacyKey, string(raw))
+}
 
 // mergeOnly merges a request for chat's restricted waiting messages alone
 // (onlyRestricted) or for all of them into those in m: all of them wins.
@@ -314,7 +364,9 @@ type askedMsgs struct {
 	again   map[string]bool
 	pending map[string]bool   // chats to ask for once connected: true for the restricted alone
 	epochs  map[string]uint64 // each chat's Restricted chat changes
-	scanned bool              // resumeWaiting looked through every chat
+	// legacyMu guards the list of legacyChats in wz_meta.
+	legacyMu sync.Mutex
+	scanned  bool // resumeWaiting looked through every chat
 }
 
 // start claims a chat for rerequestWaiting; done lets it go. A chat already
