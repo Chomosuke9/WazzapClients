@@ -155,9 +155,10 @@ func (b *Backend) fetchStatuses(ctx context.Context, jids []types.JID) (map[type
 
 // setLimitSharing records a chat's Advanced chat privacy with its info,
 // unless what's kept is newer (history sync brings old changes too). It
-// reports whether that changed it, and when. A live change (live) turning it
-// off asks the phone again for what came while it was on, even when it was
-// never seen on here.
+// reports whether that changed it, and when. Turning it off asks the phone
+// again for the chat's waiting messages, history sync's change too (live
+// false); a live one asks for those that came while it was on even when it
+// was off here already.
 func (b *Backend) setLimitSharing(ctx context.Context, chatID string, on bool, ts int64, live bool) (bool, time.Time) {
 	if ts > 1e11 {
 		ts /= 1000 // milliseconds

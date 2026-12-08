@@ -349,3 +349,20 @@ func TestResumeLegacyWaiting(t *testing.T) {
 		t.Errorf("after both passes: %v, want only the restricted one's chat", got)
 	}
 }
+
+// History sync turning Restricted chat off asks for the chat's waiting
+// messages as a live change does: offline, at the next connection.
+func TestHistoryTurnsRestrictedOff(t *testing.T) {
+	b := testBackend(t)
+	ctx := b.ctx
+	group := "120363301345388226@g.us"
+	b.setLimitSharing(ctx, group, true, 1_796_666_000, true)
+	b.asked.takePending()
+	if changed, _ := b.setLimitSharing(ctx, group, false, 1_796_667_000, false); !changed {
+		t.Fatal("history sync's newer setting wasn't taken")
+	}
+	got, _ := b.asked.takePending()
+	if only, ok := got[group]; !ok || only {
+		t.Errorf("after history sync turned it off: %v, want every waiting message of %s", got, group)
+	}
+}
