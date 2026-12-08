@@ -183,6 +183,7 @@ func (b *Backend) setLimitSharing(ctx context.Context, chatID string, on bool, t
 	info.LimitSharing, info.LimitSharingSet = on, at
 	raw, _ := json.Marshal(info)
 	_ = b.store.setMetaValue(ctx, "info:"+chatID, string(raw))
+	b.asked.bump(chatID) // requests made before say nothing now
 	b.emit(model.InfoEvent{ChatID: chatID})
 	if was && !on {
 		// What came while it was on came empty, and the phone kept it.

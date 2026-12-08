@@ -134,7 +134,7 @@ func (b *Backend) rerequestWaiting(ctx context.Context, chatID string, onlyRestr
 					case <-time.After(waitingGap):
 					}
 				}
-				if on, _ := b.limitSharing(b.ctx, chatID); on {
+				if b.limitSharing(b.ctx, chatID) {
 					return // on again: the phone would send nothing
 				}
 				if !cli.IsConnected() {
@@ -236,20 +236,19 @@ func (b *Backend) resumeWaiting(ctx context.Context) {
 			continue
 		}
 		seen[chat] = true
-		if on, _ := b.limitSharing(ctx, chat); !on {
+		if !b.limitSharing(ctx, chat) {
 			b.rerequestWaiting(ctx, chat, scan)
 		}
 	}
 }
 
-// limitSharing reads whether a chat's Restricted chat is on, and when it
-// last changed.
-func (b *Backend) limitSharing(ctx context.Context, chatID string) (bool, time.Time) {
+// limitSharing reads whether a chat's Restricted chat is on.
+func (b *Backend) limitSharing(ctx context.Context, chatID string) bool {
 	var info model.ChatInfo
 	if raw := b.store.meta(ctx, "info:"+chatID); raw != "" && json.Unmarshal([]byte(raw), &info) == nil {
-		return info.LimitSharing, info.LimitSharingSet
+		return info.LimitSharing
 	}
-	return false, time.Time{}
+	return false
 }
 
 // A message deleted while Restricted chat is on: the delete comes to this
@@ -277,7 +276,10 @@ const lostRevokesSchema = `CREATE TABLE IF NOT EXISTS wz_lost_revokes (
 type askedMsg struct {
 	chat, id   string
 	restricted bool
-	changed    time.Time // when Restricted chat last changed then
+	// epoch counts the chat's Restricted chat changes when it was asked
+	// for (askedMsgs.bump). Times can't tell: they're in seconds, and a
+	// change at the same second as the last one is taken.
+	epoch uint64
 }
 
 type askedMsgs struct {
@@ -287,8 +289,9 @@ type askedMsgs struct {
 	// again holds the chats asked for while busy, to go through once more
 	// when done: true for the restricted messages alone.
 	again   map[string]bool
-	pending map[string]bool // chats to ask for once connected
-	scanned bool            // resumeWaiting looked through every chat
+	pending map[string]bool   // chats to ask for once connected
+	epochs  map[string]uint64 // each chat's Restricted chat changes
+	scanned bool              // resumeWaiting looked through every chat
 }
 
 // start claims a chat for rerequestWaiting; done lets it go. A chat already
@@ -349,6 +352,23 @@ func (a *askedMsgs) takePending() ([]string, bool) {
 	return chats, scan
 }
 
+// bump counts a change of chat's Restricted chat (setLimitSharing).
+func (a *askedMsgs) bump(chat string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.epochs == nil {
+		a.epochs = map[string]uint64{}
+	}
+	a.epochs[chat]++
+}
+
+// epoch reads how many changes of chat's Restricted chat bump counted.
+func (a *askedMsgs) epoch(chat string) uint64 {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.epochs[chat]
+}
+
 func (a *askedMsgs) put(req string, m askedMsg) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -369,12 +389,14 @@ func (a *askedMsgs) take(req string) (askedMsg, bool) {
 // askPhone sends one request for a waiting message, remembering it so its
 // answer can be read (noteWaitingAnswer).
 func (b *Backend) askPhone(ctx context.Context, cli *whatsmeow.Client, chat, sender types.JID, id string) error {
-	on, changed := b.limitSharing(ctx, chat.String())
+	// The epoch first: a change between the two then shows as one.
+	epoch := b.asked.epoch(chat.String())
+	on := b.limitSharing(ctx, chat.String())
 	resp, err := cli.SendPeerMessage(ctx, cli.BuildUnavailableMessageRequest(chat, sender, id))
 	if err != nil {
 		return err
 	}
-	b.asked.put(resp.ID, askedMsg{chat: chat.String(), id: id, restricted: on, changed: changed})
+	b.asked.put(resp.ID, askedMsg{chat: chat.String(), id: id, restricted: on, epoch: epoch})
 	return nil
 }
 
@@ -426,7 +448,7 @@ func (b *Backend) forgetLostRevoke(ctx context.Context, chat, id string) {
 // the first delete kept for it.
 func (b *Backend) phoneLacks(ctx context.Context, asked askedMsg) {
 	chat, id := asked.chat, asked.id
-	if on, changed := b.limitSharing(ctx, chat); asked.restricted || on || !changed.Equal(asked.changed) {
+	if asked.restricted || b.asked.epoch(chat) != asked.epoch || b.limitSharing(ctx, chat) {
 		return // the phone sends nothing while it's on
 	}
 	tx, err := b.db.BeginTx(ctx, nil)

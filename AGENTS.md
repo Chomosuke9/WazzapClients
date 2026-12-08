@@ -460,7 +460,8 @@ Gotchas already found in the pinned version (v0.10.x):
   deletes, and the phone then has no copy to send: the delete is kept (`wz_lost_revokes`),
   and a waiting message the phone answers empty for once it's off is marked deleted by
   one of them (`phoneLacks`), its sender's own first, but only for a request made while
-  it was off and still off since (`askedMsg`). Asking again offline waits for the next
+  it was off and still off since (`askedMsg`'s epoch, a count of the chat's changes: their
+  times are in seconds, and on and off within one went unseen). Asking again offline waits for the next
   connection, and after a start every chat where it's off is looked through
   (`resumeWaiting`). `Message.Restricted` says how a message came, not that it's still on.
 - A contact's security code changing is a system message (`E2E_IDENTITY_CHANGED`) that

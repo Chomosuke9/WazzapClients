@@ -136,15 +136,30 @@ func TestDeletedWhileRestricted(t *testing.T) {
 		r, _ := b.store.message(ctx, group.String(), id)
 		return r.Kind
 	}
-	_, changed := b.limitSharing(ctx, group.String())
-	b.asked.put("R1", askedMsg{chat: group.String(), id: "M1", changed: changed})
-	b.asked.put("R2", askedMsg{chat: group.String(), id: "M2", changed: changed})
+	epoch := b.asked.epoch(group.String())
+	b.asked.put("R1", askedMsg{chat: group.String(), id: "M1", epoch: epoch})
+	b.asked.put("R2", askedMsg{chat: group.String(), id: "M2", epoch: epoch})
 	// Asked while it was on: an empty answer says nothing.
-	b.asked.put("R0", askedMsg{chat: group.String(), id: "M1", restricted: true})
+	b.asked.put("R0", askedMsg{chat: group.String(), id: "M1", restricted: true, epoch: epoch})
 	answer("R0", false)
 	if k := kind("M1"); k != model.KindWaiting {
 		t.Fatalf("an answer to a request made while restricted marked M1 kind %v", k)
 	}
+	// Asked while it was off, then on and off again within the same second
+	// as the last change: an empty answer says nothing either.
+	b.asked.put("R3", askedMsg{chat: group.String(), id: "M1", epoch: epoch})
+	b.setLimitSharing(ctx, group.String(), true, at.Unix()+60, true)
+	b.setLimitSharing(ctx, group.String(), false, at.Unix()+60, true)
+	if on := b.limitSharing(ctx, group.String()); on {
+		t.Fatal("Restricted chat is still on")
+	}
+	answer("R3", false)
+	if k := kind("M1"); k != model.KindWaiting {
+		t.Fatalf("an answer to a request made before Restricted chat changed marked M1 kind %v", k)
+	}
+	epoch = b.asked.epoch(group.String())
+	b.asked.put("R1", askedMsg{chat: group.String(), id: "M1", epoch: epoch})
+	b.asked.put("R2", askedMsg{chat: group.String(), id: "M2", epoch: epoch})
 	answer("R2", false) // Agus deleted nothing
 	answer("R1", false)
 	if k := kind("M1"); k != model.KindDeleted {
