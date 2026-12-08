@@ -299,3 +299,35 @@ func TestReadableRevokeForgotten(t *testing.T) {
 		t.Errorf("%d deletes kept after the readable one came", n)
 	}
 }
+
+// Waiting messages from before they were marked restricted are asked for
+// once, all of them, and those that came while restricted after every start.
+func TestResumeLegacyWaiting(t *testing.T) {
+	b := testBackend(t)
+	ctx := b.ctx
+	group := types.NewJID("120363301345388226", types.GroupServer)
+	other := types.NewJID("120363301345388227", types.GroupServer)
+	vivy := types.NewJID("52416300998887", types.HiddenUserServer)
+	at := time.Unix(1_796_667_940, 0)
+	b.clock = func() time.Time { return at.Add(time.Hour) }
+	info := func(chat types.JID, id string) types.MessageInfo {
+		return types.MessageInfo{MessageSource: types.MessageSource{Chat: chat, Sender: vivy, IsGroup: true}, ID: id,
+			Timestamp: at, Type: "text"}
+	}
+	b.handle(&events.UndecryptableMessage{Info: info(group, "OLD")}) // restricted reads 0
+	b.handle(&events.UndecryptableMessage{Info: info(other, "NEW"), IsUnavailable: true, UnavailableType: unavailableSenderDrop})
+	b.resumeWaiting(ctx) // offline: kept for the next connection
+	got, _ := b.asked.takePending()
+	if only, ok := got[group.String()]; !ok || only {
+		t.Errorf("the older version's waiting message: asked %v, restricted only %v", ok, only)
+	}
+	if _, ok := got[other.String()]; !ok {
+		t.Error("the restricted one wasn't asked for")
+	}
+	b.asked.scanned = false // as after another start
+	b.resumeWaiting(ctx)
+	got, _ = b.asked.takePending()
+	if only, ok := got[other.String()]; !ok || !only || len(got) != 1 {
+		t.Errorf("asked after another start: %v, want only the restricted one's chat", got)
+	}
+}

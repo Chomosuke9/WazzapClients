@@ -99,7 +99,7 @@ func (b *Backend) RequestAgain(m *model.Message) {
 func (b *Backend) rerequestWaiting(ctx context.Context, chatID string, onlyRestricted bool) {
 	cli := b.client()
 	if cli == nil || !cli.IsConnected() {
-		b.asked.setPending(chatID)
+		b.asked.setPending(chatID, onlyRestricted)
 		return
 	}
 	chat, err := types.ParseJID(chatID)
@@ -138,7 +138,7 @@ func (b *Backend) rerequestWaiting(ctx context.Context, chatID string, onlyRestr
 					return // on again: the phone would send nothing
 				}
 				if !cli.IsConnected() {
-					b.asked.setPending(chatID)
+					b.asked.setPending(chatID, onlyRestricted)
 					return
 				}
 				if b.now().Unix()-w.ts > int64(waitingMaxAge/time.Second) {
@@ -214,32 +214,55 @@ func (b *Backend) waitingPage(ctx context.Context, chat types.JID, onlyRestricte
 
 // resumeWaiting asks again, once connected, for what rerequestWaiting
 // couldn't ask offline, and after a start for the messages that came while
-// Restricted chat was on in chats where it's off now.
+// Restricted chat was on in chats where it's off now (the first time, for
+// every waiting message: older versions didn't mark them).
 func (b *Backend) resumeWaiting(ctx context.Context) {
 	chats, scan := b.asked.takePending()
-	if scan {
-		rows, err := b.db.QueryContext(ctx, `SELECT DISTINCT chat FROM wz_messages WHERE kind = ? AND restricted = 1 AND ts >= ?`,
-			int(model.KindWaiting), b.now().Add(-waitingMaxAge).Unix())
-		if err == nil {
-			for rows.Next() {
-				var chat string
-				if rows.Scan(&chat) == nil {
-					chats = append(chats, chat)
-				}
+	cut := b.now().Add(-waitingMaxAge).Unix()
+	add := func(query string, onlyRestricted bool) {
+		rows, err := b.db.QueryContext(ctx, query, int(model.KindWaiting), cut)
+		if err != nil {
+			return
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var chat string
+			if rows.Scan(&chat) == nil {
+				chats[chat] = mergeOnly(chats, chat, onlyRestricted)
 			}
-			_ = rows.Close()
 		}
 	}
-	seen := map[string]bool{}
-	for _, chat := range chats {
-		if seen[chat] {
-			continue
-		}
-		seen[chat] = true
+	legacy := scan && b.store.meta(ctx, waitingLegacyKey) == ""
+	if scan {
+		add(`SELECT DISTINCT chat FROM wz_messages WHERE kind = ? AND restricted = 1 AND ts >= ?`, true)
+	}
+	if legacy {
+		// Waiting messages from before they were marked restricted (their
+		// column reads 0) are asked for once, whatever they were: their
+		// phone's empty answers then say nothing (phoneLacks).
+		add(`SELECT DISTINCT chat FROM wz_messages WHERE kind = ? AND ts >= ?`, false)
+	}
+	for chat, onlyRestricted := range chats {
 		if !b.limitSharing(ctx, chat) {
-			b.rerequestWaiting(ctx, chat, scan)
+			b.rerequestWaiting(ctx, chat, onlyRestricted)
 		}
 	}
+	if legacy {
+		_ = b.store.setMetaValue(ctx, waitingLegacyKey, "1")
+	}
+}
+
+// waitingLegacyKey marks, in wz_meta, the waiting messages of older
+// versions asked for (resumeWaiting).
+const waitingLegacyKey = "waiting_legacy_asked"
+
+// mergeOnly merges a request for chat's restricted waiting messages alone
+// (onlyRestricted) or for all of them into those in m: all of them wins.
+func mergeOnly(m map[string]bool, chat string, onlyRestricted bool) bool {
+	if only, ok := m[chat]; ok {
+		return only && onlyRestricted
+	}
+	return onlyRestricted
 }
 
 // limitSharing reads whether a chat's Restricted chat is on.
@@ -289,7 +312,7 @@ type askedMsgs struct {
 	// again holds the chats asked for while busy, to go through once more
 	// when done: true for the restricted messages alone.
 	again   map[string]bool
-	pending map[string]bool   // chats to ask for once connected
+	pending map[string]bool   // chats to ask for once connected: true for the restricted alone
 	epochs  map[string]uint64 // each chat's Restricted chat changes
 	scanned bool              // resumeWaiting looked through every chat
 }
@@ -304,10 +327,7 @@ func (a *askedMsgs) start(chat string, onlyRestricted bool) bool {
 		if a.again == nil {
 			a.again = map[string]bool{}
 		}
-		if only, ok := a.again[chat]; ok {
-			onlyRestricted = onlyRestricted && only
-		}
-		a.again[chat] = onlyRestricted
+		a.again[chat] = mergeOnly(a.again, chat, onlyRestricted)
 		return false
 	}
 	if a.busy == nil {
@@ -328,23 +348,24 @@ func (a *askedMsgs) done(chat string) (again, onlyRestricted bool) {
 	return again, onlyRestricted
 }
 
-func (a *askedMsgs) setPending(chat string) {
+func (a *askedMsgs) setPending(chat string, onlyRestricted bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.pending == nil {
 		a.pending = map[string]bool{}
 	}
-	a.pending[chat] = true
+	a.pending[chat] = mergeOnly(a.pending, chat, onlyRestricted)
 }
 
-// takePending returns the chats waiting for a connection, and whether every
-// chat is still to be looked through (once a start).
-func (a *askedMsgs) takePending() ([]string, bool) {
+// takePending returns the chats waiting for a connection (true for their
+// restricted waiting messages alone), and whether every chat is still to be
+// looked through (once a start).
+func (a *askedMsgs) takePending() (map[string]bool, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	var chats []string
-	for c := range a.pending {
-		chats = append(chats, c)
+	chats := a.pending
+	if chats == nil {
+		chats = map[string]bool{}
 	}
 	a.pending = nil
 	scan := !a.scanned
