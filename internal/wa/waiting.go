@@ -51,8 +51,8 @@ func (b *Backend) limitSharingSystem(ctx context.Context, chatID string, on bool
 // list: hypermeow, Baileys and whatsapp-rust (which cites WhatsApp Web's
 // WAWebNonMessageDataRequestPlaceholderMessageResendUtils) all do.
 
-// waitingAsked caps how many of a chat's waiting messages are asked for at
-// once, the newest first.
+// waitingAsked is how many of a chat's waiting messages are read at a time,
+// the newest first; every page is asked for.
 const waitingAsked = 200
 
 // waitingMaxAge is the oldest message asked for: WhatsApp Web asks for none
@@ -115,59 +115,90 @@ func (b *Backend) rerequestWaiting(ctx context.Context, chatID string, onlyRestr
 			b.asked.done(chatID)
 		}
 	}()
-	rows, err := b.db.QueryContext(ctx, `SELECT id, sender_jid, from_me FROM wz_messages
-		WHERE chat = ? AND kind = ? AND ts >= ? AND (opened = 1 OR ?) ORDER BY ts DESC LIMIT ?`,
-		chatID, int(model.KindWaiting), b.now().Add(-waitingMaxAge).Unix(), !onlyRestricted, waitingAsked)
-	if err != nil {
+	cut := b.now().Add(-waitingMaxAge).Unix()
+	ws, err := b.waitingPage(ctx, chat, onlyRestricted, cut, waitingCursor{})
+	if err != nil || len(ws) == 0 {
 		return
 	}
-	type waiting struct {
-		id     string
-		sender types.JID
-	}
-	var ws []waiting
-	for rows.Next() {
-		var id, senderJID string
-		var fromMe bool
-		if rows.Scan(&id, &senderJID, &fromMe) != nil {
-			continue
-		}
-		sender := chat
-		if fromMe {
-			sender = b.ownJID(chatID)
-		} else if j, err := types.ParseJID(senderJID); err == nil && !j.IsEmpty() {
-			sender = j.ToNonAD()
-		}
-		ws = append(ws, waiting{id, sender})
-	}
-	_ = rows.Close()
-	if len(ws) == 0 {
-		return
-	}
-	b.log.Infof("Restricted chat is off in %s: asking the phone again for %d waiting messages", chatID, len(ws))
+	b.log.Infof("Restricted chat is off in %s: asking the phone again for its waiting messages", chatID)
 	started = true
 	b.goWork(func() {
 		defer b.asked.done(chatID)
-		for i, w := range ws {
-			if i > 0 {
-				select {
-				case <-b.ctx.Done():
-					return
-				case <-time.After(waitingGap):
+		asked := 0
+		for len(ws) > 0 {
+			for _, w := range ws {
+				if asked > 0 {
+					select {
+					case <-b.ctx.Done():
+						return
+					case <-time.After(waitingGap):
+					}
 				}
+				if on, _ := b.limitSharing(b.ctx, chatID); on {
+					return // on again: the phone would send nothing
+				}
+				if !cli.IsConnected() {
+					b.asked.setPending(chatID)
+					return
+				}
+				if err := b.askPhone(b.ctx, cli, chat, w.sender, w.id); err != nil {
+					b.log.Warnf("request %s in %s from the phone: %v", w.id, chatID, err)
+				}
+				asked++
 			}
-			if on, _ := b.limitSharing(b.ctx, chatID); on {
-				return // on again: the phone would send nothing
-			}
-			if !cli.IsConnected() {
-				b.asked.setPending(chatID)
+			// The next page, older than the last one asked for.
+			last := ws[len(ws)-1]
+			if ws, err = b.waitingPage(b.ctx, chat, onlyRestricted, cut, last.waitingCursor); err != nil {
 				return
 			}
-			if err := b.askPhone(b.ctx, cli, chat, w.sender, w.id); err != nil {
-				b.log.Warnf("request %s in %s from the phone: %v", w.id, chatID, err)
-			}
 		}
+		b.log.Infof("asked the phone again for %d waiting messages in %s", asked, chatID)
 	})
+}
+
+// waitingCursor is where a page of waiting messages ends: they're read
+// newest first, by time and then ID.
+type waitingCursor struct {
+	ts int64
+	id string
+}
+
+type waitingMsg struct {
+	waitingCursor
+	sender types.JID
+}
+
+// waitingPage reads up to waitingAsked of chat's waiting messages, newest
+// first, older than after (none when after is zero) and not before cut.
+func (b *Backend) waitingPage(ctx context.Context, chat types.JID, onlyRestricted bool, cut int64, after waitingCursor) ([]waitingMsg, error) {
+	chatID := chat.String()
+	rows, err := b.db.QueryContext(ctx, `SELECT id, ts, sender_jid, from_me FROM wz_messages
+		WHERE chat = ? AND kind = ? AND ts >= ? AND (opened = 1 OR ?)
+			AND (? OR ts < ? OR ts = ? AND id < ?)
+		ORDER BY ts DESC, id DESC LIMIT ?`,
+		chatID, int(model.KindWaiting), cut, !onlyRestricted,
+		after.id == "", after.ts, after.ts, after.id, waitingAsked)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ws []waitingMsg
+	for rows.Next() {
+		var w waitingMsg
+		var senderJID string
+		var fromMe bool
+		if rows.Scan(&w.id, &w.ts, &senderJID, &fromMe) != nil {
+			continue
+		}
+		w.sender = chat
+		if fromMe {
+			w.sender = b.ownJID(chatID)
+		} else if j, err := types.ParseJID(senderJID); err == nil && !j.IsEmpty() {
+			w.sender = j.ToNonAD()
+		}
+		ws = append(ws, w)
+	}
+	return ws, rows.Err()
 }
 
 // resumeWaiting asks again, once connected, for what rerequestWaiting

@@ -1,6 +1,7 @@
 package wa
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -176,5 +177,42 @@ func TestRestrictedOnOffOn(t *testing.T) {
 	}
 	if r := b.resolve(ctx, ms[2], true); !strings.Contains(r.Text, "turned on") {
 		t.Fatalf("the last note is %q", r.Text)
+	}
+}
+
+// Every waiting message is read, a page at a time, newest first: none
+// after the first page were asked for.
+func TestWaitingPages(t *testing.T) {
+	b := testBackend(t)
+	ctx := b.ctx
+	group := types.NewJID("120363301345388226", types.GroupServer)
+	vivy := types.NewJID("52416300998887", types.HiddenUserServer)
+	at := time.Unix(1_796_667_940, 0)
+	b.clock = func() time.Time { return at.Add(time.Hour) }
+	const n = 2*waitingAsked + 50
+	for i := range n {
+		// Pairs share a second, so pages break inside one.
+		b.handle(&events.UndecryptableMessage{Info: types.MessageInfo{
+			MessageSource: types.MessageSource{Chat: group, Sender: vivy, IsGroup: true},
+			ID:            fmt.Sprintf("M%04d", i), Timestamp: at.Add(time.Duration(i/2) * time.Second), Type: "text"},
+			IsUnavailable: true, UnavailableType: unavailableSenderDrop})
+	}
+	cut := b.now().Add(-waitingMaxAge).Unix()
+	seen := map[string]bool{}
+	var prev waitingCursor
+	for ws, _ := b.waitingPage(ctx, group, true, cut, waitingCursor{}); len(ws) > 0; ws, _ = b.waitingPage(ctx, group, true, cut, prev) {
+		for _, w := range ws {
+			if seen[w.id] {
+				t.Fatalf("%s read twice", w.id)
+			}
+			if prev.id != "" && (w.ts > prev.ts || w.ts == prev.ts && w.id > prev.id) {
+				t.Fatalf("%s came after %s, not older", w.id, prev.id)
+			}
+			seen[w.id] = true
+			prev = w.waitingCursor
+		}
+	}
+	if len(seen) != n {
+		t.Fatalf("read %d of %d waiting messages", len(seen), n)
 	}
 }

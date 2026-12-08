@@ -451,7 +451,7 @@ Gotchas already found in the pinned version (v0.10.x):
   (kept in its `opened` column), drawn as not available while restricted chat is on.
   Nothing asks again once it's off, so `setLimitSharing` asks your phone again for the
   chat's waiting messages then, and a waiting message's menu has Request again
-  (`internal/wa/waiting.go`), one message a request as every client asks (hypermeow,
+  (`internal/wa/waiting.go`), every page of 200, one message a request as every client asks (hypermeow,
   Baileys, whatsapp-rust), a second apart, none older than 14 days (WhatsApp Web's limit);
   your phone sends them then. Turning it on or off is noted in
   the chat (`CHANGE_LIMIT_SHARING` stubs, `limitSharingSystem`, `NoticeRestricted`). A
