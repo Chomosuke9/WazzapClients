@@ -223,6 +223,10 @@ var migrations = []string{
 	// 1 when its poster lets others share it, 0 when not, -1 until
 	// reshareOldStatuses reads it from the payload (statusreshare.go).
 	`ALTER TABLE wz_status ADD COLUMN reshare INTEGER NOT NULL DEFAULT -1`,
+	// 1 for a waiting message that came while Restricted chat was on
+	// (waiting.go); 0 once it has its content.
+	`ALTER TABLE wz_messages ADD COLUMN restricted INTEGER NOT NULL DEFAULT 0`,
+	`CREATE INDEX IF NOT EXISTS wz_messages_restricted ON wz_messages (chat, ts) WHERE restricted = 1`,
 }
 
 func (s *msgStore) init(ctx context.Context) error {
@@ -230,7 +234,7 @@ func (s *msgStore) init(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("drop old messages: %w", err)
 	}
-	if _, err := s.db.ExecContext(ctx, schema+receiptsSchema+statusRepliesSchema+statusMentionsSchema+stickerSchema+packSchema+votesSchema+reactionsSchema+stickerReactSchema+snippetSchema+channelPostsSchema+scheduleSchema+commentsSchema+transcriptsSchema+translationsSchema); err != nil {
+	if _, err := s.db.ExecContext(ctx, schema+receiptsSchema+statusRepliesSchema+statusMentionsSchema+lostRevokesSchema+stickerSchema+packSchema+votesSchema+reactionsSchema+stickerReactSchema+snippetSchema+channelPostsSchema+scheduleSchema+commentsSchema+transcriptsSchema+translationsSchema); err != nil {
 		return err
 	}
 	for _, m := range migrations {
@@ -513,10 +517,11 @@ func (s *msgStore) putMessage(ctx context.Context, x execer, m storedMsg) error 
 		err = s.putCopy(ctx, x, m)
 	} else {
 		_, err = x.ExecContext(ctx, `
-		INSERT INTO wz_messages (chat, id, sender_jid, sender_push, from_me, ts, kind, media, text, receipt, whisper, kept, raw_payload, quiet)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO wz_messages (chat, id, sender_jid, sender_push, from_me, ts, kind, media, text, receipt, whisper, kept, raw_payload, quiet, restricted)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (chat, id) DO UPDATE SET
 			sender_push = excluded.sender_push, kind = excluded.kind, media = excluded.media,
+			restricted = excluded.restricted,
 			text = CASE WHEN wz_messages.edited != 0 OR wz_messages.edit_payload IS NOT NULL
 				THEN wz_messages.text ELSE excluded.text END,
 			receipt = MAX(wz_messages.receipt, excluded.receipt),
@@ -528,7 +533,8 @@ func (s *msgStore) putMessage(ctx context.Context, x execer, m storedMsg) error 
 				ELSE COALESCE(wz_messages.raw_payload, excluded.raw_payload) END
 		WHERE wz_messages.kind != ?`,
 			m.ChatID, m.ID, m.senderJID, m.senderPush, boolInt(m.FromMe), m.Time.Unix(), int(m.Kind), int(m.Media),
-			m.Text, int(m.Receipt), m.whisper, boolInt(m.Kept), m.rawPayload, boolInt(quiet), int(model.KindDeleted))
+			m.Text, int(m.Receipt), m.whisper, boolInt(m.Kept), m.rawPayload, boolInt(quiet),
+			boolInt(m.Kind == model.KindWaiting && m.Restricted), int(model.KindDeleted))
 	}
 	if err != nil || quiet {
 		return err
@@ -654,7 +660,12 @@ func (s *msgStore) setFailed(ctx context.Context, chat, id string) error {
 // markDeleted turns a message into "This message was deleted". by is the
 // group admin who deleted it, or "" for its sender.
 func (s *msgStore) markDeleted(ctx context.Context, chat, id, by string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE wz_messages SET kind = ?3, media = 0, text = '', pinned = 0, edited = 0,
+	return s.markDeletedIn(ctx, s.db, chat, id, by)
+}
+
+// markDeletedIn is markDeleted through x (a transaction).
+func (s *msgStore) markDeletedIn(ctx context.Context, x execer, chat, id, by string) error {
+	_, err := x.ExecContext(ctx, `UPDATE wz_messages SET kind = ?3, media = 0, text = '', pinned = 0, edited = 0,
 			revoked = 0, revoked_by = ?4, raw_payload = NULL, edit_payload = NULL, copy_payload = NULL
 		WHERE chat = ?1 AND id = ?2;
 		DELETE FROM wz_edits WHERE chat = ?1 AND id = ?2;
@@ -827,7 +838,7 @@ type rawMsg struct {
 
 // msgColumns are what scanMessage reads.
 const msgColumns = `chat, id, sender_jid, sender_push, from_me, ts, kind, media, text, receipt, reaction, starred, pinned, pin_until,
-	edited, revoked, revoked_by, opened, whisper, kept, ` + stickerColumn + `, ` + commentColumn + `, raw_payload, edit_payload, copy_payload`
+	edited, revoked, revoked_by, opened, whisper, kept, ` + stickerColumn + `, ` + commentColumn + `, raw_payload, edit_payload, copy_payload, restricted`
 
 type scanner interface{ Scan(dest ...any) error }
 
@@ -839,12 +850,12 @@ func scanMessage(sc scanner) (rawMsg, error) {
 		ts, pinned, pinUntil    int64
 		edited, revoked         int64
 		fromMe, starred, opened bool
-		kept                    bool
+		kept, restricted        bool
 		raw, edit, cp           []byte
 		react, stickers         string
 	)
 	err := sc.Scan(&m.ChatID, &m.ID, &r.senderJID, &r.senderPush, &fromMe, &ts, &kind, &media, &m.Text, &receipt,
-		&react, &starred, &pinned, &pinUntil, &edited, &revoked, &r.revokedBy, &opened, &r.whisper, &kept, &stickers, &m.Replies, &raw, &edit, &cp)
+		&react, &starred, &pinned, &pinUntil, &edited, &revoked, &r.revokedBy, &opened, &r.whisper, &kept, &stickers, &m.Replies, &raw, &edit, &cp, &restricted)
 	if err != nil {
 		return r, err
 	}
@@ -877,6 +888,7 @@ func scanMessage(sc scanner) (rawMsg, error) {
 	}
 	// A location request's opened column says it was taken back (locrequest.go).
 	m.RequestCanceled = m.LocationRequest && opened
+	m.Restricted = m.Kind == model.KindWaiting && restricted
 	return r, nil
 }
 
@@ -1066,7 +1078,7 @@ type rawChat struct {
 var chatQuery = fmt.Sprintf(`
 	SELECT c.jid, c.name, c.is_group, c.pinned, c.muted_until, c.archived, c.unread, c.last_ts, c.favorite,
 		c.mentioned, c.general, c.ephemeral, c.not_member, c.locked, c.reactions, m.id, m.sender_jid, m.sender_push, m.from_me, m.ts, m.kind, m.media, m.text, m.receipt,
-		m.revoked, m.revoked_by,
+		m.revoked, m.revoked_by, m.restricted,
 		CASE WHEN m.media IN (%d, %d, %d, %d) OR instr(m.text, '@') > 0 OR m.kind = %d OR (m.media = 0 AND m.text = '')
 			THEN m.raw_payload END,
 		CASE WHEN instr(m.text, '@') > 0 THEN m.edit_payload END
@@ -1087,12 +1099,12 @@ func scanChat(sc scanner, now time.Time) (rawChat, error) {
 		mID, mSender, mPush, mText     sql.NullString
 		mRevokedBy                     sql.NullString
 		mFromMe, mTS, mKind, mMedia    sql.NullInt64
-		mReceipt, mRevoked             sql.NullInt64
+		mReceipt, mRevoked, mRestrict  sql.NullInt64
 		mRaw, mEdit                    []byte
 	)
 	err := sc.Scan(&c.ID, &c.Name, &isGroup, &pinned, &mutedUntil, &archived, &unread, &lastTS, &fav,
 		&mentioned, &general, &ephemeral, &notMember, &locked, &reactions, &mID, &mSender, &mPush, &mFromMe, &mTS, &mKind, &mMedia, &mText, &mReceipt,
-		&mRevoked, &mRevokedBy, &mRaw, &mEdit)
+		&mRevoked, &mRevokedBy, &mRestrict, &mRaw, &mEdit)
 	if err != nil {
 		return rawChat{}, err
 	}
@@ -1125,6 +1137,7 @@ func scanChat(sc scanner, now time.Time) (rawChat, error) {
 		if mRevoked.Int64 != 0 {
 			m.Revoked = time.UnixMilli(mRevoked.Int64) // kept with model.PrefKeepDeleted
 		}
+		m.Restricted = m.Kind == model.KindWaiting && mRestrict.Int64 != 0 // as scanMessage
 		// Who deleted it, so the list says "deleted by admin", not "You deleted".
 		last := rawMsg{Message: m, senderJID: mSender.String, senderPush: mPush.String, revokedBy: mRevokedBy.String}
 		last.fill(mRaw, mEdit)

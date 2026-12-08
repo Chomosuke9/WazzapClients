@@ -44,7 +44,8 @@ const (
 	KindSystem
 	// KindWaiting is a message that came but couldn't be decrypted yet:
 	// "Waiting for this message", until its sender's phone sends it again
-	// and the message takes its place.
+	// and the message takes its place. One that came while the chat's
+	// Restricted chat was on has Restricted set.
 	KindWaiting
 )
 
@@ -64,6 +65,9 @@ const (
 	// NoticeReactions is a group's default reactions changed; its "View
 	// reactions" opens them.
 	NoticeReactions
+	// NoticeRestricted is Restricted chat turned on or off; its "Learn
+	// more" opens the chat's Restricted chat page.
+	NoticeRestricted
 )
 
 // ButtonKind is what a message button does.
@@ -302,6 +306,10 @@ type Message struct {
 	// comes to linked devices too and can't be opened after ZapLifetime.
 	// Its sender can open their own as often as they like.
 	Zap bool
+	// Restricted is set on a message waiting (KindWaiting) because it came
+	// while the chat's Restricted chat was on: phones leave linked devices
+	// out then, and your phone sends it once Restricted chat is off.
+	Restricted bool
 	// LocationRequest is a request for the recipient's location
 	// (requestLocationMessage), which only the phone can answer, and
 	// RequestCanceled is set once its sender took it back.
@@ -2045,6 +2053,10 @@ type Backend interface {
 	Reactors(m *Message) []Reactor
 	// Delete deletes a message for you, or for everyone (your own messages).
 	Delete(m *Message, forEveryone bool)
+	// RequestAgain asks your phone again for a message still waiting
+	// (KindWaiting), such as one that came while Restricted chat was on.
+	// The phone's copy, if it sends one, replaces it.
+	RequestAgain(m *Message)
 	// DeleteGroupStatus revokes a group status (kept with the statuses, not
 	// among chat messages), named by its group and ID. A command's { delete }
 	// routes here when its key names one rather than a stored message.

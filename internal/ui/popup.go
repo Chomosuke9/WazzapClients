@@ -271,7 +271,11 @@ func (u *UI) messageMenuItems(c *model.Chat, m *model.Message) []menuItem {
 	add := func(it menuItem) { items = append(items, it) }
 	if m.Kind == model.KindWaiting || m.Call != nil {
 		// Nothing came to act on yet, or a call (which the phone only
-		// deletes).
+		// deletes). A waiting one can be asked for again: your phone sent
+		// nothing while the chat's Restricted chat was on.
+		if m.Kind == model.KindWaiting {
+			add(menuItem{key: "requestagain", ic: icRefresh, label: "Request again", run: func() { b.RequestAgain(m) }})
+		}
 		add(menuItem{key: "delete", ic: icDelete, label: "Delete", run: func() { u.confirmDelete([]*model.Message{m}) }})
 		return items
 	}

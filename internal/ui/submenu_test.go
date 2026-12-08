@@ -200,7 +200,7 @@ func TestMessageMenuOrder(t *testing.T) {
 		{text, "reply private dm copy react forward pin star  report delete"},
 		{photo, "reply private dm react save forward pin star  report delete"}, // not here yet: nothing to copy
 		{own, "info reply copy react forward pin star  delete"},
-		{waiting, "delete"},
+		{waiting, "requestagain delete"},
 	} {
 		if got := strings.Join(menuKeys(u.messageMenuItems(u.selected, c.m)), " "); got != c.want {
 			t.Errorf("message %s: %q, want %q", c.m.ID, got, c.want)

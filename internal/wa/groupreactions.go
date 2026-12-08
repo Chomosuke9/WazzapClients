@@ -56,6 +56,9 @@ func (b *Backend) noteGroupReactions(ctx context.Context, node *waBinary.Node) {
 			continue
 		}
 		c := m.Data.Change
+		if c != nil && b.noteGroupLimitSharing(ctx, op, c.ID, c.UpdateTime, c.UpdatedBy.ID, c.Properties["limit_sharing"]) {
+			continue
+		}
 		var raw json.RawMessage
 		if c != nil {
 			raw, ok = c.Properties["group_custom_reactions"]
@@ -84,6 +87,47 @@ func (b *Backend) noteGroupReactions(ctx context.Context, node *waBinary.Node) {
 		actor, _ := types.ParseJID(c.UpdatedBy.ID)
 		b.reactionsSystem(ctx, j, at, actor, list)
 	}
+}
+
+// noteGroupLimitSharing keeps a group's Restricted chat (Advanced chat
+// privacy) from a mex notification, which is how it comes for a group:
+//
+//	"properties":{"limit_sharing":{"limit_sharing_enabled":true,
+//	  "limit_companion_sharing_enabled":true,"limit_sharing_trigger":"CHAT_SETTING"}}
+//
+// It reports whether the properties held it.
+func (b *Backend) noteGroupLimitSharing(ctx context.Context, op, id, updateTime, by string, raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var ls struct {
+		On        bool `json:"limit_sharing_enabled"`
+		Companion bool `json:"limit_companion_sharing_enabled"`
+	}
+	if err := json.Unmarshal(raw, &ls); err != nil {
+		b.log.Warnf("%s: %v", op, err)
+		return true
+	}
+	j, err := types.ParseJID(id)
+	if err != nil || j.Server != types.GroupServer {
+		b.log.Warnf("%s: bad group %q", op, id)
+		return true
+	}
+	ms, _ := strconv.ParseInt(updateTime, 10, 64)
+	on := ls.On || ls.Companion
+	b.log.Infof("%s: Restricted chat in %s is %s", op, j, onOffWord(on))
+	if changed, at := b.setLimitSharing(ctx, j.String(), on, ms, true); changed {
+		actor, _ := types.ParseJID(by)
+		b.limitSharingSystem(ctx, j.String(), on, at, actor)
+	}
+	return true
+}
+
+func onOffWord(on bool) string {
+	if on {
+		return "on"
+	}
+	return "off"
 }
 
 // reactionsSystem notes a group's default reactions changing in the chat,

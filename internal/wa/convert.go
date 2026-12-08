@@ -433,7 +433,10 @@ func (b *Backend) parse(ctx context.Context, evt *events.Message) (p parsed, ok 
 			if ts == 0 {
 				ts = evt.Info.Timestamp.Unix()
 			}
-			b.setLimitSharing(ctx, chat.String(), ls.GetSharingLimited(), ts)
+			on := ls.GetSharingLimited()
+			if changed, at := b.setLimitSharing(ctx, chat.String(), on, ts, true); changed {
+				b.limitSharingSystem(ctx, chat.String(), on, at, evt.Info.Sender)
+			}
 			return p, false
 		case waE2E.ProtocolMessage_EPHEMERAL_SETTING:
 			p.target = ""

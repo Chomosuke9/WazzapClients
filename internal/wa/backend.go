@@ -69,6 +69,7 @@ type Backend struct {
 	catchUp catchUp         // the missed messages' (catchup.go)
 
 	receiptQueue receiptQueue // the grouped receipts' (receipts.go)
+	asked        askedMsgs    // waiting messages asked of the phone (waiting.go)
 	// schedKick wakes runScheduled (schedule.go).
 	schedKick chan struct{}
 
@@ -832,6 +833,7 @@ func (b *Backend) handle(evt any) {
 			b.resyncAppStateOnce()
 			b.refreshChannels()
 			b.fetchThemes(ctx)
+			b.resumeWaiting(ctx)
 		})
 	case *events.OfflineSyncCompleted:
 		b.endCatchUp(true)
@@ -1217,6 +1219,7 @@ func (b *Backend) onMessage(e *events.Message) {
 	}
 	b.noteTimer(ctx, e)
 	b.noteTheme(ctx, b.canonical(ctx, e.Info.Chat).String(), e)
+	b.noteWaitingAnswer(ctx, e)
 	p, ok := b.parse(ctx, e)
 	if !ok || p.target != "" || p.msg.isCopy {
 		// What came after "Waiting for this message" may show nothing of its own.
@@ -1255,6 +1258,7 @@ func (b *Backend) dropWaiting(chat, id string) {
 // Its sender marks what isn't worth a placeholder (reactions, edits and
 // the like) decrypt-fail="hide".
 func (b *Backend) onUndecryptable(e *events.UndecryptableMessage) {
+	b.noteLostRevoke(e)
 	viewOnce := e.IsUnavailable && e.UnavailableType == events.UnavailableTypeViewOnce
 	if isStatus(e.Info.Chat) || isChannel(e.Info.Chat) || e.Info.Edit != types.EditAttributeEmpty ||
 		!viewOnce && e.DecryptFailMode == events.DecryptFailHide ||
@@ -1269,7 +1273,8 @@ func (b *Backend) onUndecryptable(e *events.UndecryptableMessage) {
 	if !viewOnce {
 		var p parsed
 		p.msg.Message = &model.Message{ID: e.Info.ID, ChatID: chat.String(), Kind: model.KindWaiting,
-			FromMe: e.Info.IsFromMe, Time: e.Info.Timestamp, Receipt: model.Sent}
+			FromMe: e.Info.IsFromMe, Time: e.Info.Timestamp, Receipt: model.Sent,
+			Restricted: e.IsUnavailable && e.UnavailableType == unavailableSenderDrop}
 		p.msg.senderJID = e.Info.Sender.ToNonAD().String()
 		p.msg.senderPush = e.Info.PushName
 		b.apply(&e.Info, p)
@@ -1301,6 +1306,7 @@ func (b *Backend) apply(info *types.MessageInfo, p parsed) {
 	switch {
 	case p.revoke:
 		b.revoke(ctx, chat, p)
+		b.forgetLostRevoke(ctx, chat, info.ID)
 	case p.edited:
 		if err := b.store.editText(ctx, chat, p.target, p.edit, p.editTime, p.msg.rawPayload); err != nil {
 			b.log.Warnf("edit %s in %s: %v", p.target, chat, err)
@@ -1578,7 +1584,7 @@ func (b *Backend) onHistory(e *events.HistorySync) {
 		}
 		cd := historyConv{jid: jid, isGroup: jid.Server == types.GroupServer}
 		if conv.LimitSharing != nil {
-			b.setLimitSharing(ctx, jid.String(), conv.GetLimitSharing(), conv.GetLimitSharingSettingTimestamp())
+			b.setLimitSharing(ctx, jid.String(), conv.GetLimitSharing(), conv.GetLimitSharingSettingTimestamp(), false)
 		}
 		for _, gp := range conv.GetParticipant() {
 			if who, err := types.ParseJID(gp.GetUserJID()); err == nil && cd.isGroup {

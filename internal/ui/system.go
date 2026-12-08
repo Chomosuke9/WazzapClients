@@ -22,12 +22,25 @@ func (u *UI) layoutSystem(gtx C, c *model.Chat, m *model.Message, maxW int) D {
 	btn := u.btn(key)
 	security := m.Notice == model.NoticeSecurity && !c.IsGroup
 	reactions := m.Notice == model.NoticeReactions && c.IsGroup
+	restricted := m.Notice == model.NoticeRestricted
 	if security && btn.Clicked(gtx) {
 		u.openEncryption(c, c.Name)
 	}
 	if reactions && btn.Clicked(gtx) {
 		u.openInfo(c.ID)
 		u.openInfoSub(infoReactions)
+	}
+	if restricted && btn.Clicked(gtx) {
+		u.openInfo(c.ID)
+		u.openInfoSub(infoRestricted)
+	}
+	// The bold link after the text, as on phones.
+	link := ""
+	switch {
+	case reactions:
+		link = "View reactions"
+	case restricted:
+		link = "Learn more"
 	}
 	// Privacy mode shows it under the pointer, as it does a message.
 	defer u.hiding(gtx, key, u.hovered[key] || btn.Hovered())()
@@ -53,9 +66,8 @@ func (u *UI) layoutSystem(gtx C, c *model.Chat, m *model.Message, maxW int) D {
 			return layout.Inset{Left: 12, Right: 12, Top: 5, Bottom: 6}.Layout(gtx, func(gtx C) D {
 				l := u.label(12.5, txt, p.DateChipText, labelOpts{align: text.Middle})
 				l.MaxLines = 0
-				if reactions {
-					// "View reactions" after the text, as on phones.
-					link := record(gtx, u.label(12.5, "View reactions", p.DateChipText, labelOpts{weight: font.Bold, maxLines: 1}).Layout)
+				if link != "" {
+					link := record(gtx, u.label(12.5, link, p.DateChipText, labelOpts{weight: font.Bold, maxLines: 1}).Layout)
 					gap := gtx.Dp(4)
 					return layout.Flex{Alignment: layout.End}.Layout(gtx,
 						layout.Rigid(func(gtx C) D {
@@ -81,7 +93,7 @@ func (u *UI) layoutSystem(gtx C, c *model.Chat, m *model.Message, maxW int) D {
 		})
 	}
 	var dims D
-	if security || reactions {
+	if security || reactions || restricted {
 		dims = clickable(gtx, btn, chip)
 	} else {
 		dims = chip(gtx)

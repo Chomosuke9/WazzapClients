@@ -1,6 +1,7 @@
 package wa
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -105,5 +106,42 @@ func TestGroupReactionsSystem(t *testing.T) {
 	if len(texts) != 2 || !strings.HasSuffix(texts[0], " changed the default group reactions.") ||
 		texts[1] != "The default group reactions were reset." {
 		t.Fatalf("system messages %q", texts)
+	}
+}
+
+// A group's Restricted chat comes as a mex notification of its own, as
+// logged from a real one, and is kept with the group's info.
+func TestGroupLimitSharingMex(t *testing.T) {
+	b := testBackend(t)
+	ctx := b.ctx
+	group := "120363301345388226@g.us"
+	mex := func(on bool, ms string) *waBinary.Node {
+		v := "false"
+		if on {
+			v = "true"
+		}
+		return &waBinary.Node{Tag: "notification", Attrs: waBinary.Attrs{"from": group, "type": "mex", "t": ms[:10]},
+			Content: []waBinary.Node{{Tag: "update", Attrs: waBinary.Attrs{"op_name": "NotificationGroupLimitSharingPropertyUpdate"},
+				Content: []byte(`{"data":{"xwa2_notify_group_on_prop_change":{"__typename":"XWA2GroupPropertyUpdate","id":"` + group +
+					`","lid_migration_state":{"addressing_mode":"LID"},"missing_participant_identification":false,"properties":{"__typename":"XWA2GroupRegularGroupProperties","limit_sharing":{"limit_companion_sharing_enabled":` +
+					v + `,"limit_sharing_enabled":` + v + `,"limit_sharing_trigger":"CHAT_SETTING"}},"update_time":"` + ms +
+					`","updated_by":{"id":"219713397325904@lid","notify_name":"whoami","username_info":null}}}}`)}}}
+	}
+	limited := func() bool {
+		var info model.ChatInfo
+		_ = json.Unmarshal([]byte(b.store.meta(ctx, "info:"+group)), &info)
+		return info.LimitSharing
+	}
+	b.rawNodes(ctx, mex(true, "1796666042153"))
+	if !limited() {
+		t.Fatal("Restricted chat isn't on after the notification")
+	}
+	b.rawNodes(ctx, mex(false, "1796666016000")) // older: ignored
+	if !limited() {
+		t.Fatal("an older notification turned Restricted chat off")
+	}
+	b.rawNodes(ctx, mex(false, "1796666216128"))
+	if limited() {
+		t.Fatal("Restricted chat is still on")
 	}
 }
