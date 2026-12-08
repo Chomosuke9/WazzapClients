@@ -833,6 +833,7 @@ func (b *Backend) handle(evt any) {
 			b.resyncAppStateOnce()
 			b.refreshChannels()
 			b.fetchThemes(ctx)
+			b.resumeWaiting(ctx)
 		})
 	case *events.OfflineSyncCompleted:
 		b.endCatchUp(true)
@@ -1582,7 +1583,7 @@ func (b *Backend) onHistory(e *events.HistorySync) {
 		}
 		cd := historyConv{jid: jid, isGroup: jid.Server == types.GroupServer}
 		if conv.LimitSharing != nil {
-			b.setLimitSharing(ctx, jid.String(), conv.GetLimitSharing(), conv.GetLimitSharingSettingTimestamp())
+			b.setLimitSharing(ctx, jid.String(), conv.GetLimitSharing(), conv.GetLimitSharingSettingTimestamp(), false)
 		}
 		for _, gp := range conv.GetParticipant() {
 			if who, err := types.ParseJID(gp.GetUserJID()); err == nil && cd.isGroup {

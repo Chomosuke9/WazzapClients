@@ -846,7 +846,7 @@ func (u *UI) previewParts(c *model.Chat, last *model.Message) []layout.FlexChild
 			txt, italic = "This message couldn't load", true
 		case last.Kind == model.KindWaiting && last.Restricted:
 			children = append(children, small(icShield, p.TextSecondary, 17, 4))
-			txt, italic = "Not available while restricted chat is on", true
+			txt, italic = "Sent while restricted chat was on", true
 		case last.Kind == model.KindWaiting:
 			children = append(children, small(icClock, p.TextSecondary, 17, 4))
 			txt, italic = "Waiting for this message. This may take a while.", true

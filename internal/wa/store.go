@@ -656,7 +656,12 @@ func (s *msgStore) setFailed(ctx context.Context, chat, id string) error {
 // markDeleted turns a message into "This message was deleted". by is the
 // group admin who deleted it, or "" for its sender.
 func (s *msgStore) markDeleted(ctx context.Context, chat, id, by string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE wz_messages SET kind = ?3, media = 0, text = '', pinned = 0, edited = 0,
+	return s.markDeletedIn(ctx, s.db, chat, id, by)
+}
+
+// markDeletedIn is markDeleted through x (a transaction).
+func (s *msgStore) markDeletedIn(ctx context.Context, x execer, chat, id, by string) error {
+	_, err := x.ExecContext(ctx, `UPDATE wz_messages SET kind = ?3, media = 0, text = '', pinned = 0, edited = 0,
 			revoked = 0, revoked_by = ?4, raw_payload = NULL, edit_payload = NULL, copy_payload = NULL
 		WHERE chat = ?1 AND id = ?2;
 		DELETE FROM wz_edits WHERE chat = ?1 AND id = ?2;
@@ -1071,7 +1076,7 @@ type rawChat struct {
 var chatQuery = fmt.Sprintf(`
 	SELECT c.jid, c.name, c.is_group, c.pinned, c.muted_until, c.archived, c.unread, c.last_ts, c.favorite,
 		c.mentioned, c.general, c.ephemeral, c.not_member, c.locked, c.reactions, m.id, m.sender_jid, m.sender_push, m.from_me, m.ts, m.kind, m.media, m.text, m.receipt,
-		m.revoked, m.revoked_by,
+		m.revoked, m.revoked_by, m.opened,
 		CASE WHEN m.media IN (%d, %d, %d, %d) OR instr(m.text, '@') > 0 OR m.kind = %d OR (m.media = 0 AND m.text = '')
 			THEN m.raw_payload END,
 		CASE WHEN instr(m.text, '@') > 0 THEN m.edit_payload END
@@ -1092,12 +1097,12 @@ func scanChat(sc scanner, now time.Time) (rawChat, error) {
 		mID, mSender, mPush, mText     sql.NullString
 		mRevokedBy                     sql.NullString
 		mFromMe, mTS, mKind, mMedia    sql.NullInt64
-		mReceipt, mRevoked             sql.NullInt64
+		mReceipt, mRevoked, mOpened    sql.NullInt64
 		mRaw, mEdit                    []byte
 	)
 	err := sc.Scan(&c.ID, &c.Name, &isGroup, &pinned, &mutedUntil, &archived, &unread, &lastTS, &fav,
 		&mentioned, &general, &ephemeral, &notMember, &locked, &reactions, &mID, &mSender, &mPush, &mFromMe, &mTS, &mKind, &mMedia, &mText, &mReceipt,
-		&mRevoked, &mRevokedBy, &mRaw, &mEdit)
+		&mRevoked, &mRevokedBy, &mOpened, &mRaw, &mEdit)
 	if err != nil {
 		return rawChat{}, err
 	}
@@ -1130,6 +1135,7 @@ func scanChat(sc scanner, now time.Time) (rawChat, error) {
 		if mRevoked.Int64 != 0 {
 			m.Revoked = time.UnixMilli(mRevoked.Int64) // kept with model.PrefKeepDeleted
 		}
+		m.Restricted = m.Kind == model.KindWaiting && mOpened.Int64 != 0 // as scanMessage
 		// Who deleted it, so the list says "deleted by admin", not "You deleted".
 		last := rawMsg{Message: m, senderJID: mSender.String, senderPush: mPush.String, revokedBy: mRevokedBy.String}
 		last.fill(mRaw, mEdit)

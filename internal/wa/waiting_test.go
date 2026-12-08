@@ -33,6 +33,10 @@ func TestRestrictedWaiting(t *testing.T) {
 		return r.Message
 	}
 	b.handle(&events.UndecryptableMessage{Info: info("R1"), IsUnavailable: true, UnavailableType: unavailableSenderDrop})
+	cs, _ := b.store.chats(ctx)
+	if len(cs) != 1 || cs[0].Last == nil || !cs[0].Last.Restricted {
+		t.Fatalf("the chat list's last message isn't marked restricted: %+v", cs)
+	}
 	b.handle(&events.UndecryptableMessage{Info: info("W1")})
 	if m := stored("R1"); m.Kind != model.KindWaiting || !m.Restricted {
 		t.Fatalf("sender_drop: kind %v restricted %v", m.Kind, m.Restricted)
@@ -56,7 +60,7 @@ func TestRestrictedSystem(t *testing.T) {
 		on bool
 		ms int64
 	}{{true, 1796666042153}, {true, 1796666042153}, {false, 1796666216128}} {
-		if changed, at := b.setLimitSharing(ctx, group, c.on, c.ms); changed {
+		if changed, at := b.setLimitSharing(ctx, group, c.on, c.ms, true); changed {
 			b.limitSharingSystem(ctx, group, c.on, at, vivy)
 		}
 	}
@@ -99,15 +103,16 @@ func TestDeletedWhileRestricted(t *testing.T) {
 	vivy := types.NewJID("52416300998887", types.HiddenUserServer)
 	agus := types.NewJID("112997049577684", types.HiddenUserServer)
 	at := time.Unix(1_796_667_940, 0)
+	b.clock = func() time.Time { return at.Add(time.Hour) } // deletes older than 14 days go
 	info := func(id string, from types.JID, sec int, edit types.EditAttribute) types.MessageInfo {
 		return types.MessageInfo{MessageSource: types.MessageSource{Chat: group, Sender: from, IsGroup: true}, ID: id,
 			Timestamp: at.Add(time.Duration(sec) * time.Second), Type: "text", Edit: edit}
 	}
-	b.setLimitSharing(ctx, group.String(), true, at.Unix()-60)
+	b.setLimitSharing(ctx, group.String(), true, at.Unix()-60, true)
 	b.handle(&events.UndecryptableMessage{Info: info("M1", vivy, 0, ""), IsUnavailable: true, UnavailableType: unavailableSenderDrop})
 	b.handle(&events.UndecryptableMessage{Info: info("M2", agus, 1, ""), IsUnavailable: true, UnavailableType: unavailableSenderDrop})
 	b.handle(&events.UndecryptableMessage{Info: info("D1", vivy, 5, types.EditAttributeSenderRevoke)})
-	b.setLimitSharing(ctx, group.String(), false, at.Unix()+60)
+	b.setLimitSharing(ctx, group.String(), false, at.Unix()+60, true)
 
 	answer := func(req string, found bool) {
 		r := &waE2E.PeerDataOperationRequestResponseMessage_PeerDataOperationResult{}
@@ -129,8 +134,15 @@ func TestDeletedWhileRestricted(t *testing.T) {
 		r, _ := b.store.message(ctx, group.String(), id)
 		return r.Kind
 	}
-	b.asked.put("R1", askedMsg{chat: group.String(), id: "M1"})
-	b.asked.put("R2", askedMsg{chat: group.String(), id: "M2"})
+	_, changed := b.limitSharing(ctx, group.String())
+	b.asked.put("R1", askedMsg{chat: group.String(), id: "M1", changed: changed})
+	b.asked.put("R2", askedMsg{chat: group.String(), id: "M2", changed: changed})
+	// Asked while it was on: an empty answer says nothing.
+	b.asked.put("R0", askedMsg{chat: group.String(), id: "M1", restricted: true})
+	answer("R0", false)
+	if k := kind("M1"); k != model.KindWaiting {
+		t.Fatalf("an answer to a request made while restricted marked M1 kind %v", k)
+	}
 	answer("R2", false) // Agus deleted nothing
 	answer("R1", false)
 	if k := kind("M1"); k != model.KindDeleted {
@@ -143,5 +155,26 @@ func TestDeletedWhileRestricted(t *testing.T) {
 	_ = b.db.QueryRow(`SELECT COUNT(*) FROM wz_lost_revokes`).Scan(&left)
 	if left != 0 {
 		t.Errorf("%d deletes left after being used", left)
+	}
+}
+
+// Turning Restricted chat on, off and on again within two minutes is noted
+// three times.
+func TestRestrictedOnOffOn(t *testing.T) {
+	b := testBackend(t)
+	ctx := b.ctx
+	group := "120363301345388226@g.us"
+	vivy := types.NewJID("52416300998887", types.HiddenUserServer)
+	for i, on := range []bool{true, false, true} {
+		if changed, at := b.setLimitSharing(ctx, group, on, 1796666042+int64(i*20), true); changed {
+			b.limitSharingSystem(ctx, group, on, at, vivy)
+		}
+	}
+	ms, _ := b.store.messages(ctx, group, 10)
+	if len(ms) != 3 {
+		t.Fatalf("%d notes, want 3", len(ms))
+	}
+	if r := b.resolve(ctx, ms[2], true); !strings.Contains(r.Text, "turned on") {
+		t.Fatalf("the last note is %q", r.Text)
 	}
 }

@@ -34,15 +34,17 @@ const unavailableSenderDrop events.UnavailableType = "sender_drop"
 // waitingText is a waiting message as a quote words it.
 func waitingText(restricted bool) string {
 	if restricted {
-		return "Not available while restricted chat is on"
+		return "Sent while restricted chat was on"
 	}
 	return "Waiting for this message"
 }
 
 // limitSharingSystem notes Restricted chat turned on or off in the chat, as
-// phones do, by actor (empty when it isn't known) at at.
+// phones do, by actor (empty when it isn't known) at at. It's called once a
+// change (setLimitSharing), so it skips liveSystem's check for the same note
+// nearby, which took on, off and on again within two minutes for one.
 func (b *Backend) limitSharingSystem(ctx context.Context, chatID string, on bool, at time.Time, actor types.JID) {
-	b.liveSystem(ctx, chatID, at, actor, waWeb.WebMessageInfo_CHANGE_LIMIT_SHARING, onOffWord(on))
+	b.putSystem(ctx, b.liveSystemMsg(ctx, chatID, at, actor, waWeb.WebMessageInfo_CHANGE_LIMIT_SHARING, []string{onOffWord(on)}))
 }
 
 // Every client asks for one message a request, though the request takes a
@@ -80,7 +82,7 @@ func (b *Backend) RequestAgain(m *model.Message) {
 	sender := b.senderOf(m)
 	id := m.ID
 	b.goWork(func() {
-		if err := b.askPhone(cli, chat, sender, id); err != nil {
+		if err := b.askPhone(b.ctx, cli, chat, sender, id); err != nil {
 			b.log.Warnf("request %s in %s from the phone: %v", id, chat, err)
 			b.emit(model.NoticeEvent{Text: "Couldn't ask your phone for this message."})
 			return
@@ -91,19 +93,31 @@ func (b *Backend) RequestAgain(m *model.Message) {
 }
 
 // rerequestWaiting asks your phone again for chat's waiting messages, once
-// Restricted chat is off there.
-func (b *Backend) rerequestWaiting(ctx context.Context, chatID string) {
+// Restricted chat is off there (only the ones that came while it was on,
+// with onlyRestricted). Offline, it's kept for the next connection
+// (resumeWaiting).
+func (b *Backend) rerequestWaiting(ctx context.Context, chatID string, onlyRestricted bool) {
 	cli := b.client()
 	if cli == nil || !cli.IsConnected() {
+		b.asked.setPending(chatID)
 		return
 	}
 	chat, err := types.ParseJID(chatID)
 	if err != nil {
 		return
 	}
+	if !b.asked.start(chatID) {
+		return // already asking
+	}
+	started := false
+	defer func() {
+		if !started {
+			b.asked.done(chatID)
+		}
+	}()
 	rows, err := b.db.QueryContext(ctx, `SELECT id, sender_jid, from_me FROM wz_messages
-		WHERE chat = ? AND kind = ? AND ts >= ? ORDER BY ts DESC LIMIT ?`,
-		chatID, int(model.KindWaiting), b.now().Add(-waitingMaxAge).Unix(), waitingAsked)
+		WHERE chat = ? AND kind = ? AND ts >= ? AND (opened = 1 OR ?) ORDER BY ts DESC LIMIT ?`,
+		chatID, int(model.KindWaiting), b.now().Add(-waitingMaxAge).Unix(), !onlyRestricted, waitingAsked)
 	if err != nil {
 		return
 	}
@@ -131,7 +145,9 @@ func (b *Backend) rerequestWaiting(ctx context.Context, chatID string) {
 		return
 	}
 	b.log.Infof("Restricted chat is off in %s: asking the phone again for %d waiting messages", chatID, len(ws))
+	started = true
 	b.goWork(func() {
+		defer b.asked.done(chatID)
 		for i, w := range ws {
 			if i > 0 {
 				select {
@@ -140,11 +156,58 @@ func (b *Backend) rerequestWaiting(ctx context.Context, chatID string) {
 				case <-time.After(waitingGap):
 				}
 			}
-			if err := b.askPhone(cli, chat, w.sender, w.id); err != nil {
+			if on, _ := b.limitSharing(b.ctx, chatID); on {
+				return // on again: the phone would send nothing
+			}
+			if !cli.IsConnected() {
+				b.asked.setPending(chatID)
+				return
+			}
+			if err := b.askPhone(b.ctx, cli, chat, w.sender, w.id); err != nil {
 				b.log.Warnf("request %s in %s from the phone: %v", w.id, chatID, err)
 			}
 		}
 	})
+}
+
+// resumeWaiting asks again, once connected, for what rerequestWaiting
+// couldn't ask offline, and after a start for the messages that came while
+// Restricted chat was on in chats where it's off now.
+func (b *Backend) resumeWaiting(ctx context.Context) {
+	chats, scan := b.asked.takePending()
+	if scan {
+		rows, err := b.db.QueryContext(ctx, `SELECT DISTINCT chat FROM wz_messages WHERE kind = ? AND opened = 1 AND ts >= ?`,
+			int(model.KindWaiting), b.now().Add(-waitingMaxAge).Unix())
+		if err == nil {
+			for rows.Next() {
+				var chat string
+				if rows.Scan(&chat) == nil {
+					chats = append(chats, chat)
+				}
+			}
+			_ = rows.Close()
+		}
+	}
+	seen := map[string]bool{}
+	for _, chat := range chats {
+		if seen[chat] {
+			continue
+		}
+		seen[chat] = true
+		if on, _ := b.limitSharing(ctx, chat); !on {
+			b.rerequestWaiting(ctx, chat, scan)
+		}
+	}
+}
+
+// limitSharing reads whether a chat's Restricted chat is on, and when it
+// last changed.
+func (b *Backend) limitSharing(ctx context.Context, chatID string) (bool, time.Time) {
+	var info model.ChatInfo
+	if raw := b.store.meta(ctx, "info:"+chatID); raw != "" && json.Unmarshal([]byte(raw), &info) == nil {
+		return info.LimitSharing, info.LimitSharingSet
+	}
+	return false, time.Time{}
 }
 
 // A message deleted while Restricted chat is on: the delete comes to this
@@ -166,14 +229,65 @@ const lostRevokesSchema = `CREATE TABLE IF NOT EXISTS wz_lost_revokes (
 	PRIMARY KEY (chat, id)
 ) WITHOUT ROWID;`
 
-// askedMsg is a waiting message asked of the phone, by the request's ID.
+// askedMsg is a waiting message asked of the phone, by the request's ID,
+// with the chat's Restricted chat as it was then: an empty answer to a
+// request made while it was on, or before it last changed, says nothing.
 type askedMsg struct {
-	chat, id string
+	chat, id   string
+	restricted bool
+	changed    time.Time // when Restricted chat last changed then
 }
 
 type askedMsgs struct {
-	mu sync.Mutex
-	m  map[string]askedMsg
+	mu      sync.Mutex
+	m       map[string]askedMsg
+	busy    map[string]bool // chats being asked for (rerequestWaiting)
+	pending map[string]bool // chats to ask for once connected
+	scanned bool            // resumeWaiting looked through every chat
+}
+
+// start claims a chat for rerequestWaiting; done lets it go.
+func (a *askedMsgs) start(chat string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.busy[chat] {
+		return false
+	}
+	if a.busy == nil {
+		a.busy = map[string]bool{}
+	}
+	a.busy[chat] = true
+	return true
+}
+
+func (a *askedMsgs) done(chat string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	delete(a.busy, chat)
+}
+
+func (a *askedMsgs) setPending(chat string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.pending == nil {
+		a.pending = map[string]bool{}
+	}
+	a.pending[chat] = true
+}
+
+// takePending returns the chats waiting for a connection, and whether every
+// chat is still to be looked through (once a start).
+func (a *askedMsgs) takePending() ([]string, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var chats []string
+	for c := range a.pending {
+		chats = append(chats, c)
+	}
+	a.pending = nil
+	scan := !a.scanned
+	a.scanned = true
+	return chats, scan
 }
 
 func (a *askedMsgs) put(req string, m askedMsg) {
@@ -195,12 +309,13 @@ func (a *askedMsgs) take(req string) (askedMsg, bool) {
 
 // askPhone sends one request for a waiting message, remembering it so its
 // answer can be read (noteWaitingAnswer).
-func (b *Backend) askPhone(cli *whatsmeow.Client, chat, sender types.JID, id string) error {
-	resp, err := cli.SendPeerMessage(b.ctx, cli.BuildUnavailableMessageRequest(chat, sender, id))
+func (b *Backend) askPhone(ctx context.Context, cli *whatsmeow.Client, chat, sender types.JID, id string) error {
+	on, changed := b.limitSharing(ctx, chat.String())
+	resp, err := cli.SendPeerMessage(ctx, cli.BuildUnavailableMessageRequest(chat, sender, id))
 	if err != nil {
 		return err
 	}
-	b.asked.put(resp.ID, askedMsg{chat: chat.String(), id: id})
+	b.asked.put(resp.ID, askedMsg{chat: chat.String(), id: id, restricted: on, changed: changed})
 	return nil
 }
 
@@ -241,37 +356,51 @@ func (b *Backend) noteWaitingAnswer(ctx context.Context, e *events.Message) {
 			return // it came, and took the placeholder's place
 		}
 	}
-	b.phoneLacks(ctx, asked.chat, asked.id)
+	b.phoneLacks(ctx, asked)
 }
 
-// phoneLacks handles a waiting message your phone has no copy of. Once
-// Restricted chat is off that's one deleted, by the first delete kept for it.
-func (b *Backend) phoneLacks(ctx context.Context, chat, id string) {
-	var info model.ChatInfo
-	if raw := b.store.meta(ctx, "info:"+chat); raw != "" && json.Unmarshal([]byte(raw), &info) == nil && info.LimitSharing {
+// phoneLacks handles a waiting message your phone has no copy of. Asked for
+// while Restricted chat was off, and still off since, that's one deleted, by
+// the first delete kept for it.
+func (b *Backend) phoneLacks(ctx context.Context, asked askedMsg) {
+	chat, id := asked.chat, asked.id
+	if on, changed := b.limitSharing(ctx, chat); asked.restricted || on || !changed.Equal(asked.changed) {
 		return // the phone sends nothing while it's on
 	}
-	m, ok := b.store.message(ctx, chat, id)
-	if !ok || m.Kind != model.KindWaiting {
+	tx, err := b.db.BeginTx(ctx, nil)
+	if err != nil {
 		return
+	}
+	defer func() { _ = tx.Rollback() }()
+	var senderJID string
+	var ts int64
+	if tx.QueryRowContext(ctx, `SELECT sender_jid, ts FROM wz_messages WHERE chat = ? AND id = ? AND kind = ?`,
+		chat, id, int(model.KindWaiting)).Scan(&senderJID, &ts) != nil {
+		return // it came meanwhile, or it's gone
 	}
 	var revokeID, revoker string
 	var admin bool
-	err := b.db.QueryRowContext(ctx, `SELECT id, revoker, admin FROM wz_lost_revokes
+	err = tx.QueryRowContext(ctx, `SELECT id, revoker, admin FROM wz_lost_revokes
 		WHERE chat = ? AND ts >= ? AND (revoker = ? AND admin = 0 OR admin = 1)
-		ORDER BY admin, ts LIMIT 1`, chat, m.Time.Unix(), m.senderJID).Scan(&revokeID, &revoker, &admin)
+		ORDER BY admin, ts LIMIT 1`, chat, ts, senderJID).Scan(&revokeID, &revoker, &admin)
 	if err != nil {
 		b.log.Infof("the phone has no copy of %s in %s, and no delete for it came", id, chat)
 		return
 	}
 	by := ""
-	if admin && revoker != m.senderJID {
+	if admin && revoker != senderJID {
 		by = revoker
 	}
-	if _, err := b.db.ExecContext(ctx, `DELETE FROM wz_lost_revokes WHERE chat = ? AND id = ?`, chat, revokeID); err != nil {
+	if r, err := tx.ExecContext(ctx, `DELETE FROM wz_lost_revokes WHERE chat = ? AND id = ?`, chat, revokeID); err != nil {
+		return
+	} else if n, _ := r.RowsAffected(); n != 1 {
 		return
 	}
-	if err := b.store.markDeleted(ctx, chat, id, by); err != nil {
+	if err := b.store.markDeletedIn(ctx, tx, chat, id, by); err != nil {
+		b.log.Warnf("mark %s in %s deleted: %v", id, chat, err)
+		return
+	}
+	if err := tx.Commit(); err != nil {
 		b.log.Warnf("mark %s in %s deleted: %v", id, chat, err)
 		return
 	}

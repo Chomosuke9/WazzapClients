@@ -116,7 +116,7 @@ func (b *Backend) noteGroupLimitSharing(ctx context.Context, op, id, updateTime,
 	ms, _ := strconv.ParseInt(updateTime, 10, 64)
 	on := ls.On || ls.Companion
 	b.log.Infof("%s: Restricted chat in %s is %s", op, j, onOffWord(on))
-	if changed, at := b.setLimitSharing(ctx, j.String(), on, ms); changed {
+	if changed, at := b.setLimitSharing(ctx, j.String(), on, ms, true); changed {
 		actor, _ := types.ParseJID(by)
 		b.limitSharingSystem(ctx, j.String(), on, at, actor)
 	}

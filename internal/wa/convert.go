@@ -434,7 +434,7 @@ func (b *Backend) parse(ctx context.Context, evt *events.Message) (p parsed, ok 
 				ts = evt.Info.Timestamp.Unix()
 			}
 			on := ls.GetSharingLimited()
-			if changed, at := b.setLimitSharing(ctx, chat.String(), on, ts); changed {
+			if changed, at := b.setLimitSharing(ctx, chat.String(), on, ts, true); changed {
 				b.limitSharingSystem(ctx, chat.String(), on, at, evt.Info.Sender)
 			}
 			return p, false

@@ -197,14 +197,7 @@ func (b *Backend) putSystem(ctx context.Context, m storedMsg) {
 
 // liveSystem stores a live change of chat as stub t with params.
 func (b *Backend) liveSystem(ctx context.Context, chat string, at time.Time, actor types.JID, t stubType, params ...string) {
-	if at.IsZero() {
-		at = b.now()
-	}
-	if !actor.IsEmpty() {
-		actor = b.canonical(ctx, actor)
-	}
-	fromMe := !actor.IsEmpty() && b.isMe(actor)
-	m := systemMsg(chat, systemID(chat, at, actor, t, params), at, actor, fromMe, t, params...)
+	m := b.liveSystemMsg(ctx, chat, at, actor, t, params)
 	// Being added to a group can come both as the group's notification and
 	// as the join (onJoinedSystem), timed apart: show it once.
 	var dup int
@@ -214,6 +207,18 @@ func (b *Backend) liveSystem(ctx context.Context, chat string, at time.Time, act
 	if dup == 0 {
 		b.putSystem(ctx, m)
 	}
+}
+
+// liveSystemMsg makes the system message of a live change.
+func (b *Backend) liveSystemMsg(ctx context.Context, chat string, at time.Time, actor types.JID, t stubType, params []string) storedMsg {
+	if at.IsZero() {
+		at = b.now()
+	}
+	if !actor.IsEmpty() {
+		actor = b.canonical(ctx, actor)
+	}
+	fromMe := !actor.IsEmpty() && b.isMe(actor)
+	return systemMsg(chat, systemID(chat, at, actor, t, params), at, actor, fromMe, t, params...)
 }
 
 // onGroupSystem records a group's changes as system messages.
