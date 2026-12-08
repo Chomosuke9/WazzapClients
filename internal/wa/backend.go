@@ -1306,6 +1306,7 @@ func (b *Backend) apply(info *types.MessageInfo, p parsed) {
 	switch {
 	case p.revoke:
 		b.revoke(ctx, chat, p)
+		b.forgetLostRevoke(ctx, chat, info.ID)
 	case p.edited:
 		if err := b.store.editText(ctx, chat, p.target, p.edit, p.editTime, p.msg.rawPayload); err != nil {
 			b.log.Warnf("edit %s in %s: %v", p.target, chat, err)

@@ -94,7 +94,7 @@ func (s *msgStore) putCopy(ctx context.Context, x execer, m storedMsg) error {
 			media = CASE WHEN wz_messages.kind = ?14 THEN excluded.media ELSE wz_messages.media END,
 			text = CASE WHEN wz_messages.kind = ?14 THEN excluded.text ELSE wz_messages.text END,
 			raw_payload = CASE WHEN wz_messages.kind = ?14 THEN excluded.raw_payload ELSE wz_messages.raw_payload END,
-			opened = CASE WHEN wz_messages.kind = ?14 THEN 0 ELSE wz_messages.opened END
+			restricted = 0
 		WHERE wz_messages.kind != ?15`,
 		m.ChatID, m.ID, m.senderJID, m.senderPush, boolInt(m.FromMe), m.Time.Unix(), int(m.Kind), int(m.Media),
 		m.Text, int(m.Receipt), m.whisper, boolInt(m.Kept), m.rawPayload, int(model.KindWaiting), int(model.KindDeleted))

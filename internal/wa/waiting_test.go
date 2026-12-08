@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/polymorfa/hypermeow/proto/waCommon"
 	"github.com/polymorfa/hypermeow/proto/waE2E"
 	"github.com/polymorfa/hypermeow/types"
 	"github.com/polymorfa/hypermeow/types/events"
@@ -214,5 +215,65 @@ func TestWaitingPages(t *testing.T) {
 	}
 	if len(seen) != n {
 		t.Fatalf("read %d of %d waiting messages", len(seen), n)
+	}
+}
+
+// A chat asked for while it's being gone through is gone through again once
+// that's done: every waiting message if either asked for them all.
+func TestAskedRerun(t *testing.T) {
+	var a askedMsgs
+	if !a.start("c", true) {
+		t.Fatal("a free chat wasn't claimed")
+	}
+	if again, _ := a.done("c"); again {
+		t.Fatal("rerun with nobody asking")
+	}
+	a.start("c", true)
+	if a.start("c", true) || a.start("c", false) || a.start("c", true) {
+		t.Fatal("a busy chat was claimed twice")
+	}
+	if again, only := a.done("c"); !again || only {
+		t.Fatalf("rerun %v, restricted only %v; want a full one", again, only)
+	}
+	a.start("c", false)
+	a.start("c", true)
+	if again, only := a.done("c"); !again || !only {
+		t.Fatalf("rerun %v, restricted only %v; want the restricted ones", again, only)
+	}
+	if !a.start("c", false) {
+		t.Fatal("a chat let go wasn't claimed again")
+	}
+}
+
+// A delete that couldn't be read, kept for the phone's answers, is dropped
+// once its retry comes readable and deletes the message.
+func TestReadableRevokeForgotten(t *testing.T) {
+	b := testBackend(t)
+	ctx := b.ctx
+	group := types.NewJID("120363301345388226", types.GroupServer)
+	vivy := types.NewJID("52416300998887", types.HiddenUserServer)
+	at := time.Unix(1_796_667_940, 0)
+	b.clock = func() time.Time { return at.Add(time.Hour) }
+	info := func(id string, sec int, edit types.EditAttribute) types.MessageInfo {
+		return types.MessageInfo{MessageSource: types.MessageSource{Chat: group, Sender: vivy, IsGroup: true}, ID: id,
+			Timestamp: at.Add(time.Duration(sec) * time.Second), Type: "text", Edit: edit}
+	}
+	b.onMessage(&events.Message{Info: info("M3", 0, ""), Message: &waE2E.Message{Conversation: proto.String("oops")}})
+	b.handle(&events.UndecryptableMessage{Info: info("D2", 5, types.EditAttributeSenderRevoke)})
+	count := func() (n int) {
+		_ = b.db.QueryRow(`SELECT COUNT(*) FROM wz_lost_revokes`).Scan(&n)
+		return n
+	}
+	if n := count(); n != 1 {
+		t.Fatalf("%d deletes kept, want 1", n)
+	}
+	b.onMessage(&events.Message{Info: info("D2", 5, types.EditAttributeSenderRevoke), Message: &waE2E.Message{
+		ProtocolMessage: &waE2E.ProtocolMessage{Type: waE2E.ProtocolMessage_REVOKE.Enum(), Key: &waCommon.MessageKey{
+			RemoteJID: proto.String(group.String()), ID: proto.String("M3"), Participant: proto.String(vivy.String())}}}})
+	if r, _ := b.store.message(ctx, group.String(), "M3"); r.Message == nil || r.Kind != model.KindDeleted {
+		t.Fatalf("M3 wasn't deleted: %+v", r.Message)
+	}
+	if n := count(); n != 0 {
+		t.Errorf("%d deletes kept after the readable one came", n)
 	}
 }

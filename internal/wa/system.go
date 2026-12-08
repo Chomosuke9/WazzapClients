@@ -203,7 +203,7 @@ func (b *Backend) liveSystem(ctx context.Context, chat string, at time.Time, act
 	var dup int
 	_ = b.db.QueryRowContext(ctx, `SELECT 1 FROM wz_messages WHERE chat = ? AND kind = ? AND sender_jid = ?
 		AND raw_payload = ? AND ts BETWEEN ? AND ? AND id != ? LIMIT 1`, chat, int(model.KindSystem), m.senderJID,
-		m.rawPayload, at.Unix()-120, at.Unix()+120, m.ID).Scan(&dup)
+		m.rawPayload, m.Time.Unix()-120, m.Time.Unix()+120, m.ID).Scan(&dup)
 	if dup == 0 {
 		b.putSystem(ctx, m)
 	}

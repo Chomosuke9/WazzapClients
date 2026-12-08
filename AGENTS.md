@@ -448,7 +448,7 @@ Gotchas already found in the pinned version (v0.10.x):
   the server refuses anything a linked device sends there (deletes too) with error 421.
   For a group it comes as a `NotificationGroupLimitSharingPropertyUpdate` mex
   (`noteGroupLimitSharing`). Such a message is a `KindWaiting` with `Message.Restricted`
-  (kept in its `opened` column), drawn as not available while restricted chat is on.
+  (kept in `wz_messages.restricted`), drawn as not available while restricted chat is on.
   Nothing asks again once it's off, so `setLimitSharing` asks your phone again for the
   chat's waiting messages then, and a waiting message's menu has Request again
   (`internal/wa/waiting.go`), every page of 200, one message a request as every client asks (hypermeow,

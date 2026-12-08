@@ -223,6 +223,10 @@ var migrations = []string{
 	// 1 when its poster lets others share it, 0 when not, -1 until
 	// reshareOldStatuses reads it from the payload (statusreshare.go).
 	`ALTER TABLE wz_status ADD COLUMN reshare INTEGER NOT NULL DEFAULT -1`,
+	// 1 for a waiting message that came while Restricted chat was on
+	// (waiting.go); 0 once it has its content.
+	`ALTER TABLE wz_messages ADD COLUMN restricted INTEGER NOT NULL DEFAULT 0`,
+	`CREATE INDEX IF NOT EXISTS wz_messages_restricted ON wz_messages (chat, ts) WHERE restricted = 1`,
 }
 
 func (s *msgStore) init(ctx context.Context) error {
@@ -513,11 +517,11 @@ func (s *msgStore) putMessage(ctx context.Context, x execer, m storedMsg) error 
 		err = s.putCopy(ctx, x, m)
 	} else {
 		_, err = x.ExecContext(ctx, `
-		INSERT INTO wz_messages (chat, id, sender_jid, sender_push, from_me, ts, kind, media, text, receipt, whisper, kept, raw_payload, quiet, opened)
+		INSERT INTO wz_messages (chat, id, sender_jid, sender_push, from_me, ts, kind, media, text, receipt, whisper, kept, raw_payload, quiet, restricted)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (chat, id) DO UPDATE SET
 			sender_push = excluded.sender_push, kind = excluded.kind, media = excluded.media,
-			opened = CASE WHEN wz_messages.kind = ? THEN excluded.opened ELSE wz_messages.opened END,
+			restricted = excluded.restricted,
 			text = CASE WHEN wz_messages.edited != 0 OR wz_messages.edit_payload IS NOT NULL
 				THEN wz_messages.text ELSE excluded.text END,
 			receipt = MAX(wz_messages.receipt, excluded.receipt),
@@ -530,7 +534,7 @@ func (s *msgStore) putMessage(ctx context.Context, x execer, m storedMsg) error 
 		WHERE wz_messages.kind != ?`,
 			m.ChatID, m.ID, m.senderJID, m.senderPush, boolInt(m.FromMe), m.Time.Unix(), int(m.Kind), int(m.Media),
 			m.Text, int(m.Receipt), m.whisper, boolInt(m.Kept), m.rawPayload, boolInt(quiet),
-			boolInt(m.Kind == model.KindWaiting && m.Restricted), int(model.KindWaiting), int(model.KindDeleted))
+			boolInt(m.Kind == model.KindWaiting && m.Restricted), int(model.KindDeleted))
 	}
 	if err != nil || quiet {
 		return err
@@ -834,7 +838,7 @@ type rawMsg struct {
 
 // msgColumns are what scanMessage reads.
 const msgColumns = `chat, id, sender_jid, sender_push, from_me, ts, kind, media, text, receipt, reaction, starred, pinned, pin_until,
-	edited, revoked, revoked_by, opened, whisper, kept, ` + stickerColumn + `, ` + commentColumn + `, raw_payload, edit_payload, copy_payload`
+	edited, revoked, revoked_by, opened, whisper, kept, ` + stickerColumn + `, ` + commentColumn + `, raw_payload, edit_payload, copy_payload, restricted`
 
 type scanner interface{ Scan(dest ...any) error }
 
@@ -846,12 +850,12 @@ func scanMessage(sc scanner) (rawMsg, error) {
 		ts, pinned, pinUntil    int64
 		edited, revoked         int64
 		fromMe, starred, opened bool
-		kept                    bool
+		kept, restricted        bool
 		raw, edit, cp           []byte
 		react, stickers         string
 	)
 	err := sc.Scan(&m.ChatID, &m.ID, &r.senderJID, &r.senderPush, &fromMe, &ts, &kind, &media, &m.Text, &receipt,
-		&react, &starred, &pinned, &pinUntil, &edited, &revoked, &r.revokedBy, &opened, &r.whisper, &kept, &stickers, &m.Replies, &raw, &edit, &cp)
+		&react, &starred, &pinned, &pinUntil, &edited, &revoked, &r.revokedBy, &opened, &r.whisper, &kept, &stickers, &m.Replies, &raw, &edit, &cp, &restricted)
 	if err != nil {
 		return r, err
 	}
@@ -882,11 +886,9 @@ func scanMessage(sc scanner) (rawMsg, error) {
 		here := r.hasBlob || m.Media == model.MediaNone && m.Text != ""
 		m.Opened, m.OnPhone = opened, !here && !(m.FromMe && m.Receipt <= model.Pending)
 	}
-	// A location request's opened column says it was taken back (locrequest.go),
-	// and a waiting message's that it came while Restricted chat was on
-	// (waiting.go).
+	// A location request's opened column says it was taken back (locrequest.go).
 	m.RequestCanceled = m.LocationRequest && opened
-	m.Restricted = m.Kind == model.KindWaiting && opened
+	m.Restricted = m.Kind == model.KindWaiting && restricted
 	return r, nil
 }
 
@@ -1076,7 +1078,7 @@ type rawChat struct {
 var chatQuery = fmt.Sprintf(`
 	SELECT c.jid, c.name, c.is_group, c.pinned, c.muted_until, c.archived, c.unread, c.last_ts, c.favorite,
 		c.mentioned, c.general, c.ephemeral, c.not_member, c.locked, c.reactions, m.id, m.sender_jid, m.sender_push, m.from_me, m.ts, m.kind, m.media, m.text, m.receipt,
-		m.revoked, m.revoked_by, m.opened,
+		m.revoked, m.revoked_by, m.restricted,
 		CASE WHEN m.media IN (%d, %d, %d, %d) OR instr(m.text, '@') > 0 OR m.kind = %d OR (m.media = 0 AND m.text = '')
 			THEN m.raw_payload END,
 		CASE WHEN instr(m.text, '@') > 0 THEN m.edit_payload END
@@ -1097,12 +1099,12 @@ func scanChat(sc scanner, now time.Time) (rawChat, error) {
 		mID, mSender, mPush, mText     sql.NullString
 		mRevokedBy                     sql.NullString
 		mFromMe, mTS, mKind, mMedia    sql.NullInt64
-		mReceipt, mRevoked, mOpened    sql.NullInt64
+		mReceipt, mRevoked, mRestrict  sql.NullInt64
 		mRaw, mEdit                    []byte
 	)
 	err := sc.Scan(&c.ID, &c.Name, &isGroup, &pinned, &mutedUntil, &archived, &unread, &lastTS, &fav,
 		&mentioned, &general, &ephemeral, &notMember, &locked, &reactions, &mID, &mSender, &mPush, &mFromMe, &mTS, &mKind, &mMedia, &mText, &mReceipt,
-		&mRevoked, &mRevokedBy, &mOpened, &mRaw, &mEdit)
+		&mRevoked, &mRevokedBy, &mRestrict, &mRaw, &mEdit)
 	if err != nil {
 		return rawChat{}, err
 	}
@@ -1135,7 +1137,7 @@ func scanChat(sc scanner, now time.Time) (rawChat, error) {
 		if mRevoked.Int64 != 0 {
 			m.Revoked = time.UnixMilli(mRevoked.Int64) // kept with model.PrefKeepDeleted
 		}
-		m.Restricted = m.Kind == model.KindWaiting && mOpened.Int64 != 0 // as scanMessage
+		m.Restricted = m.Kind == model.KindWaiting && mRestrict.Int64 != 0 // as scanMessage
 		// Who deleted it, so the list says "deleted by admin", not "You deleted".
 		last := rawMsg{Message: m, senderJID: mSender.String, senderPush: mPush.String, revokedBy: mRevokedBy.String}
 		last.fill(mRaw, mEdit)

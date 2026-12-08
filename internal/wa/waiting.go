@@ -106,13 +106,13 @@ func (b *Backend) rerequestWaiting(ctx context.Context, chatID string, onlyRestr
 	if err != nil {
 		return
 	}
-	if !b.asked.start(chatID) {
-		return // already asking
+	if !b.asked.start(chatID, onlyRestricted) {
+		return // already asking: it asks again once that's done
 	}
 	started := false
 	defer func() {
 		if !started {
-			b.asked.done(chatID)
+			b.finishWaiting(chatID)
 		}
 	}()
 	cut := b.now().Add(-waitingMaxAge).Unix()
@@ -123,7 +123,7 @@ func (b *Backend) rerequestWaiting(ctx context.Context, chatID string, onlyRestr
 	b.log.Infof("Restricted chat is off in %s: asking the phone again for its waiting messages", chatID)
 	started = true
 	b.goWork(func() {
-		defer b.asked.done(chatID)
+		defer b.finishWaiting(chatID)
 		asked := 0
 		for len(ws) > 0 {
 			for _, w := range ws {
@@ -141,6 +141,9 @@ func (b *Backend) rerequestWaiting(ctx context.Context, chatID string, onlyRestr
 					b.asked.setPending(chatID)
 					return
 				}
+				if b.now().Unix()-w.ts > int64(waitingMaxAge/time.Second) {
+					return // too old by now, and so is the rest
+				}
 				if err := b.askPhone(b.ctx, cli, chat, w.sender, w.id); err != nil {
 					b.log.Warnf("request %s in %s from the phone: %v", w.id, chatID, err)
 				}
@@ -154,6 +157,14 @@ func (b *Backend) rerequestWaiting(ctx context.Context, chatID string, onlyRestr
 		}
 		b.log.Infof("asked the phone again for %d waiting messages in %s", asked, chatID)
 	})
+}
+
+// finishWaiting lets a chat go once rerequestWaiting is done with it, and
+// starts another pass, from the newest, when it was asked for meanwhile.
+func (b *Backend) finishWaiting(chatID string) {
+	if again, onlyRestricted := b.asked.done(chatID); again && b.ctx.Err() == nil {
+		b.rerequestWaiting(b.ctx, chatID, onlyRestricted)
+	}
 }
 
 // waitingCursor is where a page of waiting messages ends: they're read
@@ -173,7 +184,7 @@ type waitingMsg struct {
 func (b *Backend) waitingPage(ctx context.Context, chat types.JID, onlyRestricted bool, cut int64, after waitingCursor) ([]waitingMsg, error) {
 	chatID := chat.String()
 	rows, err := b.db.QueryContext(ctx, `SELECT id, ts, sender_jid, from_me FROM wz_messages
-		WHERE chat = ? AND kind = ? AND ts >= ? AND (opened = 1 OR ?)
+		WHERE chat = ? AND kind = ? AND ts >= ? AND (restricted = 1 OR ?)
 			AND (? OR ts < ? OR ts = ? AND id < ?)
 		ORDER BY ts DESC, id DESC LIMIT ?`,
 		chatID, int(model.KindWaiting), cut, !onlyRestricted,
@@ -207,7 +218,7 @@ func (b *Backend) waitingPage(ctx context.Context, chat types.JID, onlyRestricte
 func (b *Backend) resumeWaiting(ctx context.Context) {
 	chats, scan := b.asked.takePending()
 	if scan {
-		rows, err := b.db.QueryContext(ctx, `SELECT DISTINCT chat FROM wz_messages WHERE kind = ? AND opened = 1 AND ts >= ?`,
+		rows, err := b.db.QueryContext(ctx, `SELECT DISTINCT chat FROM wz_messages WHERE kind = ? AND restricted = 1 AND ts >= ?`,
 			int(model.KindWaiting), b.now().Add(-waitingMaxAge).Unix())
 		if err == nil {
 			for rows.Next() {
@@ -270,18 +281,30 @@ type askedMsg struct {
 }
 
 type askedMsgs struct {
-	mu      sync.Mutex
-	m       map[string]askedMsg
-	busy    map[string]bool // chats being asked for (rerequestWaiting)
+	mu   sync.Mutex
+	m    map[string]askedMsg
+	busy map[string]bool // chats being asked for (rerequestWaiting)
+	// again holds the chats asked for while busy, to go through once more
+	// when done: true for the restricted messages alone.
+	again   map[string]bool
 	pending map[string]bool // chats to ask for once connected
 	scanned bool            // resumeWaiting looked through every chat
 }
 
-// start claims a chat for rerequestWaiting; done lets it go.
-func (a *askedMsgs) start(chat string) bool {
+// start claims a chat for rerequestWaiting; done lets it go. A chat already
+// claimed is noted to be gone through again, every waiting message unless
+// both asked for the restricted ones alone.
+func (a *askedMsgs) start(chat string, onlyRestricted bool) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.busy[chat] {
+		if a.again == nil {
+			a.again = map[string]bool{}
+		}
+		if only, ok := a.again[chat]; ok {
+			onlyRestricted = onlyRestricted && only
+		}
+		a.again[chat] = onlyRestricted
 		return false
 	}
 	if a.busy == nil {
@@ -291,10 +314,15 @@ func (a *askedMsgs) start(chat string) bool {
 	return true
 }
 
-func (a *askedMsgs) done(chat string) {
+// done lets a chat go, and says whether it's to be gone through again
+// (and how) since it was claimed.
+func (a *askedMsgs) done(chat string) (again, onlyRestricted bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	delete(a.busy, chat)
+	onlyRestricted, again = a.again[chat]
+	delete(a.again, chat)
+	return again, onlyRestricted
 }
 
 func (a *askedMsgs) setPending(chat string) {
@@ -364,15 +392,9 @@ func (b *Backend) noteLostRevoke(e *events.UndecryptableMessage) {
 	_, _ = b.db.ExecContext(ctx, `DELETE FROM wz_lost_revokes WHERE ts < ?`, b.now().Add(-waitingMaxAge).Unix())
 }
 
-// noteWaitingAnswer reads what came: a delete that was kept can be read after
-// all (its sender answered the retry), or the phone answers a request for a
-// waiting message.
+// noteWaitingAnswer reads the phone's answer to a request for a waiting
+// message.
 func (b *Backend) noteWaitingAnswer(ctx context.Context, e *events.Message) {
-	if e.Info.Edit == types.EditAttributeSenderRevoke || e.Info.Edit == types.EditAttributeAdminRevoke {
-		_, _ = b.db.ExecContext(ctx, `DELETE FROM wz_lost_revokes WHERE chat = ? AND id = ?`,
-			b.canonical(ctx, e.Info.Chat).String(), e.Info.ID)
-		return
-	}
 	pm := e.Message.GetProtocolMessage()
 	resp := pm.GetPeerDataOperationRequestResponseMessage()
 	if resp == nil || resp.GetPeerDataOperationRequestType() != waE2E.PeerDataOperationRequestType_PLACEHOLDER_MESSAGE_RESEND {
@@ -388,6 +410,15 @@ func (b *Backend) noteWaitingAnswer(ctx context.Context, e *events.Message) {
 		}
 	}
 	b.phoneLacks(ctx, asked)
+}
+
+// forgetLostRevoke drops a kept delete that turned out readable after all
+// (its sender answered the retry), once apply has done what it says.
+func (b *Backend) forgetLostRevoke(ctx context.Context, chat, id string) {
+	if id == "" {
+		return
+	}
+	_, _ = b.db.ExecContext(ctx, `DELETE FROM wz_lost_revokes WHERE chat = ? AND id = ?`, chat, id)
 }
 
 // phoneLacks handles a waiting message your phone has no copy of. Asked for
