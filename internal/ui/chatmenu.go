@@ -265,7 +265,12 @@ func (u *UI) addMembers(chat string, ids []string, share bool) {
 		case len(failed) == 0:
 			msg = "Added " + itoa(added) + " members"
 		default:
-			msg = "Couldn't add " + strings.Join(failed, ", ") + ". Invite them with the group link instead."
+			// At most three names, so the toast's two lines hold it all.
+			who := strings.Join(failed, ", ")
+			if len(failed) > 3 {
+				who = strings.Join(failed[:2], ", ") + " and " + itoa(len(failed)-2) + " others"
+			}
+			msg = "Couldn't add " + who + ". Invite them with the group link instead."
 		}
 		if e.Note != "" && added > 0 {
 			// Why the recent messages weren't shared, first: the toast shows

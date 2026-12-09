@@ -313,5 +313,12 @@ func (b *Backend) fillLabels(ctx context.Context, info *model.ChatInfo) {
 		// Each ID may hold a row of its own: the newest wins.
 		best, _ := newestLabel(labels, keys[i])
 		m.Label, m.HideAdmin = best.label, best.hide
+		// A member cached by phone JID before its LID was known gets the
+		// LID as its alias now, so messages from it find them (senderAdmin).
+		for _, k := range keys[i] {
+			if m.AltID == "" && k != m.ID && !m.Me {
+				m.AltID = k
+			}
+		}
 	}
 }

@@ -443,3 +443,18 @@ func TestParticipantLID(t *testing.T) {
 		t.Errorf("member %q / %q with tag %q; want 456@lid / 62812@s.whatsapp.net, Tech lead", m.ID, m.AltID, m.Label)
 	}
 }
+
+// TestFillLabelsAddsLID: a member cached by phone JID alone gets their LID
+// as an alias once the mapping is known.
+func TestFillLabelsAddsLID(t *testing.T) {
+	b := testBackend(t)
+	pn, _ := types.ParseJID("62812@s.whatsapp.net")
+	lid, _ := types.ParseJID("456@lid")
+	me := types.NewJID("999", types.DefaultUserServer)
+	b.cli = whatsmeow.NewClient(&store.Device{ID: &me, Contacts: &store.NoopStore{}, LIDs: &oneLID{lid: lid, pn: pn}}, waLog.Noop)
+	info := &model.ChatInfo{ID: "123@g.us", IsGroup: true, Members: []model.Member{{ID: pn.String(), Admin: true}}}
+	b.fillLabels(b.ctx, info)
+	if got := info.Members[0].AltID; got != lid.String() {
+		t.Errorf("AltID %q, want %s", got, lid)
+	}
+}
