@@ -33,13 +33,12 @@ func setShareHistoryMode(ctx context.Context, cli *whatsmeow.Client, jid types.J
 // only admins may. A group whose node carries no mode (one from before the
 // setting existed) is taken as all_member_share, as the app did before it
 // read the mode; the server is the one that enforces it.
-func (b *Backend) mayShareHistory(ctx context.Context, cli *whatsmeow.Client, jid types.JID) bool {
+func (b *Backend) mayShareHistory(ctx context.Context, cli *whatsmeow.Client, jid types.JID) (bool, error) {
 	g, err := cli.GetGroupInfo(ctx, jid)
 	if err != nil {
-		b.log.Warnf("check %s's message history mode: %v", jid, err)
-		return false
+		return false, err
 	}
-	return sharesHistory(g, b.isMe)
+	return sharesHistory(g, b.isMe), nil
 }
 
 // sharesHistory is mayShareHistory's rule for a group's info.

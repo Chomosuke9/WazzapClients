@@ -34,6 +34,7 @@ type memberTagState struct {
 	ed       widget.Editor
 	hide     bool // Show admin tag in chat is off
 	origHide bool
+	list     widget.List // the body, when the window is too short for it
 }
 
 // openMemberTag opens the Add member tag dialog for your tag in a group.
@@ -144,41 +145,63 @@ func (u *UI) memberTagPanel(gtx C) D {
 				)
 			}),
 			layout.Rigid(layout.Spacer{Height: 18}.Layout),
+			// The body, then Save, which stays on screen: in a short
+			// (or zoomed) window the body scrolls above it.
 			layout.Rigid(func(gtx C) D {
-				return layout.Inset{Left: 10, Right: 10}.Layout(gtx, func(gtx C) D {
-					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-						layout.Rigid(section(group)),
-						layout.Rigid(layout.Spacer{Height: 12}.Layout),
-						layout.Rigid(u.memberTagAbout),
-						layout.Rigid(layout.Spacer{Height: 26}.Layout),
-						layout.Rigid(func(gtx C) D {
-							return u.floatingField(gtx, &t.ed, "Member tag", "e.g. Flávia's dad, manager")
-						}),
-						layout.Rigid(layout.Spacer{Height: 6}.Layout),
-						layout.Rigid(func(gtx C) D {
-							n := utf8.RuneCountInString(t.ed.Text())
-							return layout.E.Layout(gtx, func(gtx C) D {
-								return layout.Inset{Right: 16}.Layout(gtx,
-									u.label(13, itoa(n)+"/"+itoa(model.MemberLabelMax), p.TextSecondary, labelOpts{maxLines: 1}).Layout)
-							})
-						}),
-						layout.Rigid(func(gtx C) D {
-							if !admin {
-								return layout.Spacer{Height: 18}.Layout(gtx)
-							}
-							return layout.Inset{Top: 8, Bottom: 8}.Layout(gtx, func(gtx C) D { return u.memberTagAdminRow(gtx, !t.hide) })
-						}),
-						layout.Rigid(section("Preview")),
-						layout.Rigid(layout.Spacer{Height: 14}.Layout),
-						layout.Rigid(func(gtx C) D { return u.memberTagPreview(gtx, tag, admin && !t.hide) }),
-						layout.Rigid(layout.Spacer{Height: 46}.Layout),
-						layout.Rigid(func(gtx C) D {
-							return layout.E.Layout(gtx, func(gtx C) D {
-								return u.dialogButton(gtx, "mtag:save", dialogButton{label: "Save", primary: true, disabled: !changed})
-							})
-						}),
-					)
+				save := record(gtx, func(gtx C) D {
+					return layout.Inset{Top: 46, Left: 10, Right: 10}.Layout(gtx, func(gtx C) D {
+						return layout.E.Layout(gtx, func(gtx C) D {
+							return u.dialogButton(gtx, "mtag:save", dialogButton{label: "Save", primary: true, disabled: !changed})
+						})
+					})
 				})
+				body := func(gtx C) D {
+					return layout.Inset{Left: 10, Right: 10}.Layout(gtx, func(gtx C) D {
+						return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+							layout.Rigid(section(group)),
+							layout.Rigid(layout.Spacer{Height: 12}.Layout),
+							layout.Rigid(u.memberTagAbout),
+							layout.Rigid(layout.Spacer{Height: 26}.Layout),
+							layout.Rigid(func(gtx C) D {
+								return u.floatingField(gtx, &t.ed, "Member tag", "e.g. Flávia's dad, manager")
+							}),
+							layout.Rigid(layout.Spacer{Height: 6}.Layout),
+							layout.Rigid(func(gtx C) D {
+								n := utf8.RuneCountInString(t.ed.Text())
+								return layout.E.Layout(gtx, func(gtx C) D {
+									return layout.Inset{Right: 16}.Layout(gtx,
+										u.label(13, itoa(n)+"/"+itoa(model.MemberLabelMax), p.TextSecondary, labelOpts{maxLines: 1}).Layout)
+								})
+							}),
+							layout.Rigid(func(gtx C) D {
+								if !admin {
+									return layout.Spacer{Height: 18}.Layout(gtx)
+								}
+								return layout.Inset{Top: 8, Bottom: 8}.Layout(gtx, func(gtx C) D { return u.memberTagAdminRow(gtx, !t.hide) })
+							}),
+							layout.Rigid(section("Preview")),
+							layout.Rigid(layout.Spacer{Height: 14}.Layout),
+							layout.Rigid(func(gtx C) D { return u.memberTagPreview(gtx, tag, admin && !t.hide) }),
+						)
+					})
+				}
+				room := max(0, gtx.Constraints.Max.Y-save.size.Y)
+				bg := gtx
+				bg.Constraints.Max.Y = 1 << 24
+				whole := record(bg, body)
+				var h int
+				if whole.size.Y <= room {
+					whole.at(gtx, 0, 0)
+					h = whole.size.Y
+				} else {
+					h = room
+					t.list.Axis = layout.Vertical
+					lg := gtx
+					lg.Constraints = layout.Exact(image.Pt(gtx.Constraints.Max.X, h))
+					u.scrollList(lg, &t.list, 1, func(gtx C, _ int) D { return body(gtx) })
+				}
+				save.at(gtx, 0, h)
+				return D{Size: image.Pt(gtx.Constraints.Max.X, h+save.size.Y)}
 			}),
 		)
 	})
