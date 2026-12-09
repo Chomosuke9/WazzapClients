@@ -223,8 +223,8 @@ func (b *Backend) fillLabels(ctx context.Context, info *model.ChatInfo) {
 		mine = b.canonical(ctx, me).String()
 	}
 	// Labels are kept under the canonical ID, which a member's (a phone
-	// JID cached before its LID was known) may not be yet: try it first,
-	// then the ID and AltID as they are.
+	// JID cached before its LID was known) may not be yet: try it, and the
+	// ID and AltID as they are.
 	keys := make([][]string, len(info.Members))
 	for i, m := range info.Members {
 		if m.Me && mine != "" {
@@ -243,11 +243,14 @@ func (b *Backend) fillLabels(ctx context.Context, info *model.ChatInfo) {
 	labels := b.labelsOf(ctx, info.ID)
 	for i := range info.Members {
 		m := &info.Members[i]
+		// Each ID may hold a row of its own (one kept before the LID was
+		// known): the newest wins.
+		best, found := memberLabel{}, false
 		for _, k := range keys[i] {
-			if l, ok := labels[k]; ok && k != "" {
-				m.Label, m.HideAdmin = l.label, l.hide
-				break
+			if l, ok := labels[k]; ok && k != "" && (!found || l.ts > best.ts) {
+				best, found = l, true
 			}
 		}
+		m.Label, m.HideAdmin = best.label, best.hide
 	}
 }

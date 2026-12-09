@@ -249,3 +249,24 @@ func TestFillLabelsByAltID(t *testing.T) {
 		t.Errorf("tag %q, hide %v; want Tech lead, true", m.Label, m.HideAdmin)
 	}
 }
+
+// TestFillLabelsNewest: with rows under both of a member's IDs, the newer
+// one shows.
+func TestFillLabelsNewest(t *testing.T) {
+	b := testBackend(t)
+	for _, r := range []struct {
+		id, label string
+		ts        int64
+	}{{"62812@s.whatsapp.net", "Lead", 1_700_000_200}, {"456@lid", "Intern", 1_700_000_100}} {
+		if _, err := b.store.db.ExecContext(b.ctx, `INSERT INTO wz_member_labels (chat, member, label, ts) VALUES (?, ?, ?, ?)`,
+			"123@g.us", r.id, r.label, r.ts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	info := &model.ChatInfo{ID: "123@g.us", IsGroup: true, Members: []model.Member{
+		{ID: "456@lid", AltID: "62812@s.whatsapp.net"}}}
+	b.fillLabels(b.ctx, info)
+	if got := info.Members[0].Label; got != "Lead" {
+		t.Errorf("tag %q, want the newer Lead", got)
+	}
+}
