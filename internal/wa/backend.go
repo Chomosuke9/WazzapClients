@@ -1594,15 +1594,12 @@ func (b *Backend) onHistory(e *events.HistorySync) {
 		if conv.LimitSharing != nil {
 			b.setLimitSharing(ctx, jid.String(), conv.GetLimitSharing(), conv.GetLimitSharingSettingTimestamp(), false)
 		}
-		labeled := false
 		for _, gp := range conv.GetParticipant() {
+			// A changed tag goes to the member list and the loaded messages.
 			if who, err := types.ParseJID(gp.GetUserJID()); err == nil && cd.isGroup &&
 				b.setMemberLabel(ctx, jid.String(), who, gp.GetMemberLabel()) {
-				labeled = true
+				b.emitLabel(jid.String(), who, gp.GetMemberLabel())
 			}
-		}
-		if labeled {
-			b.emit(model.InfoEvent{ChatID: jid.String()}) // the member list shows them
 		}
 		if cd.isGroup || isChannel(jid) {
 			cd.name = first(conv.GetName(), conv.GetDisplayName())

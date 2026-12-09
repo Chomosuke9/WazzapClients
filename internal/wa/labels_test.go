@@ -2,6 +2,7 @@ package wa
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -173,8 +174,9 @@ func TestShowAdminBadge(t *testing.T) {
 	}
 }
 
-// TestHistoryLabelsRefreshInfo: tags that come in history sync's
-// participants tell the UI to read the group's member list again.
+// TestHistoryLabelsRefreshInfo: a tag that comes in history sync's
+// participants goes to the UI as a LabelEvent, which refreshes the member
+// list and the loaded messages.
 func TestHistoryLabelsRefreshInfo(t *testing.T) {
 	b := testBackend(t)
 	const chat = "123@g.us"
@@ -190,16 +192,17 @@ func TestHistoryLabelsRefreshInfo(t *testing.T) {
 			}},
 		}})
 		for _, e := range b.Poll() {
-			if ev, ok := e.(model.InfoEvent); ok && ev.ChatID == chat {
+			if ev, ok := e.(model.LabelEvent); ok && ev.ChatID == chat && ev.Label == "Tech lead" &&
+				slices.Contains(ev.Members, "456@lid") {
 				return true
 			}
 		}
 		return false
 	}
 	if !sync() {
-		t.Error("a new tag from history sync didn't refresh the group's info")
+		t.Error("a new tag from history sync didn't reach the UI")
 	}
 	if sync() {
-		t.Error("the same tag again refreshed it")
+		t.Error("the same tag again was sent again")
 	}
 }
