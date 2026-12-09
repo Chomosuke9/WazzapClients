@@ -2,6 +2,7 @@ package wa
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -185,7 +186,7 @@ func memberLabelMeta() []waBinary.Node {
 // sendMemberLabel sets your own member label in a group ("" removes it)
 // and whether your Admin pill shows, and keeps them once the group took them.
 func (b *Backend) sendMemberLabel(ctx context.Context, cli *whatsmeow.Client, jid types.JID, label string, hideAdmin bool) error {
-	ml := &waE2E.MemberLabel{Label: proto.String(cutLabel(label)), LabelTimestamp: proto.Int64(b.now().Unix())}
+	ml := &waE2E.MemberLabel{Label: proto.String(cutLabel(label)), LabelTimestamp: proto.Int64(b.sendTime().Unix())}
 	setShowAdminBadge(ml, !hideAdmin)
 	msg := &waE2E.Message{ProtocolMessage: &waE2E.ProtocolMessage{
 		Type:        waE2E.ProtocolMessage_GROUP_MEMBER_LABEL_CHANGE.Enum(),
@@ -195,8 +196,17 @@ func (b *Backend) sendMemberLabel(ctx context.Context, cli *whatsmeow.Client, ji
 	if _, err := b.sendMessage(ctx, cli, jid, msg, whatsmeow.SendRequestExtra{AdditionalNodes: &meta}); err != nil {
 		return err
 	}
-	if me := b.ownJID(jid.String()); b.setMemberLabel(ctx, jid.String(), me, ml) {
+	me := b.ownJID(jid.String())
+	if b.setMemberLabel(ctx, jid.String(), me, ml) {
 		b.emitLabel(jid.String(), me, ml)
+		return nil
+	}
+	// Nothing changed here: either it already was so, or it couldn't be kept.
+	b.labelMu.Lock()
+	kept := b.labelsOf(ctx, jid.String())[b.canonical(ctx, me).String()]
+	b.labelMu.Unlock()
+	if kept.label != ml.GetLabel() || kept.hide != hideAdmin {
+		return errors.New("Member tag sent, but it couldn't be saved here.")
 	}
 	return nil
 }

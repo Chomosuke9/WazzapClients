@@ -226,7 +226,7 @@ func (u *UI) canAddMembers(c *model.Chat) bool {
 // with the people you add: unless its Send message history is off, which
 // leaves it to admins.
 func (u *UI) canShareHistory(chatID string) bool {
-	info := u.timerInfo(chatID)
+	info := u.chatMembers(chatID) // fetched again on every InfoEvent
 	return info == nil || !info.AdminsShare || u.isAdminIn(info)
 }
 

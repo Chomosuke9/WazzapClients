@@ -1459,6 +1459,7 @@ func (u *UI) applyEvents() {
 		case model.InfoEvent:
 			if u.conv.membersFor == e.ChatID {
 				u.conv.membersFor = ""
+				u.conv.admins = adminCache{} // a backend may hand out the same info, changed
 			}
 			if u.info.open && u.info.chatID == e.ChatID {
 				u.info.data = u.backend.Info(e.ChatID)
@@ -2587,7 +2588,7 @@ func (u *UI) ShowOverlay(name string, x, y int) {
 		case "membertaginfo":
 			u.openInfo(u.selected.ID)
 			u.info.anim.snap(true)
-			u.info.list.Position = layout.Position{First: 14} // the members
+			u.info.list.Position = layout.Position{First: 5} // the members
 			u.applyEvents()
 		default:
 			u.openMemberTag(u.selected.ID, "")

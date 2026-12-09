@@ -74,8 +74,20 @@ func (u *UI) layoutSenderName(gtx C, m *model.Message, bg color.NRGBA) D {
 		pills = append(pills, pl)
 	}
 	if m.SenderLabel != "" {
+		// The Admin pill keeps its room: a long tag is cut instead.
+		reserve := 0
+		if admin {
+			ag := gtx
+			ag.Constraints.Min = image.Point{}
+			am := op.Record(gtx.Ops)
+			ad := u.label(11, "Admin", color.NRGBA{}, labelOpts{weight: font.SemiBold, maxLines: 1}).Layout(ag)
+			am.Stop()
+			reserve = ad.Size.X + 2*gtx.Dp(5) + gtx.Dp(11) + gtx.Dp(3) + gap
+		}
+		room -= reserve
 		fg, fill, rim := u.labelColors(col, bg)
 		add(m.SenderLabel, fg, fill, rim, nil)
+		room += reserve
 	}
 	if admin {
 		fg, fill, rim := u.adminColors(bg)
