@@ -264,7 +264,10 @@ func (u *UI) cardBubble(gtx C, m *model.Message, o *model.ChannelOrigin, pic *ca
 	if m.Forwarded && isChannelID(m.ChatID) {
 		add("fwd", record(tg, func(gtx C) D { return u.cardForwarded(gtx, m) }), padX, map[string]unit.Dp{"": 6})
 	}
-	if q := m.Quote; q != nil {
+	// A quote is drawn only on a channel's own post, where it's the
+	// channel's: a chat's message that came from a channel may quote the
+	// chat, which isn't the channel's to show on a status.
+	if q := m.Quote; q != nil && isChannelID(m.ChatID) {
 		qg := gtx
 		qg.Constraints = layout.Exact(image.Pt(bubbleW-2*in, 0))
 		qg.Constraints.Max.Y = maxH / 4
@@ -276,7 +279,7 @@ func (u *UI) cardBubble(gtx C, m *model.Message, o *model.ChannelOrigin, pic *ca
 		if m.Media != model.MediaNone {
 			lines = 8 // under a picture
 		}
-		if m.Quote != nil {
+		if m.Quote != nil && isChannelID(m.ChatID) {
 			lines -= 3
 		}
 		txt = record(tg, u.label(16, m.Text, cardName, labelOpts{weight: font.Medium, maxLines: lines}).Layout)
@@ -299,12 +302,13 @@ func (u *UI) cardBubble(gtx C, m *model.Message, o *model.ChannelOrigin, pic *ca
 		}
 		pr := image.Rectangle{Max: ps}
 		add("pic", record(gtx, func(gtx C) D {
+			// The play button stays in the picture's clip: on a very wide
+			// video it would cover the quote above.
+			cl := clip.UniformRRect(pr, gtx.Dp(cardPicRadius)).Push(gtx.Ops)
 			if pic != nil {
-				c := clip.UniformRRect(pr, gtx.Dp(cardPicRadius)).Push(gtx.Ops)
 				paintCover(gtx, pic.op, pic.size, pr)
-				c.Pop()
 			} else {
-				fillRRect(gtx, pr, gtx.Dp(cardPicRadius), rgb(0xd1d7db))
+				fillRect(gtx, pr, rgb(0xd1d7db))
 			}
 			if m.Media == model.MediaVideo || m.Media == model.MediaGIF {
 				c := pr.Size().Div(2)
@@ -313,6 +317,7 @@ func (u *UI) cardBubble(gtx C, m *model.Message, o *model.ChannelOrigin, pic *ca
 				drawIcon(gtx, icPlayFill, 30, rgb(0xffffff))
 				t.Pop()
 			}
+			cl.Pop()
 			return D{Size: ps}
 		}), (bw-ps.X)/2, map[string]unit.Dp{"": 3, "fwd": 4, "quote": 3})
 		picAt = image.Rectangle{Min: image.Pt(pieces[len(pieces)-1].x, pieces[len(pieces)-1].y)}
