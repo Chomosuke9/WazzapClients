@@ -90,8 +90,10 @@ type Backend struct {
 
 	infoMu      sync.Mutex
 	infoFetched map[string]bool // info panels refreshed this session
-	// infoGen counts each chat's info fetches: only the latest one stores.
-	infoGen map[string]uint64
+	// infoGen counts each chat's info fetches, and infoStored is the
+	// latest that stored its answer: an answer older than a stored one is
+	// dropped, though one whose later fetch failed is still kept.
+	infoGen, infoStored map[string]uint64
 	// chanMu guards the channels whose older posts are being fetched
 	// (olderBusy), and those whose first post is here (olderDone).
 	chanMu               sync.Mutex

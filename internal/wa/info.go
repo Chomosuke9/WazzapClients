@@ -163,13 +163,18 @@ func (b *Backend) fetchInfo(jid types.JID) {
 		}
 	}
 	raw, _ := json.Marshal(info)
-	// A newer fetch started since: it stores what's current (an older
-	// answer would bring back, say, a sharing mode just changed).
+	// A newer fetch stored its answer already: this older one would bring
+	// back, say, a sharing mode just changed. (A newer one that failed
+	// leaves this one to store.)
 	b.infoMu.Lock()
 	defer b.infoMu.Unlock()
-	if b.infoGen[jid.String()] != gen {
+	if b.infoStored == nil {
+		b.infoStored = map[string]uint64{}
+	}
+	if gen < b.infoStored[jid.String()] {
 		return
 	}
+	b.infoStored[jid.String()] = gen
 	_ = b.store.setMetaValue(b.ctx, "info:"+jid.String(), string(raw))
 	b.emit(model.InfoEvent{ChatID: jid.String()})
 }
