@@ -233,3 +233,19 @@ func TestWipeMemberLabels(t *testing.T) {
 		t.Errorf("tag %q survived the wipe", l)
 	}
 }
+
+// TestFillLabelsByAltID: a member listed by phone JID gets the tag kept
+// under their LID.
+func TestFillLabelsByAltID(t *testing.T) {
+	b := testBackend(t)
+	lid, _ := types.ParseJID("456@lid")
+	ml := &waE2E.MemberLabel{Label: proto.String("Tech lead"), LabelTimestamp: proto.Int64(1_700_000_000)}
+	setShowAdminBadge(ml, false)
+	b.setMemberLabel(b.ctx, "123@g.us", lid, ml)
+	info := &model.ChatInfo{ID: "123@g.us", IsGroup: true, Members: []model.Member{
+		{ID: "62812@s.whatsapp.net", AltID: "456@lid", Admin: true}}}
+	b.fillLabels(b.ctx, info)
+	if m := info.Members[0]; m.Label != "Tech lead" || !m.HideAdmin {
+		t.Errorf("tag %q, hide %v; want Tech lead, true", m.Label, m.HideAdmin)
+	}
+}

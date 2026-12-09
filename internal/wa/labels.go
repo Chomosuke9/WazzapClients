@@ -222,15 +222,32 @@ func (b *Backend) fillLabels(ctx context.Context, info *model.ChatInfo) {
 	if me := b.ownJID(info.ID); !me.IsEmpty() {
 		mine = b.canonical(ctx, me).String()
 	}
+	// Labels are kept under the canonical ID, which a member's (a phone
+	// JID cached before its LID was known) may not be yet: try it first,
+	// then the ID and AltID as they are.
+	keys := make([][]string, len(info.Members))
+	for i, m := range info.Members {
+		if m.Me && mine != "" {
+			keys[i] = []string{mine}
+			continue
+		}
+		for _, id := range []string{m.ID, m.AltID} {
+			if j, err := types.ParseJID(id); err == nil && !j.IsEmpty() {
+				keys[i] = append(keys[i], b.canonical(ctx, j).String())
+			}
+		}
+		keys[i] = append(keys[i], m.ID, m.AltID)
+	}
 	b.labelMu.Lock()
 	defer b.labelMu.Unlock()
 	labels := b.labelsOf(ctx, info.ID)
 	for i := range info.Members {
 		m := &info.Members[i]
-		id := m.ID
-		if m.Me && mine != "" {
-			id = mine
+		for _, k := range keys[i] {
+			if l, ok := labels[k]; ok && k != "" {
+				m.Label, m.HideAdmin = l.label, l.hide
+				break
+			}
 		}
-		m.Label, m.HideAdmin = labels[id].label, labels[id].hide
 	}
 }
