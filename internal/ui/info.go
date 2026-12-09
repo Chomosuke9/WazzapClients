@@ -24,6 +24,9 @@ import (
 // infoState is the contact / group info panel beside a conversation.
 type infoState struct {
 	open bool
+	// stale: data is read again once the events being applied are
+	// through (a history sync's tags come as a LabelEvent each).
+	stale bool
 	// from is the open chat the panel belongs to; chatID is whose details
 	// it shows: the chat itself, or a group member.
 	from, chatID string

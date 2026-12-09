@@ -1493,6 +1493,12 @@ func (u *UI) applyEvents() {
 	if u.listsStale {
 		u.loadLists()
 	}
+	if u.info.stale { // once for a batch of LabelEvents
+		u.info.stale = false
+		if u.info.open {
+			u.info.data = u.backend.Info(u.info.chatID)
+		}
+	}
 }
 
 func (u *UI) chatByID(id string) *model.Chat {

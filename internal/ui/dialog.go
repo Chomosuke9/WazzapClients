@@ -434,7 +434,9 @@ func (u *UI) forwardPanel(gtx C) D {
 		u.saveCustomMention(d)
 	} else if sent && len(d.picked) > 0 {
 		if d.addTo != "" {
-			u.addMembers(d.addTo, d.picked, d.shareHistory && u.canShareHistory(d.addTo))
+			// Ticked is sent even if the group since let only admins share:
+			// the backend checks and says why it didn't share.
+			u.addMembers(d.addTo, d.picked, d.shareHistory)
 		} else if d.share != "" {
 			for _, id := range d.picked {
 				m := u.backend.SendContacts(id, []string{d.share})
