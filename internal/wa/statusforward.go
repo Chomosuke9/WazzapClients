@@ -9,7 +9,6 @@ import (
 	"math"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -208,12 +207,22 @@ func (b *Backend) cardVideo(post *model.Message, still string, area [4]float64, 
 	even := func(v float64) int { return max(2, int(v)/2*2) }
 	x, y := even(area[0]*cardVideoW), even(area[1]*cardVideoH)
 	w, h := even((area[2]-area[0])*cardVideoW), even((area[3]-area[1])*cardVideoH)
-	out := filepath.Join(os.TempDir(), "wazzap-card-"+post.ID+".mp4")
-	mask := filepath.Join(os.TempDir(), "wazzap-card-"+post.ID+"-mask.png")
-	if err := writeRoundMask(mask, w, h, radius*cardVideoW); err != nil {
+	// Files of this share's own: another share of the same post may be
+	// drawing its card at the same time.
+	out, err := cardTemp(".mp4")
+	if err != nil {
+		return "", err
+	}
+	mask, err := cardTemp("-mask.png")
+	if err != nil {
+		_ = os.Remove(out)
 		return "", err
 	}
 	defer os.Remove(mask)
+	if err := writeRoundMask(mask, w, h, radius*cardVideoW); err != nil {
+		_ = os.Remove(out)
+		return "", err
+	}
 	ctx, cancel := context.WithTimeout(b.ctx, 10*time.Minute)
 	defer cancel()
 	// The video fills its place, cut around its middle as the still's
@@ -268,4 +277,19 @@ func writeRoundMask(path string, w, h int, r float64) error {
 		return err
 	}
 	return f.Close()
+}
+
+// cardTemp makes an empty temporary file for a card's video, named to end
+// in suffix, which ffmpeg then writes over.
+func cardTemp(suffix string) (string, error) {
+	f, err := os.CreateTemp("", "wazzap-card-*"+suffix)
+	if err != nil {
+		return "", err
+	}
+	name := f.Name()
+	if err := f.Close(); err != nil {
+		_ = os.Remove(name)
+		return "", err
+	}
+	return name, nil
 }
