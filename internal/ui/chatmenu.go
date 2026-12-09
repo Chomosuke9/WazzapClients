@@ -267,11 +267,13 @@ func (u *UI) addMembers(chat string, ids []string, share bool) {
 		default:
 			msg = "Couldn't add " + strings.Join(failed, ", ") + ". Invite them with the group link instead."
 		}
-		if e.Note != "" && added > 0 { // why the recent messages weren't shared
+		if e.Note != "" && added > 0 {
+			// Why the recent messages weren't shared, first: the toast shows
+			// two lines, and a long list of names would cut it off.
+			msg = e.Note + " " + msg
 			if !strings.HasSuffix(msg, ".") {
 				msg += "."
 			}
-			msg += " " + e.Note
 		}
 		u.toast(msg)
 	})
