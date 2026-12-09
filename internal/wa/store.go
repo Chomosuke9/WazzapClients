@@ -327,7 +327,7 @@ func (s *msgStore) wipe(ctx context.Context, keep ...string) error {
 		DELETE FROM wz_sticker_packs; DELETE FROM wz_pack_stickers;
 		DELETE FROM wz_edits; DELETE FROM wz_votes; DELETE FROM wz_transcripts; DELETE FROM wz_translations; DELETE FROM wz_reactions; DELETE FROM wz_sticker_reacts; DELETE FROM wz_comments; DELETE FROM wz_snippets;
 		DELETE FROM wz_receipts; DELETE FROM wz_status_replies; DELETE FROM wz_status_mentions;
-		DELETE FROM wz_scheduled; DELETE FROM wz_reveal_keys;`)
+		DELETE FROM wz_scheduled; DELETE FROM wz_reveal_keys; DELETE FROM wz_member_labels;`)
 	if err != nil {
 		return err
 	}

@@ -219,3 +219,17 @@ func TestStoreMemberLabelError(t *testing.T) {
 		t.Errorf("changed %v, err %v; want the write's error", changed, err)
 	}
 }
+
+// TestWipeMemberLabels: unlinking forgets the member tags, kept and cached.
+func TestWipeMemberLabels(t *testing.T) {
+	b := testBackend(t)
+	who, _ := types.ParseJID("456@lid")
+	ml := &waE2E.MemberLabel{Label: proto.String("Tech lead"), LabelTimestamp: proto.Int64(1_700_000_000)}
+	if !b.setMemberLabel(b.ctx, "123@g.us", who, ml) {
+		t.Fatal("the tag wasn't kept")
+	}
+	b.wipeData()
+	if l, ok := b.memberLabelOf(b.ctx, "123@g.us", "456@lid"); ok {
+		t.Errorf("tag %q survived the wipe", l)
+	}
+}

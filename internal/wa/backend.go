@@ -556,6 +556,9 @@ func (b *Backend) wipeData() {
 	}
 	b.cleanSnippetMedia()
 	_ = os.RemoveAll(b.themeDir())
+	b.labelMu.Lock()
+	b.labels = nil // member tags (labels.go)
+	b.labelMu.Unlock()
 }
 
 func (b *Backend) Chats() []*model.Chat {
