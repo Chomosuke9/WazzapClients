@@ -218,13 +218,17 @@ func (b *Backend) cardVideo(post *model.Message, still string, area [4]float64, 
 	defer cancel()
 	// The video fills its place, cut around its middle as the still's
 	// picture is (under a quote or over a caption it's as wide as the
-	// bubble). It's first scaled to square pixels, so a video stored at
-	// another shape than it shows (720x576 shown at 4:3) is cut only
-	// where its shown shape differs from its place's. The mask's alpha cuts its corners, showing the still's
-	// rounded ones under it.
-	filter := fmt.Sprintf("[0:v]scale=%d:%d,setsar=1[bg];[1:v]scale=trunc(iw*if(gt(sar\\,0)\\,sar\\,1)/2)*2:ih,setsar=1,scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d,setsar=1,format=rgba[v0];[2:v]format=gray[m];"+
+	// bubble). One scale goes by the shape it shows (dar: a video stored
+	// at 720x576 shows at 4:3), so it's cut only where that differs from
+	// its place's, and never made bigger than filling it needs. The
+	// mask's alpha cuts its corners, showing the still's rounded ones
+	// under it.
+	const dar = `a*if(gt(sar\,0)\,sar\,1)` // unknown sample aspect: square
+	fill := fmt.Sprintf(`scale=w=ceil(if(gt(%[1]s\,%[2]d/%[3]d)\,%[3]d*%[1]s\,%[2]d)/2)*2`+
+		`:h=ceil(if(gt(%[1]s\,%[2]d/%[3]d)\,%[3]d\,%[2]d/(%[1]s))/2)*2,crop=%[2]d:%[3]d`, dar, w, h)
+	filter := fmt.Sprintf("[0:v]scale=%d:%d,setsar=1[bg];[1:v]%s,setsar=1,format=rgba[v0];[2:v]format=gray[m];"+
 		"[v0][m]alphamerge=shortest=1[v];[bg][v]overlay=%d:%d:shortest=1,"+cardOutFormat+"[out]",
-		cardVideoW, cardVideoH, w, h, w, h, x, y)
+		cardVideoW, cardVideoH, fill, x, y)
 	cmd := exec.CommandContext(ctx, "ffmpeg", "-y", "-loglevel", "error",
 		"-loop", "1", "-framerate", strconv.Itoa(enc.fps), "-i", still, "-i", src,
 		"-loop", "1", "-framerate", strconv.Itoa(enc.fps), "-i", mask, "-filter_complex", filter,
