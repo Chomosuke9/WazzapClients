@@ -216,11 +216,13 @@ func (b *Backend) cardVideo(post *model.Message, still string, area [4]float64, 
 	defer os.Remove(mask)
 	ctx, cancel := context.WithTimeout(b.ctx, 10*time.Minute)
 	defer cancel()
-	// The mask's alpha cuts the video's corners, showing the still's
+	// The video fills its place, cut around its middle as the still's
+	// picture is (under a quote or over a caption it's as wide as the
+	// bubble). The mask's alpha cuts its corners, showing the still's
 	// rounded ones under it.
-	filter := fmt.Sprintf("[0:v]scale=%d:%d,setsar=1[bg];[1:v]scale=%d:%d,setsar=1,format=rgba[v0];[2:v]format=gray[m];"+
+	filter := fmt.Sprintf("[0:v]scale=%d:%d,setsar=1[bg];[1:v]scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d,setsar=1,format=rgba[v0];[2:v]format=gray[m];"+
 		"[v0][m]alphamerge=shortest=1[v];[bg][v]overlay=%d:%d:shortest=1,"+cardOutFormat+"[out]",
-		cardVideoW, cardVideoH, w, h, x, y)
+		cardVideoW, cardVideoH, w, h, w, h, x, y)
 	cmd := exec.CommandContext(ctx, "ffmpeg", "-y", "-loglevel", "error",
 		"-loop", "1", "-framerate", strconv.Itoa(enc.fps), "-i", still, "-i", src,
 		"-loop", "1", "-framerate", strconv.Itoa(enc.fps), "-i", mask, "-filter_complex", filter,

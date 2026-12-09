@@ -27,8 +27,9 @@ import (
 // phones make it (wa/statusforward.go): 1080x1920, on a backdrop of the
 // post's color, the card 8/9 of the width across the middle, headed in
 // white by the channel's picture, name, follower count and mark, over the
-// post on the light doodle wallpaper: its text in a bubble as wide as the
-// card, its photo or video in a bubble as wide, or its sticker bare.
+// post on the light doodle wallpaper: a bubble as wide as the card holding,
+// as the post has them, "Forwarded" and the channel it came from, the post
+// it replies to, its photo or video and its text; or its sticker bare.
 // Measured on a phone's (3 px a dp). The picture's annotation says where
 // the card is; the viewer opens the channel from there (layoutCardLink).
 
@@ -45,6 +46,8 @@ var (
 	cardSecondary = rgb(0x667781)
 	cardLine      = rgb(0xe9edef)
 	cardMark      = rgb(0x8696a0)
+	cardQuoteBg   = rgb(0xf2f3f4)
+	cardFrom      = rgb(0x027eb5) // the channel a post was forwarded from
 )
 
 // cardPic is a decoded picture drawn on a card.
@@ -194,21 +197,7 @@ func (u *UI) drawShareCard(gtx C, m *model.Message, o *model.ChannelOrigin, pic,
 	var body part
 	var picAt image.Rectangle // the picture, in the body
 	pad := gtx.Dp(13)
-	switch {
-	case m.Media == model.MediaNone:
-		bg := gtx
-		bg.Constraints = layout.Constraints{Min: image.Pt(bubbleW, 0), Max: image.Pt(bubbleW, sz.Y/2)}
-		body = record(bg, func(gtx C) D {
-			txt := record(gtx, func(gtx C) D {
-				return layout.Inset{Left: 10, Right: 10, Top: 8, Bottom: 8}.Layout(gtx,
-					u.label(16, m.Text, cardName, labelOpts{weight: font.Medium, maxLines: 14}).Layout)
-			})
-			s := image.Pt(bubbleW, txt.size.Y)
-			fillRRect(gtx, image.Rectangle{Max: s}, min(gtx.Dp(14), s.Y/2), cardHead)
-			txt.at(gtx, 0, 0)
-			return D{Size: s}
-		})
-	case m.Media == model.MediaSticker:
+	if m.Media == model.MediaSticker {
 		pad = gtx.Dp(17)
 		box := gtx.Dp(120)
 		ps := image.Pt(box, box)
@@ -223,34 +212,8 @@ func (u *UI) drawShareCard(gtx C, m *model.Message, o *model.ChannelOrigin, pic,
 			}
 			return D{Size: image.Pt(box, box)}
 		})
-	default:
-		in := gtx.Dp(3)
-		inner := bubbleW - 2*in
-		ps := image.Pt(inner, inner*9/16)
-		if pic != nil {
-			ps = fitIn(pic.size, image.Pt(inner, sz.Y*9/20))
-		}
-		picAt = image.Rectangle{Min: image.Pt(in, in)}
-		picAt.Max = picAt.Min.Add(ps)
-		body = record(gtx, func(gtx C) D {
-			s := image.Pt(ps.X+2*in, ps.Y+2*in)
-			fillRRect(gtx, image.Rectangle{Max: s}, gtx.Dp(10), cardHead)
-			if pic != nil {
-				c := clip.UniformRRect(picAt, gtx.Dp(cardPicRadius)).Push(gtx.Ops)
-				paintCover(gtx, pic.op, pic.size, picAt)
-				c.Pop()
-			} else {
-				fillRRect(gtx, picAt, gtx.Dp(cardPicRadius), rgb(0xd1d7db))
-			}
-			if m.Media == model.MediaVideo || m.Media == model.MediaGIF {
-				c := picAt.Min.Add(picAt.Size().Div(2))
-				fillCircle(gtx, c, gtx.Dp(24), argb(0x000000, 0x90))
-				t := op.Offset(c.Sub(image.Pt(gtx.Dp(15), gtx.Dp(15)))).Push(gtx.Ops)
-				drawIcon(gtx, icPlayFill, 30, rgb(0xffffff))
-				t.Pop()
-			}
-			return D{Size: s}
-		})
+	} else {
+		body, picAt = u.cardBubble(gtx, m, o, pic, bubbleW, sz.Y)
 	}
 	bodyH := body.size.Y + 2*pad
 	card = image.Rectangle{Min: image.Pt((sz.X-cw)/2, (sz.Y-headH-bodyH)/2)}
@@ -275,17 +238,185 @@ func (u *UI) drawShareCard(gtx C, m *model.Message, o *model.ChannelOrigin, pic,
 	return card, picAt.Add(at)
 }
 
+// cardBubble is the bubble of a post that isn't a sticker, bubbleW wide
+// (or a tall picture's width): from the top, "Forwarded" and the channel
+// it came from, the post it replies to, its picture or video and its text,
+// whichever it has. picAt is where its picture is in it.
+func (u *UI) cardBubble(gtx C, m *model.Message, o *model.ChannelOrigin, pic *cardPic, bubbleW, maxH int) (body part, picAt image.Rectangle) {
+	in, padX := gtx.Dp(3), gtx.Dp(10)
+	type piece struct {
+		p    part
+		x, y int
+	}
+	var pieces []piece
+	y, prev := 0, "" // what the last piece was
+	// gaps[prev] is the room above a piece after prev ("" at the top).
+	add := func(kind string, p part, x int, gaps map[string]unit.Dp) {
+		y += gtx.Dp(gaps[prev])
+		pieces = append(pieces, piece{p, x, y})
+		y += p.size.Y
+		prev = kind
+	}
+	tg := gtx
+	tg.Constraints = layout.Constraints{Max: image.Pt(bubbleW-2*padX, maxH/2)}
+	// Only a channel's own post says it was forwarded: forwarded into a
+	// chat, it's the post the card is of.
+	if m.Forwarded && isChannelID(m.ChatID) {
+		add("fwd", record(tg, func(gtx C) D { return u.cardForwarded(gtx, m) }), padX, map[string]unit.Dp{"": 6})
+	}
+	if q := m.Quote; q != nil {
+		qg := gtx
+		qg.Constraints = layout.Exact(image.Pt(bubbleW-2*in, 0))
+		qg.Constraints.Max.Y = maxH / 4
+		add("quote", record(qg, func(gtx C) D { return u.cardQuote(gtx, q, cardChannelName(u, o)) }), in, map[string]unit.Dp{"": 3, "fwd": 4})
+	}
+	var txt part
+	if m.Text != "" {
+		lines := 14
+		if m.Media != model.MediaNone {
+			lines = 8 // under a picture
+		}
+		if m.Quote != nil {
+			lines -= 3
+		}
+		txt = record(tg, u.label(16, m.Text, cardName, labelOpts{weight: font.Medium, maxLines: lines}).Layout)
+	}
+	wide := prev != "" || m.Text != ""
+	bw := bubbleW
+	if m.Media != model.MediaNone {
+		inner := bubbleW - 2*in
+		ps := image.Pt(inner, inner*9/16)
+		switch {
+		case pic == nil:
+		case wide:
+			// Under a quote or over a caption the picture is as wide as
+			// the bubble, cut to leave them room, as phones draw it.
+			maxPic := max(maxH/4, min(maxH*9/20, maxH*13/20-y-txt.size.Y))
+			ps = image.Pt(inner, min(max(1, inner*pic.size.Y/max(1, pic.size.X)), maxPic))
+		default:
+			ps = fitIn(pic.size, image.Pt(inner, maxH*9/20))
+			bw = ps.X + 2*in // a tall picture's bubble is as narrow
+		}
+		pr := image.Rectangle{Max: ps}
+		add("pic", record(gtx, func(gtx C) D {
+			if pic != nil {
+				c := clip.UniformRRect(pr, gtx.Dp(cardPicRadius)).Push(gtx.Ops)
+				paintCover(gtx, pic.op, pic.size, pr)
+				c.Pop()
+			} else {
+				fillRRect(gtx, pr, gtx.Dp(cardPicRadius), rgb(0xd1d7db))
+			}
+			if m.Media == model.MediaVideo || m.Media == model.MediaGIF {
+				c := pr.Size().Div(2)
+				fillCircle(gtx, c, gtx.Dp(24), argb(0x000000, 0x90))
+				t := op.Offset(c.Sub(image.Pt(gtx.Dp(15), gtx.Dp(15)))).Push(gtx.Ops)
+				drawIcon(gtx, icPlayFill, 30, rgb(0xffffff))
+				t.Pop()
+			}
+			return D{Size: ps}
+		}), (bw-ps.X)/2, map[string]unit.Dp{"": 3, "fwd": 4, "quote": 3})
+		picAt = image.Rectangle{Min: image.Pt(pieces[len(pieces)-1].x, pieces[len(pieces)-1].y)}
+		picAt.Max = picAt.Min.Add(ps)
+	}
+	if m.Text != "" {
+		add("text", txt, padX, map[string]unit.Dp{"": 8, "fwd": 2, "quote": 5, "pic": 6})
+	}
+	y += gtx.Dp(map[string]unit.Dp{"text": 8, "fwd": 6}[prev])
+	if prev == "pic" || prev == "quote" {
+		y += in
+	}
+	if prev == "text" && len(pieces) > 1 {
+		y -= gtx.Dp(2) // phones leave less under a caption
+	}
+	s := image.Pt(bw, y)
+	r := gtx.Dp(10)
+	if len(pieces) == 1 && prev == "text" {
+		r = min(gtx.Dp(14), s.Y/2) // a text post alone
+	}
+	body = record(gtx, func(gtx C) D {
+		fillRRect(gtx, image.Rectangle{Max: s}, r, cardHead)
+		for _, p := range pieces {
+			p.p.at(gtx, p.x, p.y)
+		}
+		return D{Size: s}
+	})
+	return body, picAt
+}
+
+// cardForwarded is "Forwarded" over a channel's post that was, and the
+// name of the channel it came from.
+func (u *UI) cardForwarded(gtx C, m *model.Message) D {
+	ic, txt := icForwardOne, "Forwarded"
+	if m.ForwardedMany {
+		ic, txt = icForward, "Forwarded many times"
+	}
+	row := func(gtx C) D {
+		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+			layout.Rigid(iconW(ic, 18, cardSecondary)),
+			layout.Rigid(layout.Spacer{Width: 4}.Layout),
+			layout.Rigid(u.label(15, txt, cardSecondary, labelOpts{italic: true, maxLines: 1}).Layout),
+		)
+	}
+	name := ""
+	if f := m.FromChannel; f != nil {
+		name = first(f.Name, u.channelName(f.ID))
+	}
+	if name == "" {
+		return row(gtx)
+	}
+	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+		layout.Rigid(row),
+		layout.Rigid(u.label(16, name, cardFrom, labelOpts{maxLines: 1}).Layout),
+	)
+}
+
+// cardQuote is the post a channel's post replies to, as wide as gtx
+// allows: always the channel's own, so headed by its name in black.
+func (u *UI) cardQuote(gtx C, q *model.Quote, name string) D {
+	_, txt := u.quoteTexts(q)
+	w := gtx.Constraints.Max.X
+	c := record(gtx, func(gtx C) D {
+		return layout.Inset{Left: 12, Right: 10, Top: 5, Bottom: 6}.Layout(gtx, func(gtx C) D {
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+				layout.Rigid(u.label(15.5, name, cardName, labelOpts{weight: font.Medium, maxLines: 1}).Layout),
+				layout.Rigid(func(gtx C) D {
+					var children []layout.FlexChild
+					if ic := mediaIcon(q.Media); ic != nil {
+						children = append(children, layout.Rigid(func(gtx C) D {
+							return layout.Inset{Right: 4}.Layout(gtx, iconW(ic, 18, cardSecondary))
+						}))
+					}
+					children = append(children, layout.Flexed(1, u.label(15.5, plainText(txt), cardSecondary, labelOpts{maxLines: 3}).Layout))
+					return layout.Flex{Alignment: layout.Middle}.Layout(gtx, children...)
+				}),
+			)
+		})
+	})
+	s := image.Pt(w, c.size.Y)
+	cl := clip.UniformRRect(image.Rectangle{Max: s}, gtx.Dp(7)).Push(gtx.Ops)
+	fillRect(gtx, image.Rectangle{Max: s}, cardQuoteBg)
+	fillRect(gtx, image.Rect(0, 0, gtx.Dp(3), s.Y), cardName)
+	cl.Pop()
+	c.at(gtx, 0, 0)
+	return D{Size: s}
+}
+
+// cardChannelName is the name the card's head gives the channel.
+func cardChannelName(u *UI, o *model.ChannelOrigin) string {
+	name := o.Name
+	if ch := u.channelByID(o.ID); ch != nil {
+		name = first(name, ch.Name)
+	}
+	return first(name, "Channel")
+}
+
 // cardHead is the card's head: the channel's picture, name and follower
 // count, and the channels mark on the right.
 func (u *UI) cardHead(gtx C, o *model.ChannelOrigin, avatar *cardPic, r image.Rectangle) {
-	name, sub := o.Name, "Channel"
-	if ch := u.channelByID(o.ID); ch != nil {
-		name = first(name, ch.Name)
-		if ch.Followers > 0 {
-			sub = followers(ch.Followers)
-		}
+	name, sub := cardChannelName(u, o), "Channel"
+	if ch := u.channelByID(o.ID); ch != nil && ch.Followers > 0 {
+		sub = followers(ch.Followers)
 	}
-	name = first(name, "Channel")
 	hg := gtx
 	hg.Constraints = layout.Exact(r.Size())
 	t := op.Offset(r.Min).Push(gtx.Ops)
