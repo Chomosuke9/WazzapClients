@@ -1012,6 +1012,15 @@ type Member struct {
 	// Admin is set for SuperAdmin too, who is usually who made the group.
 	Admin, SuperAdmin bool
 	Me                bool
+	// Label is the member tag they gave themselves in the group ("QA"),
+	// shown under their name; "" for none.
+	Label string
+	// HideAdmin is set when an admin turned off Show admin tag in chat:
+	// their messages get no Admin pill.
+	HideAdmin bool `json:",omitempty"`
+	// AltID is their other ID (the phone number's JID beside a LID), which
+	// their messages may carry as SenderID instead of ID.
+	AltID string `json:",omitempty"`
 }
 
 // ChatInfo is what the contact or group info panel shows.
@@ -1039,6 +1048,10 @@ type ChatInfo struct {
 	// members, and Approval that they approve who joins.
 	Announce, Locked    bool
 	AdminsAdd, Approval bool
+	// AdminsShare means only admins may share the group's recent messages
+	// with people they add (Send message history off). ShareKnown says
+	// whether the group's node said either way.
+	AdminsShare, ShareKnown bool
 	// LimitSharing is WhatsApp's Advanced chat privacy: nobody in the chat
 	// may export it or have its media saved to their phone automatically.
 	// LimitSharingSet is when it last changed (zero when never seen).
@@ -1501,6 +1514,8 @@ type LabelEvent struct {
 	ChatID  string
 	Members []string
 	Label   string
+	// HideAdmin: they turned off Show admin tag in chat.
+	HideAdmin bool
 }
 
 // InfoEvent reports that the info panel details of a chat changed.
@@ -1704,6 +1719,9 @@ const (
 	GroupAddMode
 	// GroupApproval makes admins approve new members (On), or not.
 	GroupApproval
+	// GroupShareMode lets only admins send the group's message history to
+	// people they add (On), or everyone.
+	GroupShareMode
 	// GroupName renames the group to Text.
 	GroupName
 	// GroupPhoto sets the group's picture to Photo (nil removes it).
@@ -1711,7 +1729,14 @@ const (
 	// GroupReactions sets the group's default reactions to Reactions (up
 	// to six emoji; none brings WhatsApp's back).
 	GroupReactions
+	// GroupMemberLabel sets your own member tag in the group to Text (at
+	// most MemberLabelMax characters; "" removes it). Any member may.
+	GroupMemberLabel
 )
+
+// MemberLabelMax is how many characters a member tag takes, as WhatsApp's
+// clients count them.
+const MemberLabelMax = 30
 
 // GroupRequest is a change to a group you administer (Backend.ManageGroup).
 type GroupRequest struct {
@@ -1729,6 +1754,9 @@ type GroupRequest struct {
 	Photo []byte
 	// Reactions are the emoji of GroupReactions.
 	Reactions []string
+	// HideAdmin, for GroupMemberLabel, turns off Show admin tag in chat:
+	// your messages show no Admin pill.
+	HideAdmin bool
 	// ShareHistory, for GroupAdd, shares the group's recent messages with
 	// the people added (up to 100 from the last 14 days).
 	ShareHistory bool
@@ -1752,6 +1780,9 @@ type GroupEvent struct {
 	// Members is what happened to each member, for GroupAdd,
 	// GroupRemove, GroupPromote and GroupDemote.
 	Members []MemberResult
+	// Note is said with the result: for GroupAdd with ShareHistory, why
+	// the recent messages weren't shared, though the people were added.
+	Note string
 }
 
 // MemberResult is what a GroupRequest did to one member.

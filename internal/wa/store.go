@@ -162,6 +162,8 @@ CREATE TABLE IF NOT EXISTS wz_member_labels (
 	member TEXT NOT NULL,             -- participant, canonical (usually a LID)
 	label  TEXT NOT NULL DEFAULT '',  -- '' once they removed it
 	ts     INTEGER NOT NULL DEFAULT 0, -- Unix seconds it was set
+	hide_admin INTEGER NOT NULL DEFAULT 0, -- 1: their Admin pill is off (showAdminBadge false)
+	hide_ts    INTEGER NOT NULL DEFAULT 0, -- Unix seconds of the change that set hide_admin
 	PRIMARY KEY (chat, member)
 );
 `
@@ -227,6 +229,8 @@ var migrations = []string{
 	// (waiting.go); 0 once it has its content.
 	`ALTER TABLE wz_messages ADD COLUMN restricted INTEGER NOT NULL DEFAULT 0`,
 	`CREATE INDEX IF NOT EXISTS wz_messages_restricted ON wz_messages (chat, ts) WHERE restricted = 1`,
+	`ALTER TABLE wz_member_labels ADD COLUMN hide_admin INTEGER NOT NULL DEFAULT 0`, // labels.go
+	`ALTER TABLE wz_member_labels ADD COLUMN hide_ts INTEGER NOT NULL DEFAULT 0`,    // labels.go
 }
 
 func (s *msgStore) init(ctx context.Context) error {
@@ -325,7 +329,7 @@ func (s *msgStore) wipe(ctx context.Context, keep ...string) error {
 		DELETE FROM wz_sticker_packs; DELETE FROM wz_pack_stickers;
 		DELETE FROM wz_edits; DELETE FROM wz_votes; DELETE FROM wz_transcripts; DELETE FROM wz_translations; DELETE FROM wz_reactions; DELETE FROM wz_sticker_reacts; DELETE FROM wz_comments; DELETE FROM wz_snippets;
 		DELETE FROM wz_receipts; DELETE FROM wz_status_replies; DELETE FROM wz_status_mentions;
-		DELETE FROM wz_scheduled; DELETE FROM wz_reveal_keys;`)
+		DELETE FROM wz_scheduled; DELETE FROM wz_reveal_keys; DELETE FROM wz_member_labels;`)
 	if err != nil {
 		return err
 	}

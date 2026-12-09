@@ -24,6 +24,9 @@ import (
 // infoState is the contact / group info panel beside a conversation.
 type infoState struct {
 	open bool
+	// stale: data is read again once the events being applied are
+	// through (a history sync's tags come as a LabelEvent each).
+	stale bool
 	// from is the open chat the panel belongs to; chatID is whose details
 	// it shows: the chat itself, or a group member.
 	from, chatID string
@@ -242,16 +245,17 @@ func (u *UI) infoRows(gtx C, c *model.Chat, info *model.ChatInfo) []layout.Widge
 	if !info.IsGroup {
 		return u.contactRows(gtx, c, info)
 	}
+	// The sections follow WhatsApp Web's: the group, its community, its
+	// description, its members, Media, Settings, the chat's privacy, other
+	// groups, the chat's actions and leaving it.
+	cm := u.inCommunity[c.ID]
 	rows := []layout.Widget{
 		func(gtx C) D { return u.infoProfile(gtx, c, info) },
 	}
-	if info.IsGroup || info.About != "" {
-		rows = append(rows, func(gtx C) D { return u.infoAbout(gtx, c, info) })
+	if cm != nil {
+		rows = append(rows, u.infoDivider(0, 0), u.infoCommunityRow(cm), u.infoDivider(0, 12))
 	}
-	rows = append(rows, u.infoDivider(0, 8),
-		func(gtx C) D { return u.infoMedia(gtx, info) },
-		u.infoDivider(12.2, 6),
-	)
+	rows = append(rows, func(gtx C) D { return u.infoAbout(gtx, c, info) })
 	item := u.infoItem
 	u.infoChatActions(gtx, c, info)
 	if u.btn("info:similar").Clicked(gtx) {
@@ -263,49 +267,15 @@ func (u *UI) infoRows(gtx C, c *model.Chat, info *model.ChatInfo) []layout.Widge
 		}
 		u.openNewGroup(members)
 	}
-	disappearing := "Off"
-	if d := info.Disappearing; d > 0 {
-		disappearing = durationLabel(d)
-	}
-	rows = append(rows,
-		item("starred", listItem{ic: icStar, title: "Starred messages"}),
-		u.infoNotifRow(c, "All messages"),
-		item("reactions", listItem{ic: icThumbUp, title: "Group reactions"}),
-		item("theme", listItem{ic: icPalette, title: "Chat theme"}),
-		item("encryption", listItem{ic: icLockOutline, title: "Encryption", sub: "Messages are end-to-end encrypted. Click to learn more."}),
-		item("disappearing", listItem{glyph: disappearingIcon, title: "Disappearing messages", sub: disappearing}),
-		item("privacy", listItem{ic: icShield, title: "Restricted chat", sub: onOff(info.LimitSharing)}),
-		u.infoTranscriptRow(c.ID),
-		u.infoTranslateRow(c.ID),
-	)
 	admin := u.isAdminIn(info)
-	if admin {
-		rows = append(rows, item("perms", listItem{ic: icSettings, title: "Group permissions"}))
-	}
-	if u.extendedMentions && !c.Left {
-		rows = append(rows, item("mentions", listItem{ic: icGroups, title: "Custom mentions", sub: customMentionCount(u.customMentionsOf(c.ID))}))
-	}
-	rows = append(rows, u.infoDivider(12, 3.2))
-	if u.inCommunity[c.ID] == nil {
-		rows = append(rows, func(gtx C) D {
-			return u.infoCircleRow(gtx, "community", func(gtx C) D {
-				return roundedSquare(gtx, 52, 12, p.ChipActive, icGroupsFill, 32, p.Green)
-			}, listItem{title: "Add group to a community", sub: "Bring members together in topic-based groups",
-				trailing: func(gtx C) D { return layout.Inset{Right: 27}.Layout(gtx, iconW(icChevronRight, 24, p.TextSecondary)) }}, 107)
-		})
-	}
-	rows = append(rows,
-		item("similar", listItem{ic: icGroupAdd, title: "Create a similar group", sub: "Start with the same members. You can add or remove people."}),
-		func(gtx C) D { return u.infoMembersHeader(gtx, info) },
-	)
+
+	// Members.
+	rows = append(rows, func(gtx C) D { return u.infoMembersHeader(gtx, info) })
 	if chat := u.chatByID(c.ID); chat != nil && u.canAddMembers(chat) {
 		rows = append(rows, u.greenAction("add", icPersonAddFill, "Add member", false))
 	}
 	if admin {
-		rows = append(rows,
-			u.greenAction("link", icLink, "Invite to group via link", false),
-			u.greenAction("email", icMail, "Invite to group via email", true),
-		)
+		rows = append(rows, u.greenAction("email", icMail, "Invite to group via email", true))
 	}
 	members := info.Members
 	if u.info.memberSearch {
@@ -334,21 +304,94 @@ func (u *UI) infoRows(gtx C, c *model.Chat, info *model.ChatInfo) []layout.Widge
 	}
 	rows = append(rows,
 		func(gtx C) D { return layout.Spacer{Height: 1}.Layout(gtx) },
-		u.infoRow("changes", listItem{ic: icList, title: "See member changes"}, func() { u.openInfoSub(infoChanges) }),
+		func(gtx C) D {
+			return u.infoCircleRow(gtx, "changes", func(gtx C) D {
+				px := gtx.Dp(52)
+				fillCircle(gtx, image.Pt(px/2, px/2), px/2, p.Hover)
+				return centerIn(gtx, px, iconW(icList, 26, p.IconStrong))
+			}, listItem{title: "View member changes"}, 77)
+		},
+		u.infoDivider(12, 0),
+	)
+	if u.btn("info:changes").Clicked(gtx) {
+		u.openInfoSub(infoChanges)
+	}
+
+	// Media.
+	rows = append(rows,
+		u.infoSection("Media", false),
+		func(gtx C) D { return u.infoMedia(gtx, info) },
+		item("starred", listItem{ic: icStar, title: "Starred messages"}),
+		u.infoDivider(6, 0),
+	)
+
+	// Settings, with the app's own after WhatsApp's.
+	rows = append(rows, u.infoSection("Settings", false))
+	if admin {
+		rows = append(rows, item("perms", listItem{ic: icSettings, title: "Group permissions", sub: "Manage group, member and admin controls"}))
+	}
+	rows = append(rows,
+		u.infoNotifRow(c, "All messages"),
+		item("theme", listItem{ic: icPalette, title: "Chat theme"}),
+		item("reactions", listItem{ic: icThumbUp, title: "Group reactions"}),
+		u.infoTranscriptRow(c.ID),
+		u.infoTranslateRow(c.ID),
+	)
+	if u.extendedMentions && !c.Left {
+		rows = append(rows, item("mentions", listItem{ic: icGroups, title: "Custom mentions", sub: customMentionCount(u.customMentionsOf(c.ID))}))
+	}
+
+	// The chat's privacy.
+	disappearing := "Off"
+	if d := info.Disappearing; d > 0 {
+		disappearing = durationLabel(d)
+	}
+	// WhatsApp Web calls the setting Advanced chat privacy while it's on
+	// and Restricted chat while it's off.
+	privacy := "Restricted chat"
+	if info.LimitSharing {
+		privacy = "Advanced chat privacy"
+	}
+	rows = append(rows,
+		u.infoDivider(6, 6),
+		item("disappearing", listItem{glyph: disappearingIcon, title: "Disappearing messages", sub: disappearing}),
+		item("privacy", listItem{ic: icShield, title: privacy, sub: onOff(info.LimitSharing)}),
+		item("encryption", listItem{ic: icLockOutline, title: "Encryption", sub: "Messages are end-to-end encrypted. Click to learn more."}),
+		u.infoDivider(6, 6),
+	)
+	if cm == nil {
+		rows = append(rows, item("community", listItem{ic: icGroups, title: "Add group to community", sub: "Bring members together in topic-based groups"}))
+	}
+	rows = append(rows,
+		item("similar", listItem{ic: icGroupAdd, title: "Create a similar group", sub: "Start with the same members. You can add or remove people."}),
 	)
 	// Actions on the chat need it in the chat list.
 	if chat := u.chatByID(c.ID); chat != nil {
 		id, name := chat.ID, info.Name
+		rows = append(rows,
+			u.infoDivider(6, 6),
+			u.infoFavRow(chat),
+			u.infoRow("list", listItem{ic: icAddToList, title: "Add to list"}, func() { u.openListsMenu(chat) }),
+		)
+		if !info.LimitSharing {
+			// Advanced chat privacy keeps a chat from being exported.
+			rows = append(rows, u.infoRow("export", listItem{ic: icDownload, title: "Export chat"}, func() { u.exportChat(id) }))
+		}
+		rows = append(rows,
+			u.infoRow("clear", listItem{ic: icClear, title: "Clear chat", danger: true}, func() { u.confirmClearChat(id) }),
+			u.infoDivider(6, 6),
+		)
+		if cm != nil && admin {
+			rows = append(rows, u.infoRow("uncommunity", listItem{ic: icLogout, title: "Remove from community", danger: true}, func() {
+				u.inform("Remove from community", "This app can't remove groups from communities yet. "+
+					"Do it from WhatsApp on your phone.")
+			}))
+		}
 		exit := u.infoRow("exit", listItem{ic: icLogout, title: "Exit group", danger: true}, func() { u.confirmExitGroup(id, name) })
 		if chat.Left {
 			exit = u.infoRow("delete", listItem{ic: icDelete, title: "Delete group", danger: true}, func() { u.confirmDeleteGroup(id, name) })
 		}
-		rows = append(rows,
-			u.infoFavRow(chat),
-			u.infoRow("list", listItem{ic: icAddToList, title: "Add to list"}, func() { u.openListsMenu(chat) }),
-			u.infoRow("clear", listItem{ic: icClear, title: "Clear chat", danger: true}, func() { u.confirmClearChat(id) }),
-			exit,
-		)
+		rows = append(rows, exit)
 	}
 	rows = append(rows, u.infoRow("report", listItem{ic: icThumbDown, title: "Report group", danger: true}, u.reportUnsupported))
 	if !info.Created.IsZero() {
@@ -356,13 +399,36 @@ func (u *UI) infoRows(gtx C, c *model.Chat, info *model.ChatInfo) []layout.Widge
 		if info.CreatedBy != "" {
 			by = " by " + info.CreatedBy
 		}
-		txt := "Group created" + by + ", on " + info.Created.Format("02/01/2006") + " at " + info.Created.Format("15:04")
+		txt := "Group created" + by + ", on " + info.Created.Format("2/1/2006") + " at " + info.Created.Format("15:04")
 		rows = append(rows, func(gtx C) D {
 			return layout.Inset{Left: infoPadX, Right: 24, Top: 15.5, Bottom: 40}.Layout(gtx,
 				u.label(15, txt, p.TextSecondary, labelOpts{maxLines: 2}).Layout)
 		})
 	}
 	return rows
+}
+
+// infoCommunityRow is the community a group belongs to, under its name: the
+// community's picture, its name and how many of its groups you're in. It
+// opens the community's announcements.
+func (u *UI) infoCommunityRow(cm *model.Community) layout.Widget {
+	return func(gtx C) D {
+		b := u.btn("info:incommunity")
+		if b.Clicked(gtx) {
+			if ch := u.chatByID(cm.Announcements); ch != nil {
+				u.open(ch)
+			} else {
+				u.setPage(pageCommunities)
+			}
+		}
+		groups := fmt.Sprintf("Community · %d Groups", len(cm.Groups))
+		if len(cm.Groups) == 1 {
+			groups = "Community · 1 Group"
+		}
+		return u.infoCircleRow(gtx, "incommunity", func(gtx C) D {
+			return u.avatarOf(gtx, cm.ID, avatarCommunity, 52)
+		}, listItem{title: cm.Name, sub: groups}, 92)
+	}
 }
 
 // infoRow is one of the taller rows at the bottom of an info panel. run
@@ -381,9 +447,9 @@ func (u *UI) infoRow(key string, it listItem, run func()) layout.Widget {
 
 // infoFavRow adds the chat to favourites or takes it out.
 func (u *UI) infoFavRow(chat *model.Chat) layout.Widget {
-	title := "Add to Favourites"
+	title := "Add to favourites" // WhatsApp Web's info panel spells it so
 	if chat.Favorite {
-		title = "Remove from Favourites"
+		title = "Remove from favourites"
 	}
 	id, fav := chat.ID, chat.Favorite
 	return u.infoRow("fav", listItem{ic: icHeart, title: title}, func() { u.backend.SetFavorite(id, !fav) })
@@ -396,14 +462,9 @@ func (u *UI) infoNotifRow(c *model.Chat, unmuted string) layout.Widget {
 	if c.Muted {
 		sub, ic = muteStatus(c), icMuted
 	}
+	// infoChatActions reads its clicks, even while it's scrolled away.
 	return func(gtx C) D {
-		b := u.btn("info:notif")
-		if b.Clicked(gtx) {
-			if chat := u.chatByID(c.ID); chat != nil {
-				u.openMuteMenu(chat)
-			}
-		}
-		return u.layoutListItem(gtx, b, listItem{ic: ic, title: "Notification settings", sub: sub}, infoGeom)
+		return u.layoutListItem(gtx, u.btn("info:notif"), listItem{ic: ic, title: "Notification settings", sub: sub}, infoGeom)
 	}
 }
 
@@ -478,15 +539,16 @@ func (u *UI) infoProfile(gtx C, c *model.Chat, info *model.ChatInfo) D {
 		if n == 1 {
 			members = "1 member"
 		}
-		sub = func(gtx C) D {
-			return layout.Flex{Alignment: layout.Baseline}.Layout(gtx,
-				layout.Rigid(u.label(16.8, "Group · ", p.TextSecondary).Layout),
-				layout.Rigid(u.label(16.8, members, p.Green, labelOpts{weight: font.SemiBold}).Layout),
-			)
+		// "Group · 69 members", or "Group in <community> · 69 members",
+		// all grey, as WhatsApp Web writes it.
+		txt := "Group"
+		if cm := u.inCommunity[c.ID]; cm != nil && cm.Name != "" {
+			txt = "Group in " + cm.Name
 		}
-		if n == 0 {
-			sub = u.label(16.8, "Group", p.TextSecondary).Layout
+		if n > 0 {
+			txt += " · " + members
 		}
+		sub = u.label(16.8, txt, p.TextSecondary, labelOpts{maxLines: 1}).Layout
 	} else {
 		sub = u.contactSubtitle(c, info)
 	}
@@ -503,7 +565,12 @@ func (u *UI) infoProfile(gtx C, c *model.Chat, info *model.ChatInfo) D {
 	case c.Self:
 		actions = []action{{"search", icSearch, "Search"}} // nobody to call
 	case info.IsGroup:
-		actions = []action{{"voice", icCallLine, "Voice"}, {"status", icAddCircle, "Status"}, {"add", icPersonAdd, "Add"}, {"search", icSearch, "Search"}}
+		// WhatsApp Web's Share (the invite link, which only admins get) and
+		// Search, then the app's own Status (a group status update).
+		if u.isAdminIn(info) {
+			actions = append(actions, action{"share", icShare, "Share"})
+		}
+		actions = append(actions, action{"search", icSearch, "Search"}, action{"status", icAddCircle, "Status"})
 	default:
 		actions = []action{{"voice", icCallLine, "Voice"}, {"video", icVideoLine, "Video"}, {"search", icSearch, "Search"}}
 	}
@@ -511,7 +578,11 @@ func (u *UI) infoProfile(gtx C, c *model.Chat, info *model.ChatInfo) D {
 		u.openDirect(c.ID, info.Name)
 	}
 	if u.btn("info-action:share").Clicked(gtx) {
-		u.openShareContact(c.ID)
+		if info.IsGroup {
+			u.openInviteLink(c.ID)
+		} else {
+			u.openShareContact(c.ID)
+		}
 	}
 	if info.IsGroup && u.btn("info-action:status").Clicked(gtx) {
 		u.openGroupStatus(c.ID)
@@ -521,13 +592,6 @@ func (u *UI) infoProfile(gtx C, c *model.Chat, info *model.ChatInfo) D {
 	}
 	if u.btn("info-action:voice").Clicked(gtx) || u.btn("info-action:video").Clicked(gtx) {
 		u.callsUnsupported()
-	}
-	if u.btn("info-action:add").Clicked(gtx) {
-		if chat := u.chatByID(c.ID); chat != nil && u.canAddMembers(chat) {
-			u.openAddMembers(chat)
-		} else {
-			u.inform("Only admins can add members", "Only group admins can add people to this group.")
-		}
 	}
 
 	photo := u.btn("info:photo")
@@ -689,10 +753,7 @@ func (u *UI) infoAbout(gtx C, c *model.Chat, info *model.ChatInfo) D {
 // infoMedia is the "Media, links and docs" row with the newest pictures.
 func (u *UI) infoMedia(gtx C, info *model.ChatInfo) D {
 	p := u.pal
-	media := &u.info.media
-	if u.btn("info:media").Clicked(gtx) {
-		u.openInfoSub(infoGallery)
-	}
+	media := &u.info.media // its clicks: infoChatActions
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(func(gtx C) D {
 			return u.layoutListItem(gtx, u.btn("info:media"), listItem{ic: icPermMedia, title: "Media, links and docs",
@@ -795,8 +856,8 @@ func (u *UI) infoMember(gtx C, m model.Member) D {
 		role = u.pill(txt, 12.3, false)
 	}
 	switch phone := memberSub(m); {
-	case m.Me || phone != "":
-		it.content = u.memberLines(title, m.Me, phone, role)
+	case m.Me || phone != "" || m.Label != "":
+		it.content = u.memberLines(title, m.Me, m.Label, phone, role)
 	case role != nil:
 		it.trailing = func(gtx C) D { return layout.Inset{Right: memberPadRight}.Layout(gtx, role) }
 	}
@@ -808,8 +869,12 @@ func (u *UI) infoMember(gtx C, m model.Member) D {
 	it.glyph = func(gtx C, col color.NRGBA) D { return u.memberAvatar(gtx, m) }
 	key := "member:" + m.ID
 	c := u.btn(key)
-	if c.Clicked(gtx) && !m.Me {
-		u.openContact(m.ID, title)
+	if c.Clicked(gtx) {
+		if m.Me {
+			u.openMemberTag(u.info.chatID, m.Label) // its "Add member tag"
+		} else {
+			u.openContact(m.ID, title)
+		}
 	}
 	t := u.memberStatus(m)
 	ring := u.btn("memberring:" + m.ID)
@@ -833,10 +898,11 @@ func (u *UI) infoMember(gtx C, m model.Member) D {
 const memberPadRight = 17
 
 // memberLines is a member's two lines, like WhatsApp: their name and role
-// (nil for none), then on your own row a green prompt, and on the right the
-// number of someone you haven't saved. Each side of a line gets the room the
-// other leaves, so a long name still fits above a number.
-func (u *UI) memberLines(title string, me bool, phone string, role layout.Widget) layout.Widget {
+// (nil for none), then their member tag (on your own row a green prompt to
+// add one) and, on the right, the number of someone you haven't saved. Each
+// side of a line gets the room the other leaves, so a long name still fits
+// above a number.
+func (u *UI) memberLines(title string, me bool, tag, phone string, role layout.Widget) layout.Widget {
 	p := u.pal
 	line := func(left, right layout.Widget) layout.Widget {
 		return func(gtx C) D {
@@ -857,7 +923,10 @@ func (u *UI) memberLines(title string, me bool, phone string, role layout.Widget
 		}
 	}
 	under := func(gtx C) D { return D{} }
-	if me {
+	switch {
+	case tag != "":
+		under = u.label(14.5, tag, p.TextSecondary, labelOpts{maxLines: 1}).Layout
+	case me:
 		under = u.label(14.5, "Add member tag", p.Green, labelOpts{weight: font.SemiBold, maxLines: 1}).Layout
 	}
 	var number layout.Widget

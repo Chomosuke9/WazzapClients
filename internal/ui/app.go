@@ -185,6 +185,8 @@ type UI struct {
 	chatLock chatLockState
 	// pollAdd is the dialog that adds an option to a poll (polladd.go).
 	pollAdd pollAddState
+	// memberTag is the Add member tag dialog (membertag.go).
+	memberTag memberTagState
 
 	// Overlays: context menu, modal dialog, emoji picker, media viewer, toast.
 	ctx                     ctxMenu
@@ -341,6 +343,7 @@ type UI struct {
 		pins                 pinState        // the pinned banner's messages
 		members              *model.ChatInfo // group members for @mentions
 		membersFor           string
+		admins               adminCache // members' admin pills (membertag.go)
 		// mentionHits' answer for one query.
 		hitsKey mentionHitsKey
 		hits    []model.Member
@@ -1456,6 +1459,7 @@ func (u *UI) applyEvents() {
 		case model.InfoEvent:
 			if u.conv.membersFor == e.ChatID {
 				u.conv.membersFor = ""
+				u.conv.admins = adminCache{} // a backend may hand out the same info, changed
 			}
 			if u.info.open && u.info.chatID == e.ChatID {
 				u.info.data = u.backend.Info(e.ChatID)
@@ -1488,6 +1492,16 @@ func (u *UI) applyEvents() {
 	}
 	if u.listsStale {
 		u.loadLists()
+	}
+	if u.memberTag.stale {
+		u.memberTag.stale = false
+		u.memberTagSync(u.memberTag.chatID)
+	}
+	if u.info.stale { // once for a batch of LabelEvents
+		u.info.stale = false
+		if u.info.open {
+			u.info.data = u.backend.Info(u.info.chatID)
+		}
 	}
 }
 
@@ -1712,6 +1726,9 @@ func (u *UI) applyReceipt(e model.ReceiptEvent) {
 // translating (-ochat work), "translate" a chat's translation dialog,
 // "translatepick" its list of languages, "translateinfo" its row in the
 // chat's info and "translatesettings" the settings.
+// "membertag" opens the Add member tag dialog (-ochat work),
+// "membertagtyped" it with a tag typed, and "membertaginfo" the group's
+// info with its members' tags.
 // "graywarning" opens the acknowledgment for Keep deleted messages.
 // Menus open at (x, y) px in content coordinates.
 func (u *UI) ShowOverlay(name string, x, y int) {
@@ -2573,6 +2590,22 @@ func (u *UI) ShowOverlay(name string, x, y int) {
 				u.status.viewer.paused = true
 				u.status.viewer.anim.snap(true)
 			}
+		}
+	case "membertag", "membertagtyped", "membertaginfo":
+		// Your member tag in a group (-ochat work): its dialog, empty or with
+		// a tag typed, and the member list with the tags.
+		switch name {
+		case "membertaginfo":
+			u.openInfo(u.selected.ID)
+			u.info.anim.snap(true)
+			u.info.list.Position = layout.Position{First: 5} // the members
+			u.applyEvents()
+		default:
+			u.openMemberTag(u.selected.ID, "")
+			if name == "membertagtyped" {
+				u.memberTag.ed.SetText("test")
+			}
+			u.dialog.anim.snap(true)
 		}
 	case "translated", "translate", "translatepick", "translateinfo", "translatesettings":
 		u.demoTranslations()

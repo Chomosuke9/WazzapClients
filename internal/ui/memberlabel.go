@@ -7,8 +7,10 @@ import (
 
 	"gioui.org/font"
 	"gioui.org/op"
+	"gioui.org/unit"
 
 	"github.com/chomosuke9/wazzapclients/internal/model"
+	"github.com/chomosuke9/wazzapclients/internal/ui/icon"
 )
 
 // senderColor is the color of a member's name in a chat, the same on their
@@ -25,8 +27,9 @@ func (u *UI) senderColor(chat, id, name string) color.NRGBA {
 
 // layoutSenderName draws a group message's sender: their name in their
 // color and, beside it, the label they gave themselves in the group, in a
-// pill of that color, like WhatsApp. The label keeps its width and the name
-// is cut short when both don't fit.
+// pill of that color, like WhatsApp, then an amber "Admin" pill when they
+// administer the group (adminBadge). The pills keep their width and the
+// name is cut short when they don't all fit.
 //
 // Measured on WhatsApp for Android: the label's caps are 0.85 of the
 // name's and share its baseline, and the pill reaches 14 dp above that
@@ -35,30 +38,75 @@ func (u *UI) senderColor(chat, id, name string) color.NRGBA {
 func (u *UI) layoutSenderName(gtx C, m *model.Message, bg color.NRGBA) D {
 	col := u.senderColor(m.ChatID, m.SenderID, m.Sender)
 	nameStyle := u.label(13, m.Sender, col, labelOpts{weight: font.SemiBold, maxLines: 1})
-	if m.SenderLabel == "" {
+	admin := u.senderAdmin(m)
+	if m.SenderLabel == "" && !admin {
 		return nameStyle.Layout(gtx)
 	}
-	labelCol, pillCol, rimCol := u.labelColors(col, bg)
-	gap, padX := gtx.Dp(3), gtx.Dp(5.5)
+	gap := gtx.Dp(3)
 	above, below := gtx.Dp(13), gtx.Dp(3.5)
 
-	lgtx := gtx
-	lgtx.Constraints.Min = image.Point{}
-	lgtx.Constraints.Max.X = max(0, gtx.Constraints.Max.X/2-2*padX)
-	lm := op.Record(gtx.Ops)
-	ld := u.label(11, m.SenderLabel, labelCol, labelOpts{weight: font.SemiBold, maxLines: 1}).Layout(lgtx)
-	label := lm.Stop()
-	pillW := ld.Size.X + 2*padX
+	type pill struct {
+		call       op.CallOp
+		size       image.Point
+		base       int // the text's baseline from its top
+		pad        int
+		fill, rim  color.NRGBA
+		icon       *icon.Icon
+		iconCol    color.NRGBA
+		iconW, gap int
+	}
+	var pills []pill
+	room := gtx.Constraints.Max.X / 2
+	add := func(txt string, fg, fill, rim color.NRGBA, ic *icon.Icon) {
+		pl := pill{pad: gtx.Dp(5.5), fill: fill, rim: rim, icon: ic, iconCol: fg}
+		if ic != nil {
+			pl.iconW, pl.gap = gtx.Dp(11), gtx.Dp(3)
+			pl.pad = gtx.Dp(5)
+		}
+		lgtx := gtx
+		lgtx.Constraints.Min = image.Point{}
+		lgtx.Constraints.Max.X = max(0, room-2*pl.pad-pl.iconW-pl.gap)
+		lm := op.Record(gtx.Ops)
+		ld := u.label(11, txt, fg, labelOpts{weight: font.SemiBold, maxLines: 1}).Layout(lgtx)
+		pl.call = lm.Stop()
+		pl.size, pl.base = ld.Size, ld.Size.Y-ld.Baseline
+		room -= pl.size.X + 2*pl.pad + pl.iconW + pl.gap + gap
+		pills = append(pills, pl)
+	}
+	if m.SenderLabel != "" {
+		// The Admin pill keeps its room: a long tag is cut instead.
+		reserve := 0
+		if admin {
+			ag := gtx
+			ag.Constraints.Min = image.Point{}
+			am := op.Record(gtx.Ops)
+			ad := u.label(11, "Admin", color.NRGBA{}, labelOpts{weight: font.SemiBold, maxLines: 1}).Layout(ag)
+			am.Stop()
+			reserve = ad.Size.X + 2*gtx.Dp(5) + gtx.Dp(11) + gtx.Dp(3) + gap
+		}
+		room -= reserve
+		fg, fill, rim := u.labelColors(col, bg)
+		add(m.SenderLabel, fg, fill, rim, nil)
+		room += reserve
+	}
+	if admin {
+		fg, fill, rim := u.adminColors(bg)
+		add("Admin", fg, fill, rim, icAdminBadge)
+	}
+	pillsW := 0
+	for _, pl := range pills {
+		pillsW += gap + pl.size.X + 2*pl.pad + pl.iconW + pl.gap
+	}
 
 	ngtx := gtx
 	ngtx.Constraints.Min = image.Point{}
-	ngtx.Constraints.Max.X = max(0, gtx.Constraints.Max.X-pillW-gap)
+	ngtx.Constraints.Max.X = max(0, gtx.Constraints.Max.X-pillsW)
 	nm := op.Record(gtx.Ops)
 	nd := nameStyle.Layout(ngtx)
 	name := nm.Stop()
 
 	// Baselines, from the top of each.
-	nb, lb := nd.Size.Y-nd.Baseline, ld.Size.Y-ld.Baseline
+	nb := nd.Size.Y - nd.Baseline
 	base := max(nb, above)
 	at := func(c op.CallOp, x, y int) {
 		t := op.Offset(image.Pt(x, y)).Push(gtx.Ops)
@@ -66,18 +114,30 @@ func (u *UI) layoutSenderName(gtx C, m *model.Message, bg color.NRGBA) D {
 		t.Pop()
 	}
 	at(name, 0, base-nb)
-	x := nd.Size.X + gap
-	pill := image.Rect(x, base-above, x+pillW, base+below)
-	r := (above + below) / 2
-	if rimCol != pillCol {
-		rim := max(1, gtx.Dp(0.5))
-		fillRRect(gtx, pill, r, rimCol)
-		pill, r = pill.Inset(rim), r-rim
+	x := nd.Size.X
+	for _, pl := range pills {
+		x += gap
+		w := pl.size.X + 2*pl.pad + pl.iconW + pl.gap
+		r := image.Rect(x, base-above, x+w, base+below)
+		rad := (above + below) / 2
+		if pl.rim != pl.fill {
+			rim := max(1, gtx.Dp(0.5))
+			fillRRect(gtx, r, rad, pl.rim)
+			r, rad = r.Inset(rim), rad-rim
+		}
+		fillRRect(gtx, r, rad, pl.fill)
+		tx := x + pl.pad
+		if pl.icon != nil {
+			t := op.Offset(image.Pt(tx, base-above+(above+below-pl.iconW)/2)).Push(gtx.Ops)
+			drawIcon(gtx, pl.icon, unit.Dp(11), pl.iconCol)
+			t.Pop()
+			tx += pl.iconW + pl.gap
+		}
+		at(pl.call, tx, base-pl.base)
+		x += w
 	}
-	fillRRect(gtx, pill, r, pillCol)
-	at(label, x+padX, base-lb)
 	h := max(base-nb+nd.Size.Y, base+below)
-	w := max(x+pillW, gtx.Constraints.Min.X)
+	w := max(x, gtx.Constraints.Min.X)
 	return D{Size: image.Pt(w, max(h, gtx.Constraints.Min.Y)), Baseline: max(h, gtx.Constraints.Min.Y) - base}
 }
 
@@ -113,6 +173,16 @@ func vivid(c color.NRGBA, v float32) color.NRGBA {
 // labelChanged gives the open chat's loaded messages of a member their new
 // label.
 func (u *UI) labelChanged(e model.LabelEvent) {
+	if u.conv.membersFor == e.ChatID {
+		u.conv.membersFor = ""       // the member list shows labels too
+		u.conv.admins = adminCache{} // and says whose Admin pill is off
+	}
+	if u.info.open && u.info.chatID == e.ChatID {
+		u.info.stale = true // read once after the batch (applyEvents)
+	}
+	if u.dialog.kind == dialogMemberTag && u.memberTag.chatID == e.ChatID {
+		u.memberTag.stale = true // synced once after the batch (applyEvents)
+	}
 	if u.selected == nil || u.selected.ID != e.ChatID {
 		return
 	}

@@ -85,9 +85,15 @@ type Backend struct {
 
 	labelMu sync.Mutex
 	labels  map[string]map[string]memberLabel // group JID → member → label (labels.go)
+	// labelGen counts wipes (under labelMu): a tag sent before one isn't kept.
+	labelGen uint64
 
 	infoMu      sync.Mutex
 	infoFetched map[string]bool // info panels refreshed this session
+	// infoGen counts each chat's info fetches, and infoStored is the
+	// latest that stored its answer: an answer older than a stored one is
+	// dropped, though one whose later fetch failed is still kept.
+	infoGen, infoStored map[string]uint64
 	// chanMu guards the channels whose older posts are being fetched
 	// (olderBusy), and those whose first post is here (olderDone).
 	chanMu               sync.Mutex
@@ -551,6 +557,12 @@ func (b *Backend) wipeData() {
 	}
 	b.snippetMu.Lock()
 	defer b.snippetMu.Unlock()
+	// Under labelMu, so a member tag being saved goes before the wipe or
+	// sees it (sendMemberLabel's generation).
+	b.labelMu.Lock()
+	defer b.labelMu.Unlock()
+	b.labelGen++
+	b.labels = nil // member tags (labels.go)
 	if err := b.store.wipe(b.ctx, keep...); err != nil {
 		b.log.Errorf("wipe message store: %v", err)
 	}
@@ -1016,6 +1028,14 @@ func (b *Backend) handle(evt any) {
 					actor = *e.Sender
 				}
 				b.reactionsSystem(ctx, e.JID, e.Timestamp, actor, list)
+				continue
+			}
+			if c.Tag == shareModeTag {
+				// Send message history changed: the info panel reads it.
+				b.infoMu.Lock()
+				delete(b.infoFetched, e.JID.String())
+				b.infoMu.Unlock()
+				b.emit(model.InfoEvent{ChatID: e.JID.String()})
 				continue
 			}
 			// A new group setting: log it whole.
@@ -1587,8 +1607,10 @@ func (b *Backend) onHistory(e *events.HistorySync) {
 			b.setLimitSharing(ctx, jid.String(), conv.GetLimitSharing(), conv.GetLimitSharingSettingTimestamp(), false)
 		}
 		for _, gp := range conv.GetParticipant() {
-			if who, err := types.ParseJID(gp.GetUserJID()); err == nil && cd.isGroup {
-				b.setMemberLabel(ctx, jid.String(), who, gp.GetMemberLabel())
+			// A changed tag goes to the member list and the loaded messages.
+			if who, err := types.ParseJID(gp.GetUserJID()); err == nil && cd.isGroup &&
+				b.setMemberLabel(ctx, jid.String(), who, gp.GetMemberLabel()) {
+				b.emitLabel(jid.String(), who, gp.GetMemberLabel())
 			}
 		}
 		if cd.isGroup || isChannel(jid) {

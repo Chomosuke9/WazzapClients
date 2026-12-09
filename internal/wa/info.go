@@ -41,6 +41,7 @@ func (b *Backend) Info(chatID string) *model.ChatInfo {
 			info.Phone = b.lookup(ctx, jid).phone
 		}
 	}
+	b.fillLabels(ctx, info)
 	if !info.IsGroup {
 		// A contact's timer is the chat's, which messages keep up to date.
 		if secs, ok := b.store.timer(ctx, chatID); ok {
@@ -103,6 +104,13 @@ func (b *Backend) fetchInfo(jid types.JID) {
 	defer cancel()
 	cli := b.client()
 	online := cli != nil && cli.IsConnected()
+	b.infoMu.Lock()
+	if b.infoGen == nil {
+		b.infoGen = map[string]uint64{}
+	}
+	b.infoGen[jid.String()]++
+	gen := b.infoGen[jid.String()]
+	b.infoMu.Unlock()
 	if !online {
 		// Try again once connected.
 		b.infoMu.Lock()
@@ -117,6 +125,9 @@ func (b *Backend) fetchInfo(jid types.JID) {
 		g, err := cli.GetGroupInfo(ctx, jid)
 		if err != nil {
 			b.log.Debugf("group info %s: %v", jid, err)
+			b.infoMu.Lock()
+			delete(b.infoFetched, jid.String()) // asked again when next shown
+			b.infoMu.Unlock()
 			return
 		}
 		b.fillGroupInfo(ctx, info, g)
@@ -152,7 +163,25 @@ func (b *Backend) fetchInfo(jid types.JID) {
 		}
 	}
 	raw, _ := json.Marshal(info)
-	_ = b.store.setMetaValue(b.ctx, "info:"+jid.String(), string(raw))
+	// A newer fetch stored its answer already: this older one would bring
+	// back, say, a sharing mode just changed. (A newer one that failed
+	// leaves this one to store.)
+	b.infoMu.Lock()
+	defer b.infoMu.Unlock()
+	if b.infoStored == nil {
+		b.infoStored = map[string]uint64{}
+	}
+	if gen < b.infoStored[jid.String()] {
+		return
+	}
+	if err := b.store.setMetaValue(b.ctx, "info:"+jid.String(), string(raw)); err != nil {
+		// Nothing stored: an older answer may still store, and the panel
+		// asks again when next shown.
+		b.log.Warnf("store info %s: %v", jid, err)
+		delete(b.infoFetched, jid.String())
+		return
+	}
+	b.infoStored[jid.String()] = gen
 	b.emit(model.InfoEvent{ChatID: jid.String()})
 }
 
@@ -286,6 +315,8 @@ func (b *Backend) fillGroupInfo(ctx context.Context, info *model.ChatInfo, g *ty
 	info.Disappearing = g.DisappearingTimer
 	info.Announce, info.Locked = g.IsAnnounce, g.IsLocked
 	info.AdminsAdd, info.Approval = g.MemberAddMode == types.GroupMemberAddModeAdmin, g.IsJoinApprovalRequired
+	info.AdminsShare = g.MemberShareHistoryMode == types.GroupMemberShareHistoryModeAdmin
+	info.ShareKnown = g.MemberShareHistoryMode != ""
 	switch owner := g.OwnerJID; {
 	case owner.IsEmpty():
 	case b.isMe(owner) || (!g.OwnerPN.IsEmpty() && b.isMe(g.OwnerPN)):
@@ -300,7 +331,18 @@ func (b *Backend) fillGroupInfo(ctx context.Context, info *model.ChatInfo, g *ty
 	var ms []ranked
 	for _, p := range g.Participants {
 		me := b.isMe(p.JID) || (!p.PhoneNumber.IsEmpty() && b.isMe(p.PhoneNumber))
-		m := model.Member{ID: b.canonical(ctx, p.JID).String(), Admin: p.IsAdmin || p.IsSuperAdmin, SuperAdmin: p.IsSuperAdmin, Me: me}
+		// The member's LID is their ID when the group names one, as
+		// canonical makes it once a mapping is known; the others are aliases.
+		id := b.canonical(ctx, p.JID)
+		if !p.LID.IsEmpty() && id.Server != types.HiddenUserServer {
+			id = p.LID.ToNonAD()
+		}
+		m := model.Member{ID: id.String(), Admin: p.IsAdmin || p.IsSuperAdmin, SuperAdmin: p.IsSuperAdmin, Me: me}
+		for _, alt := range []types.JID{p.JID, p.PhoneNumber, p.LID} {
+			if a := alt.ToNonAD().String(); !alt.IsEmpty() && a != m.ID && m.AltID == "" {
+				m.AltID = a
+			}
+		}
 		if me {
 			m.Name = "You"
 		} else {

@@ -589,6 +589,22 @@ Gotchas already found in the pinned version (v0.10.x):
   (`sharedCrop`): a wider one showed off to the right on a phone. In a group any member may set it, unless only admins edit its settings (`Locked`).
   Other clients send scheme IDs WhatsApp Web lacks (`Red@Minimal`). With `-debug`
   each is logged whole, a photo's media key included.
+- Member tags (a group member's label beside their name, "Tech lead") are a
+  `GROUP_MEMBER_LABEL_CHANGE` protocol message (30) to the group holding a `memberLabel`
+  (`label`, at most 30 characters, "" removes it; `labelTimestamp`, unix seconds, though
+  some come in ms), sent with `<meta tag_reason="user_update" appdata="member_tag"/>` as
+  Baileys' `updateMemberLabel` does (`sendMemberLabel`, `internal/wa/labels.go`; Save in
+  the Add member tag dialog, `membertag.go`, opened from your row of the member list).
+  History sync's `GroupParticipant.memberLabel` and messages' `ContextInfo.memberLabel`
+  bring them too; there's no query, so a tag set before linking shows only once it
+  changes. The newest is kept per member in `wz_member_labels` and given to the member
+  list by `fillLabels`. The amber Admin pill beside an admin's name comes from the
+  group's member list (`senderAdmin`, matching `Member.AltID` too, since messages may
+  carry the phone JID of a LID member). Its "Show admin tag in chat" switch (admins only) is `MemberLabel.showAdminBadge`, field 3,
+  missing from hypermeow's protobufs: `showAdminBadge` and `setShowAdminBadge` read and write
+  it in the unknown fields, it goes with every tag sent, and a label without it keeps the last
+  choice (`wz_member_labels.hide_admin`, `Member.HideAdmin`). Sending a tag is untested against
+  a phone.
 - A group's custom default reactions (the reaction bar's six, set with WhatsApp Plus) aren't
   in its `w:g2` node: they come only as a `<notification type="mex">` from the group,
   `NotificationGroupCustomReactionsPropertyUpdate`, whose JSON holds
@@ -603,6 +619,22 @@ Gotchas already found in the pinned version (v0.10.x):
   with `update: {group_custom_reactions: {default_reactions: [...]}}`; a w:g2 set of the stanza
   went unanswered. Like the theme set for everyone, they're one of a group's settings: any
   member may change them unless only admins edit its info (`editsGroup`, `ChatInfo.Locked`).
+- A group's Send message history (Group permissions: may members share its recent
+  messages with the people they add) is `<member_share_group_history_mode>` in its
+  `w:g2` node, `all_member_share` or `admin_share`. hypermeow didn't parse it; its patch
+  reads it into `GroupInfo.MemberShareHistoryMode` (`ChatInfo.AdminsShare`, `ShareKnown`).
+  It's set like `member_add_mode`, a w:g2 set IQ to the group holding the element
+  (`setShareHistoryMode`, `internal/wa/sharemode.go`); a change from elsewhere comes as
+  an unknown change of a group notification, which refetches the info. When it's
+  `admin_share`, Add member offers Share recent messages to admins only.
+- The group info panel follows WhatsApp Web's (December 2026): the group, its
+  community's card, the description, the members, a Media section (Media, links and
+  docs, Starred messages), a Settings section (Group permissions, Notification
+  settings, Chat theme, then the app's own rows), the chat's privacy (Disappearing
+  messages, Advanced chat privacy while on and Restricted chat while off, Encryption),
+  Add group to community, Create a similar group, the chat's actions (Export chat only
+  without Advanced chat privacy) and leaving. Under the name WhatsApp Web has only
+  Share (the invite link) and Search; the app adds Status (a group status update).
 - Keep in chat is a `KeepInChatMessage` (kept in `wz_messages.kept`; history sync says it
   in `WebMessageInfo.keepInChat`). WhatsApp reports go only from the phone: hypermeow has
   no call for them, so Report asks and offers to block (`confirmReport`).
@@ -1395,7 +1427,8 @@ go run ./cmd/screenshot -compare shot.webp -crop 0,0,2000,1250 -scale 1.22 -view
 go run ./cmd/screenshot -compare info.png -crop 0,0,795,1597 -win 2560,1600 -right \
     -scale 1.5616 -view info -infoscroll 7 -infooffset 40
 # Render one overlay with demo data (menu, albummenu (-ochat family), accounts, loginaccounts, acctmode (an account's background modes, over the switcher: -at 1170,455), slash, slashkick, slashcalc, slashrun, scheduled (scheduled messages and the AFK bar), catchup (missed messages being counted), syncbar (the history sync's banner), syncing, syncwaiting, syncdone and syncstopped (its dialog), sendmenu (the send button's menu: -at 1858,1078 with -ochat work), schedule (Schedule message), ghost (/ghost; open a
-# group: -ochat work), statusviews (your status's Viewed by sheet), statusshared and statussharedphoto (a channel's post shared to your status: its card), statusmention and statusmentioned (a status mention's card, and the status it opens: -ochat work), chatmenu, mute, lists, msgmenu, stickermenu, emoji, sticker, gifs (the GIF tab with demo results), viewer, forward, forwardpick (two chats picked), reply, replyphoto, linkpreview, linkloading (its card while it loads), invite,
+# group: -ochat work), membertag, membertagtyped and membertaginfo (your member tag's dialog, empty
+# and with one typed, and the member list with tags: -ochat work), statusviews (your status's Viewed by sheet), statusshared and statussharedphoto (a channel's post shared to your status: its card), statusmention and statusmentioned (a status mention's card, and the status it opens: -ochat work), chatmenu, mute, lists, msgmenu, stickermenu, emoji, sticker, gifs (the GIF tab with demo results), viewer, forward, forwardpick (two chats picked), reply, replyphoto, linkpreview, linkloading (its card while it loads), invite,
 # delete, select, edit, edits, recording, recordingpaused (a voice message being recorded, paused), reactions (who reacted: -ochat work), replies (an announcement's: -ochat work-ann), stickerreact (sticker reactions on the chat's last messages), stickerring (20 of them around a bubble), stickerreactors (who gave them), stickersound (stickers with a sound, and reactions: -ochat work), soundpicker (the picker with some), reactpicker (the reaction picker, with its Sticker tab), transfers (files uploading and downloading: -ochat mom -h 2400), mention, mentioned, shortcode (the :emoji: picker), votes (a poll's or event's votes: -ochat design or family), search (WAZZAP_DEMO_SEARCH=<query>), membersearch, listsearch (the chat list's search, the same variable), listchip, newlist, selectchats, applock, applockon, lockscreen, linkbar (the bar asking to open WhatsApp links here), pack and packtab (a sticker pack's dialog, and the picker with the chat's packs added: -ochat clara), mypacks and mypacksdrag (Your stickers with them, and its first pack dragged), channellink (a channel's link, to follow), sharelink (a share link's chat picker), zoombubble, zoommenu, privacy (also
 # privacystatus, privacycommunities); your own commands: usercmds (their page), usercmdadd (its dialog), usercmdpick (one in the picker); the Media panel:
 # gallery, gallerydocs, gallerylinks, galleryselect, starredall (the ⋮ menu's Starred messages); selectmenu, newlistchats; the open chat's convmenu, theme,

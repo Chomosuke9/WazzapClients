@@ -42,6 +42,7 @@ const (
 	dialogLockCode   // Chat lock's secret code (chatlock.go)
 	dialogPollOption // adding an option to a poll (polladd.go)
 	dialogTranslate  // a chat's translations: its language, automatically (translations.go)
+	dialogMemberTag  // your member tag in a group (membertag.go)
 )
 
 type dialogButton struct {
@@ -254,6 +255,8 @@ func (u *UI) layoutDialog(gtx C) {
 		panel = record(gtx, u.pollOptionPanel)
 	case dialogTranslate:
 		panel = record(gtx, u.translatePanel)
+	case dialogMemberTag:
+		panel = record(gtx, u.memberTagPanel)
 	}
 	x, y := (sz.X-panel.size.X)/2, (sz.Y-panel.size.Y)/2
 	r := gtx.Dp(16)
@@ -431,6 +434,8 @@ func (u *UI) forwardPanel(gtx C) D {
 		u.saveCustomMention(d)
 	} else if sent && len(d.picked) > 0 {
 		if d.addTo != "" {
+			// Ticked is sent even if the group since let only admins share:
+			// the backend checks and says why it didn't share.
 			u.addMembers(d.addTo, d.picked, d.shareHistory)
 		} else if d.share != "" {
 			for _, id := range d.picked {
@@ -553,7 +558,7 @@ func (u *UI) forwardPanel(gtx C) D {
 			})
 		}),
 		layout.Rigid(func(gtx C) D {
-			if d.addTo == "" {
+			if d.addTo == "" || !u.canShareHistory(d.addTo) {
 				return D{}
 			}
 			// Adding people can share the group's recent messages with

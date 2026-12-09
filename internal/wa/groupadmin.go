@@ -48,7 +48,16 @@ func (b *Backend) ManageGroup(r model.GroupRequest) {
 		case model.GroupAdd, model.GroupRemove, model.GroupPromote, model.GroupDemote:
 			ev.Members, err = b.changeMembers(ctx, cli, jid, r)
 			if err == nil && r.Action == model.GroupAdd && r.ShareHistory {
-				b.shareWithAdded(cli, jid, ev.Members)
+				// The people are added either way; only the sharing waits on the check.
+				switch may, cerr := b.mayShareHistory(ctx, cli, jid); {
+				case cerr != nil:
+					b.log.Warnf("check %s's message history mode: %v", jid, cerr)
+					ev.Note = "Couldn't share recent messages with the new members."
+				case !may:
+					ev.Note = "Only admins can share this group's recent messages."
+				default:
+					b.shareWithAdded(cli, jid, ev.Members)
+				}
 			}
 		case model.GroupAnnounce:
 			err = cli.SetGroupAnnounce(ctx, jid, r.On)
@@ -70,9 +79,17 @@ func (b *Backend) ManageGroup(r model.GroupRequest) {
 			err = cli.SetGroupMemberAddMode(ctx, jid, mode)
 		case model.GroupApproval:
 			err = cli.SetGroupJoinApprovalMode(ctx, jid, r.On)
+		case model.GroupShareMode:
+			err = setShareHistoryMode(ctx, cli, jid, r.On)
 		case model.GroupReactions:
 			err = b.setGroupReactions(ctx, cli, jid, r.Reactions)
 			changed = false
+		case model.GroupMemberLabel:
+			err = b.sendMemberLabel(ctx, cli, jid, r.Text, r.HideAdmin)
+			changed = false
+			if err == nil {
+				b.emit(model.InfoEvent{ChatID: r.ChatID}) // the member list reads it
+			}
 		case model.GroupLink:
 			ev.Link, err = cli.GetGroupInviteLink(ctx, jid, r.On)
 			changed = false

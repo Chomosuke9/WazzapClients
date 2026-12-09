@@ -1,9 +1,21 @@
 package wa
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
+	"github.com/polymorfa/hypermeow"
 	"github.com/polymorfa/hypermeow/proto/waE2E"
+	"github.com/polymorfa/hypermeow/proto/waHistorySync"
+	"github.com/polymorfa/hypermeow/store"
+	"github.com/polymorfa/hypermeow/types"
+	"github.com/polymorfa/hypermeow/types/events"
+	waLog "github.com/polymorfa/hypermeow/util/log"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/chomosuke9/wazzapclients/internal/model"
@@ -76,5 +88,373 @@ func TestMemberLabels(t *testing.T) {
 	b.labels = nil // as after a restart
 	if got := shown("first"); got != "" {
 		t.Errorf("after a reload, label %q, want none", got)
+	}
+}
+
+// TestMemberLabelInfo checks that the group's member list carries each
+// member's latest label, and what a label change sends.
+func TestMemberLabelInfo(t *testing.T) {
+	b := testBackend(t)
+	const chat = "123@g.us"
+	info := model.ChatInfo{ID: chat, IsGroup: true, Members: []model.Member{
+		{ID: "456@lid", Name: "Andre"}, {ID: "789@lid", Name: "Clara"}}}
+	raw, _ := json.Marshal(info)
+	if err := b.store.setMetaValue(b.ctx, "info:"+chat, string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	b.infoFetched = map[string]bool{chat: true} // no client to ask
+	b.onMessage(snippetEvent("change", &waE2E.Message{ProtocolMessage: &waE2E.ProtocolMessage{
+		Type:        waE2E.ProtocolMessage_GROUP_MEMBER_LABEL_CHANGE.Enum(),
+		MemberLabel: &waE2E.MemberLabel{Label: proto.String("Tech lead"), LabelTimestamp: proto.Int64(1_700_000_000)}}}))
+	got := b.Info(chat)
+	if got.Members[0].Label != "Tech lead" || got.Members[1].Label != "" {
+		t.Errorf("labels %q and %q, want Tech lead and none", got.Members[0].Label, got.Members[1].Label)
+	}
+
+	long := strings.Repeat("é", 40)
+	if c := cutLabel("  " + long); utf8.RuneCountInString(c) != model.MemberLabelMax {
+		t.Errorf("cut to %d characters, want %d", utf8.RuneCountInString(c), model.MemberLabelMax)
+	}
+	if m := memberLabelMeta(); len(m) != 1 || m[0].Tag != "meta" || m[0].Attrs["appdata"] != "member_tag" ||
+		m[0].Attrs["tag_reason"] != "user_update" {
+		t.Errorf("meta %v", m)
+	}
+}
+
+// TestShowAdminBadge reads and writes MemberLabel's showAdminBadge (field 3,
+// which hypermeow's protobufs lack): a change carrying false turns the
+// member's Admin pill off, and one without the field leaves it so.
+func TestShowAdminBadge(t *testing.T) {
+	ml := &waE2E.MemberLabel{Label: proto.String("x"), LabelTimestamp: proto.Int64(1)}
+	if _, set := showAdminBadge(ml); set {
+		t.Fatal("a label without the field has it")
+	}
+	setShowAdminBadge(ml, false)
+	raw, err := proto.Marshal(ml)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// What WhatsApp sends: label, labelTimestamp, showAdminBadge = 3.
+	if !strings.HasSuffix(string(raw), "\x18\x00") {
+		t.Errorf("encoded as %x, want it to end in field 3 false (1800)", raw)
+	}
+	back := &waE2E.MemberLabel{}
+	if err := proto.Unmarshal(raw, back); err != nil {
+		t.Fatal(err)
+	}
+	if show, set := showAdminBadge(back); !set || show {
+		t.Fatalf("read back show %v set %v, want false, true", show, set)
+	}
+
+	b := testBackend(t)
+	const chat = "123@g.us"
+	hidden := func() bool {
+		t.Helper()
+		var hide bool
+		for _, e := range b.Poll() {
+			if l, ok := e.(model.LabelEvent); ok {
+				hide = l.HideAdmin
+			}
+		}
+		return hide
+	}
+	change := func(id string, ml *waE2E.MemberLabel) {
+		b.onMessage(snippetEvent(id, &waE2E.Message{ProtocolMessage: &waE2E.ProtocolMessage{
+			Type: waE2E.ProtocolMessage_GROUP_MEMBER_LABEL_CHANGE.Enum(), MemberLabel: ml}}))
+	}
+	off := &waE2E.MemberLabel{Label: proto.String(""), LabelTimestamp: proto.Int64(1_700_000_000)}
+	setShowAdminBadge(off, false)
+	change("off", off)
+	if !hidden() {
+		t.Error("showAdminBadge false didn't turn the pill off")
+	}
+	change("later", &waE2E.MemberLabel{Label: proto.String("Boss"), LabelTimestamp: proto.Int64(1_700_000_100)})
+	if !hidden() {
+		t.Error("a label without the field turned the pill back on")
+	}
+	on := &waE2E.MemberLabel{Label: proto.String("Boss"), LabelTimestamp: proto.Int64(1_700_000_200)}
+	setShowAdminBadge(on, true)
+	change("on", on)
+	if hidden() {
+		t.Error("showAdminBadge true left the pill off")
+	}
+}
+
+// TestHistoryLabelsRefreshInfo: a tag that comes in history sync's
+// participants goes to the UI as a LabelEvent, which refreshes the member
+// list and the loaded messages.
+func TestHistoryLabelsRefreshInfo(t *testing.T) {
+	b := testBackend(t)
+	const chat = "123@g.us"
+	sync := func() bool {
+		b.onHistory(&events.HistorySync{Data: &waHistorySync.HistorySync{
+			SyncType: waHistorySync.HistorySync_INITIAL_BOOTSTRAP.Enum(),
+			Conversations: []*waHistorySync.Conversation{{
+				ID: proto.String(chat), Name: proto.String("Team"),
+				Participant: []*waHistorySync.GroupParticipant{{
+					UserJID:     proto.String("456@lid"),
+					MemberLabel: &waE2E.MemberLabel{Label: proto.String("Tech lead"), LabelTimestamp: proto.Int64(1_700_000_000)},
+				}},
+			}},
+		}})
+		for _, e := range b.Poll() {
+			if ev, ok := e.(model.LabelEvent); ok && ev.ChatID == chat && ev.Label == "Tech lead" &&
+				slices.Contains(ev.Members, "456@lid") {
+				return true
+			}
+		}
+		return false
+	}
+	if !sync() {
+		t.Error("a new tag from history sync didn't reach the UI")
+	}
+	if sync() {
+		t.Error("the same tag again was sent again")
+	}
+}
+
+// TestStoreMemberLabelError: a write that fails is reported, even for a
+// removal that matches what's known (nothing).
+func TestStoreMemberLabelError(t *testing.T) {
+	b := testBackend(t)
+	me, _ := types.ParseJID("456@lid")
+	b.store.db.Close()
+	ml := &waE2E.MemberLabel{Label: proto.String(""), LabelTimestamp: proto.Int64(1_700_000_000)}
+	if changed, err := b.storeMemberLabel(b.ctx, "123@g.us", me, ml); err == nil || changed {
+		t.Errorf("changed %v, err %v; want the write's error", changed, err)
+	}
+}
+
+// TestWipeMemberLabels: unlinking forgets the member tags, kept and cached.
+func TestWipeMemberLabels(t *testing.T) {
+	b := testBackend(t)
+	who, _ := types.ParseJID("456@lid")
+	ml := &waE2E.MemberLabel{Label: proto.String("Tech lead"), LabelTimestamp: proto.Int64(1_700_000_000)}
+	if !b.setMemberLabel(b.ctx, "123@g.us", who, ml) {
+		t.Fatal("the tag wasn't kept")
+	}
+	b.wipeData()
+	if l, ok := b.memberLabelOf(b.ctx, "123@g.us", "456@lid"); ok {
+		t.Errorf("tag %q survived the wipe", l)
+	}
+}
+
+// TestFillLabelsByAltID: a member listed by phone JID gets the tag kept
+// under their LID.
+func TestFillLabelsByAltID(t *testing.T) {
+	b := testBackend(t)
+	lid, _ := types.ParseJID("456@lid")
+	ml := &waE2E.MemberLabel{Label: proto.String("Tech lead"), LabelTimestamp: proto.Int64(1_700_000_000)}
+	setShowAdminBadge(ml, false)
+	b.setMemberLabel(b.ctx, "123@g.us", lid, ml)
+	info := &model.ChatInfo{ID: "123@g.us", IsGroup: true, Members: []model.Member{
+		{ID: "62812@s.whatsapp.net", AltID: "456@lid", Admin: true}}}
+	b.fillLabels(b.ctx, info)
+	if m := info.Members[0]; m.Label != "Tech lead" || !m.HideAdmin {
+		t.Errorf("tag %q, hide %v; want Tech lead, true", m.Label, m.HideAdmin)
+	}
+}
+
+// TestFillLabelsNewest: with rows under both of a member's IDs, the newer
+// one shows.
+func TestFillLabelsNewest(t *testing.T) {
+	b := testBackend(t)
+	for _, r := range []struct {
+		id, label string
+		ts        int64
+	}{{"62812@s.whatsapp.net", "Lead", 1_700_000_200}, {"456@lid", "Intern", 1_700_000_100}} {
+		if _, err := b.store.db.ExecContext(b.ctx, `INSERT INTO wz_member_labels (chat, member, label, ts) VALUES (?, ?, ?, ?)`,
+			"123@g.us", r.id, r.label, r.ts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	info := &model.ChatInfo{ID: "123@g.us", IsGroup: true, Members: []model.Member{
+		{ID: "456@lid", AltID: "62812@s.whatsapp.net"}}}
+	b.fillLabels(b.ctx, info)
+	if got := info.Members[0].Label; got != "Lead" {
+		t.Errorf("tag %q, want the newer Lead", got)
+	}
+}
+
+// oneLID maps one LID to one phone JID.
+type oneLID struct {
+	store.NoopStore
+	lid, pn types.JID
+}
+
+func (o *oneLID) GetPNForLID(_ context.Context, lid types.JID) (types.JID, error) {
+	if lid == o.lid {
+		return o.pn, nil
+	}
+	return types.JID{}, nil
+}
+
+func (o *oneLID) GetLIDForPN(_ context.Context, pn types.JID) (types.JID, error) {
+	if pn == o.pn {
+		return o.lid, nil
+	}
+	return types.JID{}, nil
+}
+
+// TestLabelsAcrossIDs: a tag kept under a member's phone JID, before
+// their LID was known, still shows on their messages, and a change under
+// the LID reaches messages that carry the phone JID.
+func TestLabelsAcrossIDs(t *testing.T) {
+	b := testBackend(t)
+	lid, _ := types.ParseJID("456@lid")
+	pn, _ := types.ParseJID("62812@s.whatsapp.net")
+	if _, err := b.store.db.ExecContext(b.ctx, `INSERT INTO wz_member_labels (chat, member, label, ts) VALUES (?, ?, ?, ?)`,
+		"123@g.us", pn.String(), "Lead", 1_700_000_000); err != nil {
+		t.Fatal(err)
+	}
+	none := &store.NoopStore{}
+	me := types.NewJID("999", types.DefaultUserServer)
+	b.cli = whatsmeow.NewClient(&store.Device{ID: &me, Contacts: none, LIDs: &oneLID{lid: lid, pn: pn}}, waLog.Noop)
+	if l, ok := b.memberLabelOf(b.ctx, "123@g.us", pn.String()); !ok || l != "Lead" {
+		t.Errorf("tag %q (%v) by phone JID, want Lead", l, ok)
+	}
+	if l, ok := b.memberLabelOf(b.ctx, "123@g.us", lid.String()); !ok || l != "Lead" {
+		t.Errorf("tag %q (%v) by LID, want Lead", l, ok)
+	}
+
+	ml := &waE2E.MemberLabel{Label: proto.String("Boss"), LabelTimestamp: proto.Int64(1_700_000_100)}
+	if !b.setMemberLabel(b.ctx, "123@g.us", lid, ml) {
+		t.Fatal("the newer tag wasn't kept")
+	}
+	b.emitLabel("123@g.us", lid, ml)
+	var ev model.LabelEvent
+	for _, e := range b.Poll() {
+		if l, ok := e.(model.LabelEvent); ok {
+			ev = l
+		}
+	}
+	if ev.Label != "Boss" || !slices.Contains(ev.Members, pn.String()) || !slices.Contains(ev.Members, lid.String()) {
+		t.Errorf("event %+v, want Boss for both IDs", ev)
+	}
+}
+
+// TestLabelUpdateKeepsAliasHide: an update under the LID without
+// showAdminBadge keeps the choice a phone JID's row holds, and your own
+// tag kept under your phone JID still shows in the member list.
+func TestLabelUpdateKeepsAliasHide(t *testing.T) {
+	b := testBackend(t)
+	lid, _ := types.ParseJID("456@lid")
+	pn, _ := types.ParseJID("62812@s.whatsapp.net")
+	if _, err := b.store.db.ExecContext(b.ctx, `INSERT INTO wz_member_labels (chat, member, label, ts, hide_admin) VALUES (?, ?, ?, ?, 1)`,
+		"123@g.us", pn.String(), "Lead", 1_700_000_000); err != nil {
+		t.Fatal(err)
+	}
+	none := &store.NoopStore{}
+	b.cli = whatsmeow.NewClient(&store.Device{ID: &pn, LID: lid, Contacts: none, LIDs: &oneLID{lid: lid, pn: pn}}, waLog.Noop)
+
+	info := &model.ChatInfo{ID: "123@g.us", IsGroup: true, Members: []model.Member{{ID: lid.String(), Me: true, Admin: true}}}
+	b.fillLabels(b.ctx, info)
+	if m := info.Members[0]; m.Label != "Lead" || !m.HideAdmin {
+		t.Errorf("your tag %q, hide %v; want Lead, true", m.Label, m.HideAdmin)
+	}
+
+	ml := &waE2E.MemberLabel{Label: proto.String("Boss"), LabelTimestamp: proto.Int64(1_700_000_100)}
+	if !b.setMemberLabel(b.ctx, "123@g.us", lid, ml) {
+		t.Fatal("the newer tag wasn't kept")
+	}
+	b.fillLabels(b.ctx, info)
+	if m := info.Members[0]; m.Label != "Boss" || !m.HideAdmin {
+		t.Errorf("tag %q, hide %v; want Boss with the pill still off", m.Label, m.HideAdmin)
+	}
+}
+
+// TestAdminBadgeOrder: a newer tag that doesn't say whether the pill shows
+// doesn't shut out an older change that does, whichever comes first.
+func TestAdminBadgeOrder(t *testing.T) {
+	who, _ := types.ParseJID("456@lid")
+	tag := &waE2E.MemberLabel{Label: proto.String("Lead"), LabelTimestamp: proto.Int64(1_700_000_200)}
+	hide := &waE2E.MemberLabel{Label: proto.String(""), LabelTimestamp: proto.Int64(1_700_000_100)}
+	setShowAdminBadge(hide, false)
+	for _, order := range [][]*waE2E.MemberLabel{{tag, hide}, {hide, tag}} {
+		b := testBackend(t)
+		for _, ml := range order {
+			b.setMemberLabel(b.ctx, "123@g.us", who, ml)
+		}
+		info := &model.ChatInfo{ID: "123@g.us", IsGroup: true, Members: []model.Member{{ID: who.String(), Admin: true}}}
+		b.fillLabels(b.ctx, info)
+		if m := info.Members[0]; m.Label != "Lead" || !m.HideAdmin {
+			t.Errorf("tag %q, hide %v; want Lead with the pill off", m.Label, m.HideAdmin)
+		}
+	}
+}
+
+// TestAliasBadgeMerge: a phone JID's row that turned the pill off still
+// counts beside a newer LID row that never said, and a later tag carries
+// it into the LID's row.
+func TestAliasBadgeMerge(t *testing.T) {
+	b := testBackend(t)
+	lid, _ := types.ParseJID("456@lid")
+	pn, _ := types.ParseJID("62812@s.whatsapp.net")
+	if _, err := b.store.db.ExecContext(b.ctx, `INSERT INTO wz_member_labels (chat, member, label, ts, hide_admin, hide_ts) VALUES
+		(?1, ?2, 'Old', 1700000100, 1, 1700000100), (?1, ?3, 'New', 1700000200, 0, 0)`,
+		"123@g.us", pn.String(), lid.String()); err != nil {
+		t.Fatal(err)
+	}
+	none := &store.NoopStore{}
+	me := types.NewJID("999", types.DefaultUserServer)
+	b.cli = whatsmeow.NewClient(&store.Device{ID: &me, Contacts: none, LIDs: &oneLID{lid: lid, pn: pn}}, waLog.Noop)
+	info := &model.ChatInfo{ID: "123@g.us", IsGroup: true, Members: []model.Member{{ID: lid.String(), Admin: true}}}
+	b.fillLabels(b.ctx, info)
+	if m := info.Members[0]; m.Label != "New" || !m.HideAdmin {
+		t.Errorf("tag %q, hide %v; want New with the pill off", m.Label, m.HideAdmin)
+	}
+	b.setMemberLabel(b.ctx, "123@g.us", lid, &waE2E.MemberLabel{Label: proto.String("Newer"), LabelTimestamp: proto.Int64(1_700_000_300)})
+	b.labels = nil // read the rows again
+	b.fillLabels(b.ctx, info)
+	if m := info.Members[0]; m.Label != "Newer" || !m.HideAdmin {
+		t.Errorf("after a tag: %q, hide %v; want Newer with the pill off", m.Label, m.HideAdmin)
+	}
+}
+
+// TestLabelAfterWipe: a tag sent before a wipe isn't kept after it.
+func TestLabelAfterWipe(t *testing.T) {
+	b := testBackend(t)
+	who, _ := types.ParseJID("456@lid")
+	gen := b.labelGen
+	b.wipeData()
+	ml := &waE2E.MemberLabel{Label: proto.String("Lead"), LabelTimestamp: proto.Int64(1_700_000_000)}
+	if _, err := b.storeMemberLabelIn(b.ctx, "123@g.us", who, ml, &gen); !errors.Is(err, errLabelWiped) {
+		t.Fatalf("err %v, want errLabelWiped", err)
+	}
+	if l, ok := b.memberLabelOf(b.ctx, "123@g.us", who.String()); ok {
+		t.Errorf("tag %q kept after the wipe", l)
+	}
+}
+
+// TestParticipantLID: a participant the group lists by phone number with a
+// LID beside it, unmapped here, is keyed by that LID, so the tag kept under
+// it shows.
+func TestParticipantLID(t *testing.T) {
+	b := testBackend(t)
+	pn, _ := types.ParseJID("62812@s.whatsapp.net")
+	lid, _ := types.ParseJID("456@lid")
+	b.setMemberLabel(b.ctx, "123@g.us", lid, &waE2E.MemberLabel{Label: proto.String("Tech lead"), LabelTimestamp: proto.Int64(1_700_000_000)})
+	g := &types.GroupInfo{Participants: []types.GroupParticipant{{JID: pn, PhoneNumber: pn, LID: lid, IsAdmin: true}}}
+	info := &model.ChatInfo{ID: "123@g.us"}
+	b.fillGroupInfo(b.ctx, info, g)
+	b.fillLabels(b.ctx, info)
+	m := info.Members[0]
+	if m.ID != "456@lid" || m.AltID != "62812@s.whatsapp.net" || m.Label != "Tech lead" {
+		t.Errorf("member %q / %q with tag %q; want 456@lid / 62812@s.whatsapp.net, Tech lead", m.ID, m.AltID, m.Label)
+	}
+}
+
+// TestFillLabelsAddsLID: a member cached by phone JID alone gets their LID
+// as an alias once the mapping is known.
+func TestFillLabelsAddsLID(t *testing.T) {
+	b := testBackend(t)
+	pn, _ := types.ParseJID("62812@s.whatsapp.net")
+	lid, _ := types.ParseJID("456@lid")
+	me := types.NewJID("999", types.DefaultUserServer)
+	b.cli = whatsmeow.NewClient(&store.Device{ID: &me, Contacts: &store.NoopStore{}, LIDs: &oneLID{lid: lid, pn: pn}}, waLog.Noop)
+	info := &model.ChatInfo{ID: "123@g.us", IsGroup: true, Members: []model.Member{{ID: pn.String(), Admin: true}}}
+	b.fillLabels(b.ctx, info)
+	if got := info.Members[0].AltID; got != lid.String() {
+		t.Errorf("AltID %q, want %s", got, lid)
 	}
 }

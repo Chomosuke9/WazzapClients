@@ -448,7 +448,7 @@ func (b *Backend) parse(ctx context.Context, evt *events.Message) (p parsed, ok 
 			return p, ok
 		case waE2E.ProtocolMessage_GROUP_MEMBER_LABEL_CHANGE:
 			if ml := pm.GetMemberLabel(); evt.Info.IsGroup && b.setMemberLabel(ctx, chat.String(), evt.Info.Sender, ml) {
-				b.emitLabel(chat.String(), evt.Info.Sender, ml.GetLabel())
+				b.emitLabel(chat.String(), evt.Info.Sender, ml)
 			}
 			return p, false
 		default:
@@ -588,7 +588,7 @@ func (b *Backend) parse(ctx context.Context, evt *events.Message) (p parsed, ok 
 	p.msg.senderPush = evt.Info.PushName
 	if ml := c.ctx.GetMemberLabel(); ml != nil && evt.Info.IsGroup &&
 		b.setMemberLabel(ctx, chat.String(), evt.Info.Sender, ml) {
-		b.emitLabel(chat.String(), evt.Info.Sender, ml.GetLabel())
+		b.emitLabel(chat.String(), evt.Info.Sender, ml)
 	}
 	raw := evt.RawMessage
 	if raw == nil {

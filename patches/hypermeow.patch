@@ -138,6 +138,20 @@ index 3a78292..487ad0c 100644
  }
  
  // DownloadAny loops through the downloadable parts of the given message and downloads the first non-nil item.
+diff --git a/group.go b/group.go
+index 09773d3..e53597e 100644
+--- a/group.go
++++ b/group.go
+@@ -849,6 +849,9 @@ func (cli *Client) parseGroupNode(groupNode *waBinary.Node) (*types.GroupInfo, e
+ 		case "member_add_mode":
+ 			modeBytes, _ := child.Content.([]byte)
+ 			group.MemberAddMode = types.GroupMemberAddMode(modeBytes)
++		case "member_share_group_history_mode": // WazzapClients patch
++			modeBytes, _ := child.Content.([]byte)
++			group.MemberShareHistoryMode = types.GroupMemberShareHistoryMode(modeBytes)
+ 		case "linked_parent":
+ 			group.LinkedParentJID = childAG.JID("jid")
+ 		case "default_sub_group":
 diff --git a/instant_patch.go b/instant_patch.go
 new file mode 100644
 index 0000000..25e34f9
@@ -990,6 +1004,36 @@ index 0000000..4c9c1fa
 +		t.Errorf("admin revoke = %q, want 8", got)
 +	}
 +}
+diff --git a/types/group.go b/types/group.go
+index 925b6ff..2c904e4 100644
+--- a/types/group.go
++++ b/types/group.go
+@@ -17,6 +17,15 @@ const (
+ 	GroupMemberAddModeAllMember GroupMemberAddMode = "all_member_add"
+ )
+ 
++// GroupMemberShareHistoryMode says who may share a group's recent messages
++// with the people they add (WazzapClients patch).
++type GroupMemberShareHistoryMode string
++
++const (
++	GroupMemberShareHistoryModeAdmin     GroupMemberShareHistoryMode = "admin_share"
++	GroupMemberShareHistoryModeAllMember GroupMemberShareHistoryMode = "all_member_share"
++)
++
+ // GroupInfo contains basic information about a group chat on WhatsApp.
+ type GroupInfo struct {
+ 	JID      JID
+@@ -44,6 +53,9 @@ type GroupInfo struct {
+ 	ParticipantCount     int
+ 
+ 	MemberAddMode GroupMemberAddMode
++	// MemberShareHistoryMode is the group's member_share_group_history_mode
++	// ("" when the group node has none). WazzapClients patch.
++	MemberShareHistoryMode GroupMemberShareHistoryMode
+ 
+ 	// Suspended indicates whether the group is currently paused/suspended.
+ 	Suspended bool
 diff --git a/upload.go b/upload.go
 index adf3aa9..9bbf3df 100644
 --- a/upload.go

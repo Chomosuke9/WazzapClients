@@ -222,6 +222,14 @@ func (u *UI) canAddMembers(c *model.Chat) bool {
 	return u.isAdminIn(info) || !info.AdminsAdd
 }
 
+// canShareHistory reports whether you may share a group's recent messages
+// with the people you add: unless its Send message history is off, which
+// leaves it to admins.
+func (u *UI) canShareHistory(chatID string) bool {
+	info := u.chatMembers(chatID) // fetched again on every InfoEvent
+	return info == nil || !info.AdminsShare || u.isAdminIn(info)
+}
+
 // openAddMembers picks people to add to a group.
 func (u *UI) openAddMembers(c *model.Chat) {
 	u.dialog = dialogState{kind: dialogForward, contacts: true, addTo: c.ID}
@@ -250,14 +258,29 @@ func (u *UI) addMembers(chat string, ids []string, share bool) {
 				failed = append(failed, r.Name)
 			}
 		}
+		var msg string
 		switch {
 		case len(failed) == 0 && added == 1:
-			u.toast("Added 1 member")
+			msg = "Added 1 member"
 		case len(failed) == 0:
-			u.toast("Added " + itoa(added) + " members")
+			msg = "Added " + itoa(added) + " members"
 		default:
-			u.toast("Couldn't add " + strings.Join(failed, ", ") + ". Invite them with the group link instead.")
+			// At most three names, so the toast's two lines hold it all.
+			who := strings.Join(failed, ", ")
+			if len(failed) > 3 {
+				who = strings.Join(failed[:2], ", ") + " and " + itoa(len(failed)-2) + " others"
+			}
+			msg = "Couldn't add " + who + ". Invite them with the group link instead."
 		}
+		if e.Note != "" && added > 0 {
+			// Why the recent messages weren't shared, first: the toast shows
+			// two lines, and a long list of names would cut it off.
+			msg = e.Note + " " + msg
+			if !strings.HasSuffix(msg, ".") {
+				msg += "."
+			}
+		}
+		u.toast(msg)
 	})
 }
 
