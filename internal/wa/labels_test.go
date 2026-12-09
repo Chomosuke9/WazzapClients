@@ -9,6 +9,7 @@ import (
 
 	"github.com/polymorfa/hypermeow/proto/waE2E"
 	"github.com/polymorfa/hypermeow/proto/waHistorySync"
+	"github.com/polymorfa/hypermeow/types"
 	"github.com/polymorfa/hypermeow/types/events"
 	"google.golang.org/protobuf/proto"
 
@@ -204,5 +205,17 @@ func TestHistoryLabelsRefreshInfo(t *testing.T) {
 	}
 	if sync() {
 		t.Error("the same tag again was sent again")
+	}
+}
+
+// TestStoreMemberLabelError: a write that fails is reported, even for a
+// removal that matches what's known (nothing).
+func TestStoreMemberLabelError(t *testing.T) {
+	b := testBackend(t)
+	me, _ := types.ParseJID("456@lid")
+	b.store.db.Close()
+	ml := &waE2E.MemberLabel{Label: proto.String(""), LabelTimestamp: proto.Int64(1_700_000_000)}
+	if changed, err := b.storeMemberLabel(b.ctx, "123@g.us", me, ml); err == nil || changed {
+		t.Errorf("changed %v, err %v; want the write's error", changed, err)
 	}
 }

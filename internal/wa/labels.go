@@ -111,8 +111,14 @@ func (b *Backend) labelsOf(ctx context.Context, chat string) map[string]memberLa
 // shows) in a group, unless a newer one is known. It reports whether
 // either changed.
 func (b *Backend) setMemberLabel(ctx context.Context, chat string, member types.JID, ml *waE2E.MemberLabel) bool {
+	changed, _ := b.storeMemberLabel(ctx, chat, member, ml)
+	return changed
+}
+
+// storeMemberLabel is setMemberLabel, with the error of a write that failed.
+func (b *Backend) storeMemberLabel(ctx context.Context, chat string, member types.JID, ml *waE2E.MemberLabel) (bool, error) {
 	if ml == nil || member.IsEmpty() {
-		return false
+		return false, nil
 	}
 	ts := ml.GetLabelTimestamp()
 	if ts > 1e11 {
@@ -128,16 +134,16 @@ func (b *Backend) setMemberLabel(ctx context.Context, chat string, member types.
 		l.hide = !show
 	}
 	if ok && (ts < old.ts || ts == old.ts && old.label == l.label && old.hide == l.hide) {
-		return false
+		return false, nil
 	}
 	_, err := b.store.db.ExecContext(ctx, `INSERT INTO wz_member_labels (chat, member, label, ts, hide_admin) VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT (chat, member) DO UPDATE SET label = excluded.label, ts = excluded.ts, hide_admin = excluded.hide_admin`,
 		chat, who, l.label, ts, l.hide)
 	if err != nil {
-		return false
+		return false, err
 	}
 	labels[who] = l
-	return old.label != l.label || old.hide != l.hide
+	return old.label != l.label || old.hide != l.hide, nil
 }
 
 // memberLabelOf returns a group member's latest label ("" once removed).
@@ -197,16 +203,12 @@ func (b *Backend) sendMemberLabel(ctx context.Context, cli *whatsmeow.Client, ji
 		return err
 	}
 	me := b.ownJID(jid.String())
-	if b.setMemberLabel(ctx, jid.String(), me, ml) {
-		b.emitLabel(jid.String(), me, ml)
-		return nil
-	}
-	// Nothing changed here: either it already was so, or it couldn't be kept.
-	b.labelMu.Lock()
-	kept := b.labelsOf(ctx, jid.String())[b.canonical(ctx, me).String()]
-	b.labelMu.Unlock()
-	if kept.label != ml.GetLabel() || kept.hide != hideAdmin {
+	changed, err := b.storeMemberLabel(ctx, jid.String(), me, ml)
+	if err != nil {
 		return errors.New("Member tag sent, but it couldn't be saved here.")
+	}
+	if changed {
+		b.emitLabel(jid.String(), me, ml)
 	}
 	return nil
 }
