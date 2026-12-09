@@ -331,3 +331,33 @@ func TestLabelsAcrossIDs(t *testing.T) {
 		t.Errorf("event %+v, want Boss for both IDs", ev)
 	}
 }
+
+// TestLabelUpdateKeepsAliasHide: an update under the LID without
+// showAdminBadge keeps the choice a phone JID's row holds, and your own
+// tag kept under your phone JID still shows in the member list.
+func TestLabelUpdateKeepsAliasHide(t *testing.T) {
+	b := testBackend(t)
+	lid, _ := types.ParseJID("456@lid")
+	pn, _ := types.ParseJID("62812@s.whatsapp.net")
+	if _, err := b.store.db.ExecContext(b.ctx, `INSERT INTO wz_member_labels (chat, member, label, ts, hide_admin) VALUES (?, ?, ?, ?, 1)`,
+		"123@g.us", pn.String(), "Lead", 1_700_000_000); err != nil {
+		t.Fatal(err)
+	}
+	none := &store.NoopStore{}
+	b.cli = whatsmeow.NewClient(&store.Device{ID: &pn, LID: lid, Contacts: none, LIDs: &oneLID{lid: lid, pn: pn}}, waLog.Noop)
+
+	info := &model.ChatInfo{ID: "123@g.us", IsGroup: true, Members: []model.Member{{ID: lid.String(), Me: true, Admin: true}}}
+	b.fillLabels(b.ctx, info)
+	if m := info.Members[0]; m.Label != "Lead" || !m.HideAdmin {
+		t.Errorf("your tag %q, hide %v; want Lead, true", m.Label, m.HideAdmin)
+	}
+
+	ml := &waE2E.MemberLabel{Label: proto.String("Boss"), LabelTimestamp: proto.Int64(1_700_000_100)}
+	if !b.setMemberLabel(b.ctx, "123@g.us", lid, ml) {
+		t.Fatal("the newer tag wasn't kept")
+	}
+	b.fillLabels(b.ctx, info)
+	if m := info.Members[0]; m.Label != "Boss" || !m.HideAdmin {
+		t.Errorf("tag %q, hide %v; want Boss with the pill still off", m.Label, m.HideAdmin)
+	}
+}

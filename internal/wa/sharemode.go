@@ -26,3 +26,31 @@ func setShareHistoryMode(ctx context.Context, cli *whatsmeow.Client, jid types.J
 	_, err := cli.DangerousInternals().SendGroupIQ(ctx, "set", jid, waBinary.Node{Tag: shareModeTag, Content: []byte(mode)})
 	return err
 }
+
+// mayShareHistory reports whether you may share a group's recent messages
+// with the people you add, asking the server for the group's mode rather
+// than trusting a cached one: everyone may unless it's admin_share, when
+// only admins may. A group whose node carries no mode (one from before the
+// setting existed) is taken as all_member_share, as the app did before it
+// read the mode; the server is the one that enforces it.
+func (b *Backend) mayShareHistory(ctx context.Context, cli *whatsmeow.Client, jid types.JID) bool {
+	g, err := cli.GetGroupInfo(ctx, jid)
+	if err != nil {
+		b.log.Warnf("check %s's message history mode: %v", jid, err)
+		return false
+	}
+	return sharesHistory(g, b.isMe)
+}
+
+// sharesHistory is mayShareHistory's rule for a group's info.
+func sharesHistory(g *types.GroupInfo, isMe func(types.JID) bool) bool {
+	if g.MemberShareHistoryMode != types.GroupMemberShareHistoryModeAdmin {
+		return true
+	}
+	for _, p := range g.Participants {
+		if (p.IsAdmin || p.IsSuperAdmin) && (isMe(p.JID) || !p.LID.IsEmpty() && isMe(p.LID)) {
+			return true
+		}
+	}
+	return false
+}

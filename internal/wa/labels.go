@@ -124,11 +124,14 @@ func (b *Backend) storeMemberLabel(ctx context.Context, chat string, member type
 	if ts > 1e11 {
 		ts /= 1000 // milliseconds
 	}
-	who := b.canonical(ctx, member).String()
+	ids := b.labelIDs(ctx, member)
+	who := ids[0] // the canonical ID, which it's kept under
 	b.labelMu.Lock()
 	defer b.labelMu.Unlock()
 	labels := b.labelsOf(ctx, chat)
-	old, ok := labels[who]
+	// What showed before is the newest of the member's IDs' rows (one may
+	// be under a phone JID from before their LID was known).
+	old, ok := newestLabel(labels, ids)
 	l := memberLabel{label: ml.GetLabel(), ts: ts, hide: old.hide}
 	if show, set := showAdminBadge(ml); set {
 		l.hide = !show
@@ -247,18 +250,17 @@ func (b *Backend) fillLabels(ctx context.Context, info *model.ChatInfo) {
 	if !info.IsGroup || len(info.Members) == 0 {
 		return
 	}
-	var mine string // your own are kept under your canonical ID
+	var mine []string // your own are kept under your canonical ID
 	if me := b.ownJID(info.ID); !me.IsEmpty() {
-		mine = b.canonical(ctx, me).String()
+		mine = b.labelIDs(ctx, me)
 	}
 	// Labels are kept under the canonical ID, which a member's (a phone
 	// JID cached before its LID was known) may not be yet: try it, and the
 	// ID and AltID as they are.
 	keys := make([][]string, len(info.Members))
 	for i, m := range info.Members {
-		if m.Me && mine != "" {
-			keys[i] = []string{mine}
-			continue
+		if m.Me {
+			keys[i] = append(keys[i], mine...)
 		}
 		for _, id := range []string{m.ID, m.AltID} {
 			if j, err := types.ParseJID(id); err == nil && !j.IsEmpty() {
