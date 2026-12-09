@@ -116,8 +116,17 @@ func (b *Backend) setMemberLabel(ctx context.Context, chat string, member types.
 	return changed
 }
 
+// errLabelWiped: the account was wiped while the label was being sent.
+var errLabelWiped = errors.New("the account was logged out")
+
 // storeMemberLabel is setMemberLabel, with the error of a write that failed.
 func (b *Backend) storeMemberLabel(ctx context.Context, chat string, member types.JID, ml *waE2E.MemberLabel) (bool, error) {
+	return b.storeMemberLabelIn(ctx, chat, member, ml, nil)
+}
+
+// storeMemberLabelIn stores it only if no wipe came since gen was read
+// (nil: any time).
+func (b *Backend) storeMemberLabelIn(ctx context.Context, chat string, member types.JID, ml *waE2E.MemberLabel, gen *uint64) (bool, error) {
 	if ml == nil || member.IsEmpty() {
 		return false, nil
 	}
@@ -129,6 +138,9 @@ func (b *Backend) storeMemberLabel(ctx context.Context, chat string, member type
 	who := ids[0] // the canonical ID, which it's kept under
 	b.labelMu.Lock()
 	defer b.labelMu.Unlock()
+	if gen != nil && *gen != b.labelGen {
+		return false, errLabelWiped
+	}
 	labels := b.labelsOf(ctx, chat)
 	// What showed before is the newest of the member's IDs' rows (one may
 	// be under a phone JID from before their LID was known).
@@ -250,11 +262,17 @@ func (b *Backend) sendMemberLabel(ctx context.Context, cli *whatsmeow.Client, ji
 		MemberLabel: ml,
 	}}
 	me := b.ownJID(jid.String()) // before the send: the account that sends it
+	b.labelMu.Lock()
+	gen := b.labelGen
+	b.labelMu.Unlock()
 	meta := memberLabelMeta()
 	if _, err := b.sendMessage(ctx, cli, jid, msg, whatsmeow.SendRequestExtra{AdditionalNodes: &meta}); err != nil {
 		return err
 	}
-	changed, err := b.storeMemberLabel(ctx, jid.String(), me, ml)
+	changed, err := b.storeMemberLabelIn(ctx, jid.String(), me, ml, &gen)
+	if errors.Is(err, errLabelWiped) {
+		return nil // sent; the account it was for is gone
+	}
 	if err != nil {
 		return errors.New("Member tag sent, but it couldn't be saved here.")
 	}

@@ -191,7 +191,7 @@ var lightPalette = Palette{
 	Hover: rgb(0xf6f5f4), Selected: rgb(0xf6f5f4), Search: rgb(0xf6f5f4),
 	Chip: rgb(0xffffff), ChipBorder: rgb(0xcccccc), ChipText: rgb(0x666666),
 	ChipActive: rgb(0xd9fdd3), ChipActiveBorder: rgb(0xd9fdd3), ChipActiveText: rgb(0x15603e),
-	AdminBadge: rgb(0x9a6400),
+	AdminBadge: rgb(0x8f5d00), // 4.9:1 on its pill's fill over a white bubble
 
 	Text: rgb(0x0a0a0a), TextSecondary: rgb(0x666666), Icon: rgb(0x666666), IconActive: rgb(0x0a0a0a),
 	IconStrong: rgb(0x0a0a0a),

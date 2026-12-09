@@ -3,6 +3,7 @@ package wa
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -407,5 +408,20 @@ func TestAliasBadgeMerge(t *testing.T) {
 	b.fillLabels(b.ctx, info)
 	if m := info.Members[0]; m.Label != "Newer" || !m.HideAdmin {
 		t.Errorf("after a tag: %q, hide %v; want Newer with the pill off", m.Label, m.HideAdmin)
+	}
+}
+
+// TestLabelAfterWipe: a tag sent before a wipe isn't kept after it.
+func TestLabelAfterWipe(t *testing.T) {
+	b := testBackend(t)
+	who, _ := types.ParseJID("456@lid")
+	gen := b.labelGen
+	b.wipeData()
+	ml := &waE2E.MemberLabel{Label: proto.String("Lead"), LabelTimestamp: proto.Int64(1_700_000_000)}
+	if _, err := b.storeMemberLabelIn(b.ctx, "123@g.us", who, ml, &gen); !errors.Is(err, errLabelWiped) {
+		t.Fatalf("err %v, want errLabelWiped", err)
+	}
+	if l, ok := b.memberLabelOf(b.ctx, "123@g.us", who.String()); ok {
+		t.Errorf("tag %q kept after the wipe", l)
 	}
 }

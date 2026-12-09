@@ -139,6 +139,7 @@ func TestMemberTagSync(t *testing.T) {
 			}
 		}
 		u.labelChanged(model.LabelEvent{ChatID: "work", Members: []string{u.meID}, Label: "QA", HideAdmin: hide})
+		u.memberTagSync("work") // as applyEvents does after the batch
 	}
 	setMine(true)
 	if !u.memberTag.hide || !u.memberTag.origHide {
@@ -148,5 +149,36 @@ func TestMemberTagSync(t *testing.T) {
 	setMine(true)
 	if u.memberTag.hide {
 		t.Error("the change from elsewhere undid the switch flipped here")
+	}
+}
+
+// TestMemberTagRebase: a tag changed on another device while the dialog is
+// open replaces the untouched field, so a switch-only Save doesn't send the
+// old tag back; a tag typed here stays.
+func TestMemberTagRebase(t *testing.T) {
+	it := newInfoTest(t, "work")
+	u := it.u
+	slashHost{u: u}.Group(model.GroupRequest{ChatID: "work", Action: model.GroupMemberLabel, Text: "QA"}, func(model.GroupEvent) {})
+	it.frame()
+	u.openMemberTag("work", "QA")
+	u.dialog.anim.snap(true)
+	it.frame()
+	setMine := func(label string) {
+		for i, m := range u.backend.Info("work").Members {
+			if m.Me {
+				u.backend.Info("work").Members[i].Label = label
+			}
+		}
+		u.labelChanged(model.LabelEvent{ChatID: "work", Members: []string{u.meID}, Label: label})
+		u.memberTagSync("work")
+	}
+	setMine("Lead")
+	if got := u.memberTag.ed.Text(); got != "Lead" || u.memberTag.orig != "Lead" {
+		t.Errorf("field %q, orig %q; want Lead", got, u.memberTag.orig)
+	}
+	u.memberTag.ed.SetText("Typed")
+	setMine("Boss")
+	if got := u.memberTag.ed.Text(); got != "Typed" {
+		t.Errorf("field %q: the change from elsewhere replaced what was typed", got)
 	}
 }

@@ -104,6 +104,13 @@ func (b *Backend) fetchInfo(jid types.JID) {
 	defer cancel()
 	cli := b.client()
 	online := cli != nil && cli.IsConnected()
+	b.infoMu.Lock()
+	if b.infoGen == nil {
+		b.infoGen = map[string]uint64{}
+	}
+	b.infoGen[jid.String()]++
+	gen := b.infoGen[jid.String()]
+	b.infoMu.Unlock()
 	if !online {
 		// Try again once connected.
 		b.infoMu.Lock()
@@ -156,6 +163,13 @@ func (b *Backend) fetchInfo(jid types.JID) {
 		}
 	}
 	raw, _ := json.Marshal(info)
+	// A newer fetch started since: it stores what's current (an older
+	// answer would bring back, say, a sharing mode just changed).
+	b.infoMu.Lock()
+	defer b.infoMu.Unlock()
+	if b.infoGen[jid.String()] != gen {
+		return
+	}
 	_ = b.store.setMetaValue(b.ctx, "info:"+jid.String(), string(raw))
 	b.emit(model.InfoEvent{ChatID: jid.String()})
 }

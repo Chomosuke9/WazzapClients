@@ -30,11 +30,12 @@ const memberTagHelp = "https://faq.whatsapp.com/"
 // memberTagState is the Add member tag dialog's.
 type memberTagState struct {
 	chatID   string
-	orig     string // the tag when the dialog opened
+	orig     string // the tag as last known (another device may change it)
 	ed       widget.Editor
 	hide     bool        // Show admin tag in chat is off
 	origHide bool        // the choice as last known (another device may change it)
 	touched  bool        // the switch was flipped here
+	stale    bool        // a LabelEvent came for the group: sync after the batch
 	list     widget.List // the body, when the window is too short for it
 }
 
@@ -59,9 +60,10 @@ func (u *UI) openMemberTag(chatID, current string) {
 	u.requestFocus(&t.ed)
 }
 
-// memberTagSync takes your Admin pill's choice as the group's member list
-// now has it (another of your devices changed it): the trash keeps it, and
-// the switch follows unless it was flipped here.
+// memberTagSync takes your tag and Admin pill's choice as the group's
+// member list now has them (another of your devices changed them): what
+// the trash and a Save compare with follows, and so do the field and the
+// switch unless they were changed here.
 func (u *UI) memberTagSync(chatID string) {
 	t := &u.memberTag
 	if u.dialog.kind != dialogMemberTag || t.chatID != chatID {
@@ -72,11 +74,17 @@ func (u *UI) memberTagSync(chatID string) {
 		return
 	}
 	for _, m := range info.Members {
-		if m.Me {
-			t.origHide = m.HideAdmin
-			if !t.touched {
-				t.hide = m.HideAdmin
-			}
+		if !m.Me {
+			continue
+		}
+		if trimSpace(t.ed.Text()) == t.orig && m.Label != t.orig {
+			t.ed.SetText(m.Label)
+			t.ed.SetCaret(t.ed.Len(), t.ed.Len())
+		}
+		t.orig = m.Label
+		t.origHide = m.HideAdmin
+		if !t.touched {
+			t.hide = m.HideAdmin
 		}
 	}
 }

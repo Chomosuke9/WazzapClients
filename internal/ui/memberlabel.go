@@ -180,7 +180,9 @@ func (u *UI) labelChanged(e model.LabelEvent) {
 	if u.info.open && u.info.chatID == e.ChatID {
 		u.info.stale = true // read once after the batch (applyEvents)
 	}
-	u.memberTagSync(e.ChatID)
+	if u.dialog.kind == dialogMemberTag && u.memberTag.chatID == e.ChatID {
+		u.memberTag.stale = true // synced once after the batch (applyEvents)
+	}
 	if u.selected == nil || u.selected.ID != e.ChatID {
 		return
 	}

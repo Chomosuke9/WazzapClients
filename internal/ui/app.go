@@ -1493,6 +1493,10 @@ func (u *UI) applyEvents() {
 	if u.listsStale {
 		u.loadLists()
 	}
+	if u.memberTag.stale {
+		u.memberTag.stale = false
+		u.memberTagSync(u.memberTag.chatID)
+	}
 	if u.info.stale { // once for a batch of LabelEvents
 		u.info.stale = false
 		if u.info.open {
