@@ -32,8 +32,9 @@ type memberTagState struct {
 	chatID   string
 	orig     string // the tag when the dialog opened
 	ed       widget.Editor
-	hide     bool // Show admin tag in chat is off
-	origHide bool
+	hide     bool        // Show admin tag in chat is off
+	origHide bool        // the choice as last known (another device may change it)
+	touched  bool        // the switch was flipped here
 	list     widget.List // the body, when the window is too short for it
 }
 
@@ -49,13 +50,35 @@ func (u *UI) openMemberTag(chatID, current string) {
 			}
 		}
 	}
-	t.origHide = t.hide
+	t.origHide, t.touched = t.hide, false
 	t.ed.SingleLine, t.ed.Submit = true, true
 	t.ed.MaxLen = model.MemberLabelMax
 	t.ed.SetText(current)
 	t.ed.SetCaret(t.ed.Len(), t.ed.Len())
 	u.dialog = dialogState{kind: dialogMemberTag}
 	u.requestFocus(&t.ed)
+}
+
+// memberTagSync takes your Admin pill's choice as the group's member list
+// now has it (another of your devices changed it): the trash keeps it, and
+// the switch follows unless it was flipped here.
+func (u *UI) memberTagSync(chatID string) {
+	t := &u.memberTag
+	if u.dialog.kind != dialogMemberTag || t.chatID != chatID {
+		return
+	}
+	info := u.chatMembers(chatID)
+	if info == nil {
+		return
+	}
+	for _, m := range info.Members {
+		if m.Me {
+			t.origHide = m.HideAdmin
+			if !t.touched {
+				t.hide = m.HideAdmin
+			}
+		}
+	}
 }
 
 // saveMemberTag sends label as your tag in the dialog's group.
@@ -95,7 +118,7 @@ func (u *UI) memberTagPanel(gtx C) D {
 	tag := trimSpace(t.ed.Text())
 	admin := u.amAdmin(t.chatID)
 	if open && admin && u.btn("mtag:admin").Clicked(gtx) {
-		t.hide = !t.hide
+		t.hide, t.touched = !t.hide, true
 	}
 	changed := tag != t.orig || t.hide != t.origHide
 	if open && u.btn("mtag:close").Clicked(gtx) {

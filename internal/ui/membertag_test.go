@@ -120,3 +120,33 @@ func TestAdminBadge(t *testing.T) {
 		t.Error("your own message got a pill")
 	}
 }
+
+// TestMemberTagSync: your Admin pill's choice changed on another device
+// while the dialog is open reaches it; a switch flipped here stays.
+func TestMemberTagSync(t *testing.T) {
+	it := newInfoTest(t, "work")
+	u := it.u
+	// A tag of yours, which makes the mock keep the group's info.
+	slashHost{u: u}.Group(model.GroupRequest{ChatID: "work", Action: model.GroupMemberLabel, Text: "QA"}, func(model.GroupEvent) {})
+	it.frame()
+	u.openMemberTag("work", "QA")
+	u.dialog.anim.snap(true)
+	it.frame()
+	setMine := func(hide bool) {
+		for i, m := range u.backend.Info("work").Members {
+			if m.Me {
+				u.backend.Info("work").Members[i].HideAdmin = hide
+			}
+		}
+		u.labelChanged(model.LabelEvent{ChatID: "work", Members: []string{u.meID}, Label: "QA", HideAdmin: hide})
+	}
+	setMine(true)
+	if !u.memberTag.hide || !u.memberTag.origHide {
+		t.Fatalf("hide %v, orig %v after another device turned the pill off", u.memberTag.hide, u.memberTag.origHide)
+	}
+	it.click("mtag:admin") // on again, here
+	setMine(true)
+	if u.memberTag.hide {
+		t.Error("the change from elsewhere undid the switch flipped here")
+	}
+}

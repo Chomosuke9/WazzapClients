@@ -249,11 +249,11 @@ func (b *Backend) sendMemberLabel(ctx context.Context, cli *whatsmeow.Client, ji
 		Type:        waE2E.ProtocolMessage_GROUP_MEMBER_LABEL_CHANGE.Enum(),
 		MemberLabel: ml,
 	}}
+	me := b.ownJID(jid.String()) // before the send: the account that sends it
 	meta := memberLabelMeta()
 	if _, err := b.sendMessage(ctx, cli, jid, msg, whatsmeow.SendRequestExtra{AdditionalNodes: &meta}); err != nil {
 		return err
 	}
-	me := b.ownJID(jid.String())
 	changed, err := b.storeMemberLabel(ctx, jid.String(), me, ml)
 	if err != nil {
 		return errors.New("Member tag sent, but it couldn't be saved here.")
