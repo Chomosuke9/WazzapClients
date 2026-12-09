@@ -47,8 +47,13 @@ func sharesHistory(g *types.GroupInfo, isMe func(types.JID) bool) bool {
 		return true
 	}
 	for _, p := range g.Participants {
-		if (p.IsAdmin || p.IsSuperAdmin) && (isMe(p.JID) || !p.LID.IsEmpty() && isMe(p.LID)) {
-			return true
+		if !p.IsAdmin && !p.IsSuperAdmin {
+			continue
+		}
+		for _, j := range []types.JID{p.JID, p.LID, p.PhoneNumber} {
+			if !j.IsEmpty() && isMe(j) {
+				return true
+			}
 		}
 	}
 	return false

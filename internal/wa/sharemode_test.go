@@ -30,4 +30,12 @@ func TestSharesHistory(t *testing.T) {
 			t.Errorf("mode %q, admin %v: %v, want %v", c.mode, c.admin, got, c.want)
 		}
 	}
+	// An admin known to the group by phone number alone.
+	other, _ := types.ParseJID("789@lid")
+	pn, _ := types.ParseJID("62812@s.whatsapp.net")
+	g := &types.GroupInfo{MemberShareHistoryMode: types.GroupMemberShareHistoryModeAdmin,
+		Participants: []types.GroupParticipant{{JID: other, PhoneNumber: pn, IsAdmin: true}}}
+	if !sharesHistory(g, func(j types.JID) bool { return j == pn }) {
+		t.Error("an admin matched by phone number may not share")
+	}
 }
