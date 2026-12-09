@@ -52,9 +52,9 @@ func (b *Backend) ManageGroup(r model.GroupRequest) {
 				switch may, cerr := b.mayShareHistory(ctx, cli, jid); {
 				case cerr != nil:
 					b.log.Warnf("check %s's message history mode: %v", jid, cerr)
-					b.emit(model.NoticeEvent{Text: "Couldn't share recent messages with the new members."})
+					ev.Note = "Couldn't share recent messages with the new members."
 				case !may:
-					b.emit(model.NoticeEvent{Text: "Only admins can share this group's recent messages."})
+					ev.Note = "Only admins can share this group's recent messages."
 				default:
 					b.shareWithAdded(cli, jid, ev.Members)
 				}

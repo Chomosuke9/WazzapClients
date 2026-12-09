@@ -258,14 +258,22 @@ func (u *UI) addMembers(chat string, ids []string, share bool) {
 				failed = append(failed, r.Name)
 			}
 		}
+		var msg string
 		switch {
 		case len(failed) == 0 && added == 1:
-			u.toast("Added 1 member")
+			msg = "Added 1 member"
 		case len(failed) == 0:
-			u.toast("Added " + itoa(added) + " members")
+			msg = "Added " + itoa(added) + " members"
 		default:
-			u.toast("Couldn't add " + strings.Join(failed, ", ") + ". Invite them with the group link instead.")
+			msg = "Couldn't add " + strings.Join(failed, ", ") + ". Invite them with the group link instead."
 		}
+		if e.Note != "" && added > 0 { // why the recent messages weren't shared
+			if !strings.HasSuffix(msg, ".") {
+				msg += "."
+			}
+			msg += " " + e.Note
+		}
+		u.toast(msg)
 	})
 }
 

@@ -1780,6 +1780,9 @@ type GroupEvent struct {
 	// Members is what happened to each member, for GroupAdd,
 	// GroupRemove, GroupPromote and GroupDemote.
 	Members []MemberResult
+	// Note is said with the result: for GroupAdd with ShareHistory, why
+	// the recent messages weren't shared, though the people were added.
+	Note string
 }
 
 // MemberResult is what a GroupRequest did to one member.

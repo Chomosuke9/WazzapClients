@@ -177,15 +177,26 @@ func (b *Backend) labelIDs(ctx context.Context, j types.JID) []string {
 	return ids
 }
 
-// newestLabel is the newest of the labels kept under any of ids.
+// newestLabel merges the labels kept under any of ids: the newest label,
+// and the Admin pill's choice of the change that last said it (each has its
+// own time, and either may be under another of the member's IDs).
 func newestLabel(labels map[string]memberLabel, ids []string) (memberLabel, bool) {
-	best, found := memberLabel{}, false
+	var out memberLabel
+	found := false
 	for _, k := range ids {
-		if l, ok := labels[k]; ok && k != "" && (!found || l.ts > best.ts) {
-			best, found = l, true
+		l, ok := labels[k]
+		if !ok || k == "" {
+			continue
 		}
+		if !found || l.ts > out.ts {
+			out.label, out.ts = l.label, l.ts
+		}
+		if !found || l.hideTS > out.hideTS {
+			out.hide, out.hideTS = l.hide, l.hideTS
+		}
+		found = true
 	}
-	return best, found
+	return out, found
 }
 
 // memberLabelOf returns a group member's latest label ("" once removed).

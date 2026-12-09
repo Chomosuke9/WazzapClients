@@ -381,3 +381,31 @@ func TestAdminBadgeOrder(t *testing.T) {
 		}
 	}
 }
+
+// TestAliasBadgeMerge: a phone JID's row that turned the pill off still
+// counts beside a newer LID row that never said, and a later tag carries
+// it into the LID's row.
+func TestAliasBadgeMerge(t *testing.T) {
+	b := testBackend(t)
+	lid, _ := types.ParseJID("456@lid")
+	pn, _ := types.ParseJID("62812@s.whatsapp.net")
+	if _, err := b.store.db.ExecContext(b.ctx, `INSERT INTO wz_member_labels (chat, member, label, ts, hide_admin, hide_ts) VALUES
+		(?1, ?2, 'Old', 1700000100, 1, 1700000100), (?1, ?3, 'New', 1700000200, 0, 0)`,
+		"123@g.us", pn.String(), lid.String()); err != nil {
+		t.Fatal(err)
+	}
+	none := &store.NoopStore{}
+	me := types.NewJID("999", types.DefaultUserServer)
+	b.cli = whatsmeow.NewClient(&store.Device{ID: &me, Contacts: none, LIDs: &oneLID{lid: lid, pn: pn}}, waLog.Noop)
+	info := &model.ChatInfo{ID: "123@g.us", IsGroup: true, Members: []model.Member{{ID: lid.String(), Admin: true}}}
+	b.fillLabels(b.ctx, info)
+	if m := info.Members[0]; m.Label != "New" || !m.HideAdmin {
+		t.Errorf("tag %q, hide %v; want New with the pill off", m.Label, m.HideAdmin)
+	}
+	b.setMemberLabel(b.ctx, "123@g.us", lid, &waE2E.MemberLabel{Label: proto.String("Newer"), LabelTimestamp: proto.Int64(1_700_000_300)})
+	b.labels = nil // read the rows again
+	b.fillLabels(b.ctx, info)
+	if m := info.Members[0]; m.Label != "Newer" || !m.HideAdmin {
+		t.Errorf("after a tag: %q, hide %v; want Newer with the pill off", m.Label, m.HideAdmin)
+	}
+}
