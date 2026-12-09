@@ -163,6 +163,7 @@ CREATE TABLE IF NOT EXISTS wz_member_labels (
 	label  TEXT NOT NULL DEFAULT '',  -- '' once they removed it
 	ts     INTEGER NOT NULL DEFAULT 0, -- Unix seconds it was set
 	hide_admin INTEGER NOT NULL DEFAULT 0, -- 1: their Admin pill is off (showAdminBadge false)
+	hide_ts    INTEGER NOT NULL DEFAULT 0, -- Unix seconds of the change that set hide_admin
 	PRIMARY KEY (chat, member)
 );
 `
@@ -229,6 +230,7 @@ var migrations = []string{
 	`ALTER TABLE wz_messages ADD COLUMN restricted INTEGER NOT NULL DEFAULT 0`,
 	`CREATE INDEX IF NOT EXISTS wz_messages_restricted ON wz_messages (chat, ts) WHERE restricted = 1`,
 	`ALTER TABLE wz_member_labels ADD COLUMN hide_admin INTEGER NOT NULL DEFAULT 0`, // labels.go
+	`ALTER TABLE wz_member_labels ADD COLUMN hide_ts INTEGER NOT NULL DEFAULT 0`,    // labels.go
 }
 
 func (s *msgStore) init(ctx context.Context) error {

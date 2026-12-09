@@ -118,6 +118,9 @@ func (b *Backend) fetchInfo(jid types.JID) {
 		g, err := cli.GetGroupInfo(ctx, jid)
 		if err != nil {
 			b.log.Debugf("group info %s: %v", jid, err)
+			b.infoMu.Lock()
+			delete(b.infoFetched, jid.String()) // asked again when next shown
+			b.infoMu.Unlock()
 			return
 		}
 		b.fillGroupInfo(ctx, info, g)

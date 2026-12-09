@@ -361,3 +361,23 @@ func TestLabelUpdateKeepsAliasHide(t *testing.T) {
 		t.Errorf("tag %q, hide %v; want Boss with the pill still off", m.Label, m.HideAdmin)
 	}
 }
+
+// TestAdminBadgeOrder: a newer tag that doesn't say whether the pill shows
+// doesn't shut out an older change that does, whichever comes first.
+func TestAdminBadgeOrder(t *testing.T) {
+	who, _ := types.ParseJID("456@lid")
+	tag := &waE2E.MemberLabel{Label: proto.String("Lead"), LabelTimestamp: proto.Int64(1_700_000_200)}
+	hide := &waE2E.MemberLabel{Label: proto.String(""), LabelTimestamp: proto.Int64(1_700_000_100)}
+	setShowAdminBadge(hide, false)
+	for _, order := range [][]*waE2E.MemberLabel{{tag, hide}, {hide, tag}} {
+		b := testBackend(t)
+		for _, ml := range order {
+			b.setMemberLabel(b.ctx, "123@g.us", who, ml)
+		}
+		info := &model.ChatInfo{ID: "123@g.us", IsGroup: true, Members: []model.Member{{ID: who.String(), Admin: true}}}
+		b.fillLabels(b.ctx, info)
+		if m := info.Members[0]; m.Label != "Lead" || !m.HideAdmin {
+			t.Errorf("tag %q, hide %v; want Lead with the pill off", m.Label, m.HideAdmin)
+		}
+	}
+}

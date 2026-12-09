@@ -39,9 +39,10 @@ import (
 // known choice; kept in wz_member_labels.hide_admin.
 
 type memberLabel struct {
-	label string
-	ts    int64
-	hide  bool // they turned off Show admin tag in chat
+	label  string
+	ts     int64 // when the label was set
+	hide   bool  // they turned off Show admin tag in chat
+	hideTS int64 // the time of the change that last said whether
 }
 
 // showAdminBadgeField is MemberLabel's showAdminBadge.
@@ -88,7 +89,7 @@ func (b *Backend) labelsOf(ctx context.Context, chat string) map[string]memberLa
 		return m
 	}
 	m := map[string]memberLabel{}
-	rows, err := b.store.db.QueryContext(ctx, `SELECT member, label, ts, hide_admin FROM wz_member_labels WHERE chat = ?`, chat)
+	rows, err := b.store.db.QueryContext(ctx, `SELECT member, label, ts, hide_admin, hide_ts FROM wz_member_labels WHERE chat = ?`, chat)
 	if err != nil {
 		return m // not cached: tried again next time
 	}
@@ -96,7 +97,7 @@ func (b *Backend) labelsOf(ctx context.Context, chat string) map[string]memberLa
 	for rows.Next() {
 		var who string
 		var l memberLabel
-		if rows.Scan(&who, &l.label, &l.ts, &l.hide) == nil {
+		if rows.Scan(&who, &l.label, &l.ts, &l.hide, &l.hideTS) == nil {
 			m[who] = l
 		}
 	}
@@ -132,16 +133,23 @@ func (b *Backend) storeMemberLabel(ctx context.Context, chat string, member type
 	// What showed before is the newest of the member's IDs' rows (one may
 	// be under a phone JID from before their LID was known).
 	old, ok := newestLabel(labels, ids)
-	l := memberLabel{label: ml.GetLabel(), ts: ts, hide: old.hide}
-	if show, set := showAdminBadge(ml); set {
-		l.hide = !show
+	// The label and the Admin pill's choice each go by their own time: a
+	// change that doesn't say whether the pill shows (no showAdminBadge)
+	// leaves the choice, so an older change that does say still counts.
+	l := old
+	if !ok || ts > old.ts || ts == old.ts && ml.GetLabel() != old.label {
+		l.label, l.ts = ml.GetLabel(), ts
 	}
-	if ok && (ts < old.ts || ts == old.ts && old.label == l.label && old.hide == l.hide) {
+	if show, set := showAdminBadge(ml); set && (!ok || ts >= old.hideTS) {
+		l.hide, l.hideTS = !show, ts
+	}
+	if ok && l == old {
 		return false, nil
 	}
-	_, err := b.store.db.ExecContext(ctx, `INSERT INTO wz_member_labels (chat, member, label, ts, hide_admin) VALUES (?, ?, ?, ?, ?)
-		ON CONFLICT (chat, member) DO UPDATE SET label = excluded.label, ts = excluded.ts, hide_admin = excluded.hide_admin`,
-		chat, who, l.label, ts, l.hide)
+	_, err := b.store.db.ExecContext(ctx, `INSERT INTO wz_member_labels (chat, member, label, ts, hide_admin, hide_ts) VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT (chat, member) DO UPDATE SET label = excluded.label, ts = excluded.ts,
+			hide_admin = excluded.hide_admin, hide_ts = excluded.hide_ts`,
+		chat, who, l.label, l.ts, l.hide, l.hideTS)
 	if err != nil {
 		return false, err
 	}

@@ -82,16 +82,20 @@ func TestShowAdminTag(t *testing.T) {
 		t.Error("the dialog opened with the switch on again")
 	}
 
-	// Andre turning his off takes his pill away.
-	u.labelChanged(model.LabelEvent{ChatID: "work", Members: []string{"andre"}, HideAdmin: true})
-	info := u.chatMembers("work")
+	// Andre turning his off takes his pill away: the backend (which kept
+	// the group's info after Save) changes, then its LabelEvent comes.
+	msg := &model.Message{ChatID: "work", SenderID: "andre"}
+	if !u.senderAdmin(msg) {
+		t.Fatal("Andre has no pill to begin with")
+	}
+	info := u.backend.Info("work")
 	for i := range info.Members {
 		if info.Members[i].ID == "andre" {
 			info.Members[i].HideAdmin = true
 		}
 	}
-	u.conv.admins = adminCache{}
-	if u.senderAdmin(&model.Message{ChatID: "work", SenderID: "andre"}) {
+	u.labelChanged(model.LabelEvent{ChatID: "work", Members: []string{"andre"}, HideAdmin: true})
+	if u.senderAdmin(msg) {
 		t.Error("Andre's pill shows with his switch off")
 	}
 }
