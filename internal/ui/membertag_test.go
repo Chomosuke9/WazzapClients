@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"image/color"
 	"testing"
 
 	"gioui.org/layout"
@@ -180,5 +181,21 @@ func TestMemberTagRebase(t *testing.T) {
 	setMine("Boss")
 	if got := u.memberTag.ed.Text(); got != "Typed" {
 		t.Errorf("field %q: the change from elsewhere replaced what was typed", got)
+	}
+}
+
+// TestAdminPillContrast: the pill's text keeps 4.5:1 on its fill, even on a
+// palette's bubble (Everforest's dark one) where the amber alone falls short.
+func TestAdminPillContrast(t *testing.T) {
+	dp, lp := darkPalette, lightPalette
+	u := &UI{pal: &dp, dark: true}
+	for _, bg := range []color.NRGBA{rgb(0x3d484d), darkPalette.BubbleIn} {
+		if fg, fill, _ := u.adminColors(bg); contrast(fg, fill) < 4.5 {
+			t.Errorf("dark on %v: %.2f:1", bg, contrast(fg, fill))
+		}
+	}
+	u = &UI{pal: &lp}
+	if fg, fill, _ := u.adminColors(lightPalette.BubbleIn); contrast(fg, fill) < 4.5 {
+		t.Errorf("light: %.2f:1", contrast(fg, fill))
 	}
 }

@@ -174,8 +174,14 @@ func (b *Backend) fetchInfo(jid types.JID) {
 	if gen < b.infoStored[jid.String()] {
 		return
 	}
+	if err := b.store.setMetaValue(b.ctx, "info:"+jid.String(), string(raw)); err != nil {
+		// Nothing stored: an older answer may still store, and the panel
+		// asks again when next shown.
+		b.log.Warnf("store info %s: %v", jid, err)
+		delete(b.infoFetched, jid.String())
+		return
+	}
 	b.infoStored[jid.String()] = gen
-	_ = b.store.setMetaValue(b.ctx, "info:"+jid.String(), string(raw))
 	b.emit(model.InfoEvent{ChatID: jid.String()})
 }
 

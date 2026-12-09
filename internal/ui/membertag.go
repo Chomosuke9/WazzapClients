@@ -307,7 +307,11 @@ func (u *UI) memberTagPreview(gtx C, tag string, admin bool) D {
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 				layout.Rigid(func(gtx C) D {
 					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-						layout.Rigid(u.label(15.5, name, col, labelOpts{weight: font.Medium, maxLines: 1}).Layout),
+						// The name gives way first: the pill keeps its width.
+						layout.Flexed(1, func(gtx C) D {
+							gtx.Constraints.Min.X = 0
+							return u.label(15.5, name, col, labelOpts{weight: font.Medium, maxLines: 1}).Layout(gtx)
+						}),
 						layout.Rigid(func(gtx C) D {
 							if !admin {
 								return D{}
@@ -430,10 +434,19 @@ type adminCache struct {
 // rim of it.
 func (u *UI) adminColors(bg color.NRGBA) (text, fill, rim color.NRGBA) {
 	a := u.pal.AdminBadge
+	fill, rim = mix(bg, a, 0.1), mix(bg, a, 0.3)
+	toward := color.NRGBA{A: 255}
 	if u.dark {
-		return a, mix(bg, a, 0.1), mix(bg, a, 0.38)
+		rim = mix(bg, a, 0.38)
+		toward = color.NRGBA{R: 255, G: 255, B: 255, A: 255}
 	}
-	return a, mix(bg, a, 0.1), mix(bg, a, 0.3)
+	// The 11sp text needs 4.5:1 on its fill. A palette's bubble (Everforest's)
+	// can leave the amber short: it's lightened, or darkened, until it does.
+	text = a
+	for t := float32(0.1); contrast(text, fill) < 4.5 && t <= 1; t += 0.1 {
+		text = mix(a, toward, t)
+	}
+	return text, fill, rim
 }
 
 // adminPill is the Admin pill alone, for the preview.
