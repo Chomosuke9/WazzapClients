@@ -325,8 +325,14 @@ func (b *Backend) fillGroupInfo(ctx context.Context, info *model.ChatInfo, g *ty
 	var ms []ranked
 	for _, p := range g.Participants {
 		me := b.isMe(p.JID) || (!p.PhoneNumber.IsEmpty() && b.isMe(p.PhoneNumber))
-		m := model.Member{ID: b.canonical(ctx, p.JID).String(), Admin: p.IsAdmin || p.IsSuperAdmin, SuperAdmin: p.IsSuperAdmin, Me: me}
-		for _, alt := range []types.JID{p.JID, p.PhoneNumber} {
+		// The member's LID is their ID when the group names one, as
+		// canonical makes it once a mapping is known; the others are aliases.
+		id := b.canonical(ctx, p.JID)
+		if !p.LID.IsEmpty() && id.Server != types.HiddenUserServer {
+			id = p.LID.ToNonAD()
+		}
+		m := model.Member{ID: id.String(), Admin: p.IsAdmin || p.IsSuperAdmin, SuperAdmin: p.IsSuperAdmin, Me: me}
+		for _, alt := range []types.JID{p.JID, p.PhoneNumber, p.LID} {
 			if a := alt.ToNonAD().String(); !alt.IsEmpty() && a != m.ID && m.AltID == "" {
 				m.AltID = a
 			}

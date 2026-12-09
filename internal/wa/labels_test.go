@@ -425,3 +425,21 @@ func TestLabelAfterWipe(t *testing.T) {
 		t.Errorf("tag %q kept after the wipe", l)
 	}
 }
+
+// TestParticipantLID: a participant the group lists by phone number with a
+// LID beside it, unmapped here, is keyed by that LID, so the tag kept under
+// it shows.
+func TestParticipantLID(t *testing.T) {
+	b := testBackend(t)
+	pn, _ := types.ParseJID("62812@s.whatsapp.net")
+	lid, _ := types.ParseJID("456@lid")
+	b.setMemberLabel(b.ctx, "123@g.us", lid, &waE2E.MemberLabel{Label: proto.String("Tech lead"), LabelTimestamp: proto.Int64(1_700_000_000)})
+	g := &types.GroupInfo{Participants: []types.GroupParticipant{{JID: pn, PhoneNumber: pn, LID: lid, IsAdmin: true}}}
+	info := &model.ChatInfo{ID: "123@g.us"}
+	b.fillGroupInfo(b.ctx, info, g)
+	b.fillLabels(b.ctx, info)
+	m := info.Members[0]
+	if m.ID != "456@lid" || m.AltID != "62812@s.whatsapp.net" || m.Label != "Tech lead" {
+		t.Errorf("member %q / %q with tag %q; want 456@lid / 62812@s.whatsapp.net, Tech lead", m.ID, m.AltID, m.Label)
+	}
+}
