@@ -1,16 +1,20 @@
 package wa
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
+	"github.com/polymorfa/hypermeow"
 	"github.com/polymorfa/hypermeow/proto/waE2E"
 	"github.com/polymorfa/hypermeow/proto/waHistorySync"
+	"github.com/polymorfa/hypermeow/store"
 	"github.com/polymorfa/hypermeow/types"
 	"github.com/polymorfa/hypermeow/types/events"
+	waLog "github.com/polymorfa/hypermeow/util/log"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/chomosuke9/wazzapclients/internal/model"
@@ -268,5 +272,62 @@ func TestFillLabelsNewest(t *testing.T) {
 	b.fillLabels(b.ctx, info)
 	if got := info.Members[0].Label; got != "Lead" {
 		t.Errorf("tag %q, want the newer Lead", got)
+	}
+}
+
+// oneLID maps one LID to one phone JID.
+type oneLID struct {
+	store.NoopStore
+	lid, pn types.JID
+}
+
+func (o *oneLID) GetPNForLID(_ context.Context, lid types.JID) (types.JID, error) {
+	if lid == o.lid {
+		return o.pn, nil
+	}
+	return types.JID{}, nil
+}
+
+func (o *oneLID) GetLIDForPN(_ context.Context, pn types.JID) (types.JID, error) {
+	if pn == o.pn {
+		return o.lid, nil
+	}
+	return types.JID{}, nil
+}
+
+// TestLabelsAcrossIDs: a tag kept under a member's phone JID, before
+// their LID was known, still shows on their messages, and a change under
+// the LID reaches messages that carry the phone JID.
+func TestLabelsAcrossIDs(t *testing.T) {
+	b := testBackend(t)
+	lid, _ := types.ParseJID("456@lid")
+	pn, _ := types.ParseJID("62812@s.whatsapp.net")
+	if _, err := b.store.db.ExecContext(b.ctx, `INSERT INTO wz_member_labels (chat, member, label, ts) VALUES (?, ?, ?, ?)`,
+		"123@g.us", pn.String(), "Lead", 1_700_000_000); err != nil {
+		t.Fatal(err)
+	}
+	none := &store.NoopStore{}
+	me := types.NewJID("999", types.DefaultUserServer)
+	b.cli = whatsmeow.NewClient(&store.Device{ID: &me, Contacts: none, LIDs: &oneLID{lid: lid, pn: pn}}, waLog.Noop)
+	if l, ok := b.memberLabelOf(b.ctx, "123@g.us", pn.String()); !ok || l != "Lead" {
+		t.Errorf("tag %q (%v) by phone JID, want Lead", l, ok)
+	}
+	if l, ok := b.memberLabelOf(b.ctx, "123@g.us", lid.String()); !ok || l != "Lead" {
+		t.Errorf("tag %q (%v) by LID, want Lead", l, ok)
+	}
+
+	ml := &waE2E.MemberLabel{Label: proto.String("Boss"), LabelTimestamp: proto.Int64(1_700_000_100)}
+	if !b.setMemberLabel(b.ctx, "123@g.us", lid, ml) {
+		t.Fatal("the newer tag wasn't kept")
+	}
+	b.emitLabel("123@g.us", lid, ml)
+	var ev model.LabelEvent
+	for _, e := range b.Poll() {
+		if l, ok := e.(model.LabelEvent); ok {
+			ev = l
+		}
+	}
+	if ev.Label != "Boss" || !slices.Contains(ev.Members, pn.String()) || !slices.Contains(ev.Members, lid.String()) {
+		t.Errorf("event %+v, want Boss for both IDs", ev)
 	}
 }

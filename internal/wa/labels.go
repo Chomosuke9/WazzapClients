@@ -146,6 +146,37 @@ func (b *Backend) storeMemberLabel(ctx context.Context, chat string, member type
 	return old.label != l.label || old.hide != l.hide, nil
 }
 
+// labelIDs are the IDs a member's labels may be kept under: their
+// canonical ID (usually the LID), the ID as given and the phone JID of a
+// LID. A label kept before the LID was known stays under the phone JID.
+func (b *Backend) labelIDs(ctx context.Context, j types.JID) []string {
+	j = j.ToNonAD()
+	ids := []string{b.canonical(ctx, j).String()}
+	add := func(id string) {
+		if id != "" && !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	add(j.String())
+	if cli := b.client(); cli != nil && j.Server == types.HiddenUserServer {
+		if pn, err := cli.Store.LIDs.GetPNForLID(ctx, j); err == nil && !pn.IsEmpty() {
+			add(pn.ToNonAD().String())
+		}
+	}
+	return ids
+}
+
+// newestLabel is the newest of the labels kept under any of ids.
+func newestLabel(labels map[string]memberLabel, ids []string) (memberLabel, bool) {
+	best, found := memberLabel{}, false
+	for _, k := range ids {
+		if l, ok := labels[k]; ok && k != "" && (!found || l.ts > best.ts) {
+			best, found = l, true
+		}
+	}
+	return best, found
+}
+
 // memberLabelOf returns a group member's latest label ("" once removed).
 // ok is false when none is known, and the message's own label stands.
 func (b *Backend) memberLabelOf(ctx context.Context, chat, member string) (label string, ok bool) {
@@ -153,24 +184,22 @@ func (b *Backend) memberLabelOf(ctx context.Context, chat, member string) (label
 	if err != nil || j.IsEmpty() {
 		return "", false
 	}
-	who := b.canonical(ctx, j).String()
+	ids := b.labelIDs(ctx, j)
 	b.labelMu.Lock()
 	defer b.labelMu.Unlock()
-	l, ok := b.labelsOf(ctx, chat)[who]
+	l, ok := newestLabel(b.labelsOf(ctx, chat), ids)
 	return l.label, ok
 }
 
-// emitLabel tells the UI that member's label changed, under both of their
-// IDs, since the messages it shows may carry either.
+// emitLabel tells the UI that member's label changed, under each of their
+// IDs, since the messages it shows may carry any.
 func (b *Backend) emitLabel(chat string, member types.JID, ml *waE2E.MemberLabel) {
-	member = member.ToNonAD()
-	ids := []string{member.String()}
-	if c := b.canonical(b.ctx, member); c != member {
-		ids = append(ids, c.String())
-	}
+	ids := b.labelIDs(b.ctx, member)
 	ev := model.LabelEvent{ChatID: chat, Members: ids, Label: ml.GetLabel()}
 	b.labelMu.Lock()
-	ev.HideAdmin = b.labelsOf(b.ctx, chat)[b.canonical(b.ctx, member).String()].hide
+	if l, ok := newestLabel(b.labelsOf(b.ctx, chat), ids); ok {
+		ev.Label, ev.HideAdmin = l.label, l.hide
+	}
 	b.labelMu.Unlock()
 	b.emit(ev)
 }
@@ -233,24 +262,17 @@ func (b *Backend) fillLabels(ctx context.Context, info *model.ChatInfo) {
 		}
 		for _, id := range []string{m.ID, m.AltID} {
 			if j, err := types.ParseJID(id); err == nil && !j.IsEmpty() {
-				keys[i] = append(keys[i], b.canonical(ctx, j).String())
+				keys[i] = append(keys[i], b.labelIDs(ctx, j)...)
 			}
 		}
-		keys[i] = append(keys[i], m.ID, m.AltID)
 	}
 	b.labelMu.Lock()
 	defer b.labelMu.Unlock()
 	labels := b.labelsOf(ctx, info.ID)
 	for i := range info.Members {
 		m := &info.Members[i]
-		// Each ID may hold a row of its own (one kept before the LID was
-		// known): the newest wins.
-		best, found := memberLabel{}, false
-		for _, k := range keys[i] {
-			if l, ok := labels[k]; ok && k != "" && (!found || l.ts > best.ts) {
-				best, found = l, true
-			}
-		}
+		// Each ID may hold a row of its own: the newest wins.
+		best, _ := newestLabel(labels, keys[i])
 		m.Label, m.HideAdmin = best.label, best.hide
 	}
 }
