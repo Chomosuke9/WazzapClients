@@ -41,6 +41,7 @@ func (b *Backend) Info(chatID string) *model.ChatInfo {
 			info.Phone = b.lookup(ctx, jid).phone
 		}
 	}
+	b.fillLabels(ctx, info)
 	if !info.IsGroup {
 		// A contact's timer is the chat's, which messages keep up to date.
 		if secs, ok := b.store.timer(ctx, chatID); ok {
@@ -286,6 +287,8 @@ func (b *Backend) fillGroupInfo(ctx context.Context, info *model.ChatInfo, g *ty
 	info.Disappearing = g.DisappearingTimer
 	info.Announce, info.Locked = g.IsAnnounce, g.IsLocked
 	info.AdminsAdd, info.Approval = g.MemberAddMode == types.GroupMemberAddModeAdmin, g.IsJoinApprovalRequired
+	info.AdminsShare = g.MemberShareHistoryMode == types.GroupMemberShareHistoryModeAdmin
+	info.ShareKnown = g.MemberShareHistoryMode != ""
 	switch owner := g.OwnerJID; {
 	case owner.IsEmpty():
 	case b.isMe(owner) || (!g.OwnerPN.IsEmpty() && b.isMe(g.OwnerPN)):
@@ -301,6 +304,11 @@ func (b *Backend) fillGroupInfo(ctx context.Context, info *model.ChatInfo, g *ty
 	for _, p := range g.Participants {
 		me := b.isMe(p.JID) || (!p.PhoneNumber.IsEmpty() && b.isMe(p.PhoneNumber))
 		m := model.Member{ID: b.canonical(ctx, p.JID).String(), Admin: p.IsAdmin || p.IsSuperAdmin, SuperAdmin: p.IsSuperAdmin, Me: me}
+		for _, alt := range []types.JID{p.JID, p.PhoneNumber} {
+			if a := alt.ToNonAD().String(); !alt.IsEmpty() && a != m.ID && m.AltID == "" {
+				m.AltID = a
+			}
+		}
 		if me {
 			m.Name = "You"
 		} else {

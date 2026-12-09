@@ -6,7 +6,7 @@ pictures. `gio.patch` patches Gio (`gioui.org`) so it lets go of pictures it
 drew. `hypermeow.patch` patches hypermeow (`github.com/polymorfa/hypermeow`)
 so it decrypts status updates, can send to some of status@broadcast, can take scheduled messages back,
 sends stickers with a sound as stickers, chat themes as chat themes and Zaps as Zaps, adds options to polls,
-can send a group message to some of its members (a group history bundle), and asks for missed messages in batches. `go.mod` replaces the modules with
+can send a group message to some of its members (a group history bundle), reads a group's Send message history setting, and asks for missed messages in batches. `go.mod` replaces the modules with
 `third_party/typesetting`, `third_party/gio` and `third_party/hypermeow`,
 which `apply.sh` builds from the Go module cache and are not checked in:
 

@@ -70,9 +70,17 @@ func (b *Backend) ManageGroup(r model.GroupRequest) {
 			err = cli.SetGroupMemberAddMode(ctx, jid, mode)
 		case model.GroupApproval:
 			err = cli.SetGroupJoinApprovalMode(ctx, jid, r.On)
+		case model.GroupShareMode:
+			err = setShareHistoryMode(ctx, cli, jid, r.On)
 		case model.GroupReactions:
 			err = b.setGroupReactions(ctx, cli, jid, r.Reactions)
 			changed = false
+		case model.GroupMemberLabel:
+			err = b.sendMemberLabel(ctx, cli, jid, r.Text, r.HideAdmin)
+			changed = false
+			if err == nil {
+				b.emit(model.InfoEvent{ChatID: r.ChatID}) // the member list reads it
+			}
 		case model.GroupLink:
 			ev.Link, err = cli.GetGroupInviteLink(ctx, jid, r.On)
 			changed = false

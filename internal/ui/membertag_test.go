@@ -1,0 +1,118 @@
+package ui
+
+import (
+	"testing"
+
+	"gioui.org/layout"
+
+	"github.com/chomosuke9/wazzapclients/internal/model"
+)
+
+// TestMemberTagDialog sets your member tag from your row of the member
+// list: Save waits for a change, sends it, and the row shows it; the trash
+// removes it.
+func TestMemberTagDialog(t *testing.T) {
+	it := newInfoTest(t, "work")
+	u := it.u
+	u.info.list.Position = layout.Position{First: 5} // the members
+	it.frame()
+	it.click("member:me")
+	if u.dialog.kind != dialogMemberTag || u.memberTag.chatID != "work" {
+		t.Fatalf("your row opened dialog %v for %q", u.dialog.kind, u.memberTag.chatID)
+	}
+	it.click("mtag:save")
+	if !u.dialog.isOpen() {
+		t.Fatal("Save closed the dialog without a change")
+	}
+	u.memberTag.ed.SetText("  Release captain  ")
+	it.frame()
+	it.click("mtag:save")
+	it.frame()
+	if u.dialog.isOpen() {
+		t.Error("Save left the dialog open")
+	}
+	me := func() model.Member {
+		for _, m := range u.backend.Info("work").Members {
+			if m.Me {
+				return m
+			}
+		}
+		t.Fatal("you aren't a member")
+		return model.Member{}
+	}
+	if got := me().Label; got != "Release captain" {
+		t.Fatalf("your tag is %q, want Release captain", got)
+	}
+
+	u.openMemberTag("work", me().Label)
+	u.dialog.anim.snap(true)
+	it.frame()
+	it.click("mtag:delete")
+	it.frame()
+	if got := me().Label; got != "" {
+		t.Errorf("the trash left your tag %q", got)
+	}
+}
+
+// TestShowAdminTag turns off Show admin tag in chat: the switch shows for
+// an admin, Save sends it with the tag, and the pill goes from that
+// admin's messages.
+func TestShowAdminTag(t *testing.T) {
+	it := newInfoTest(t, "work")
+	u := it.u
+	if !u.amAdmin("work") {
+		t.Skip("you don't administer the demo group")
+	}
+	u.openMemberTag("work", "")
+	u.dialog.anim.snap(true)
+	it.frame()
+	it.click("mtag:admin")
+	if !u.memberTag.hide {
+		t.Fatal("the switch didn't turn off")
+	}
+	it.click("mtag:save")
+	it.frame()
+	for _, m := range u.backend.Info("work").Members {
+		if m.Me && !m.HideAdmin {
+			t.Fatal("Save didn't send the switch")
+		}
+	}
+	u.openMemberTag("work", "")
+	if !u.memberTag.hide {
+		t.Error("the dialog opened with the switch on again")
+	}
+
+	// Andre turning his off takes his pill away.
+	u.labelChanged(model.LabelEvent{ChatID: "work", Members: []string{"andre"}, HideAdmin: true})
+	info := u.chatMembers("work")
+	for i := range info.Members {
+		if info.Members[i].ID == "andre" {
+			info.Members[i].HideAdmin = true
+		}
+	}
+	u.conv.admins = adminCache{}
+	if u.senderAdmin(&model.Message{ChatID: "work", SenderID: "andre"}) {
+		t.Error("Andre's pill shows with his switch off")
+	}
+}
+
+// TestAdminBadge: a group admin's messages get the Admin pill, others' don't.
+func TestAdminBadge(t *testing.T) {
+	it := newInfoTest(t, "work")
+	u := it.u
+	var andre, clara bool
+	for _, m := range u.msgs {
+		switch m.SenderID {
+		case "andre":
+			andre = andre || u.senderAdmin(m)
+		case "clara":
+			clara = clara || u.senderAdmin(m)
+		}
+	}
+	if !andre || clara {
+		t.Errorf("Admin pill for Andre %v and Clara %v, want only Andre", andre, clara)
+	}
+	if u.senderAdmin(&model.Message{ChatID: "work", SenderID: "andre", FromMe: true}) {
+		t.Error("your own message got a pill")
+	}
+}

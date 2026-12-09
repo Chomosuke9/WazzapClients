@@ -1018,6 +1018,14 @@ func (b *Backend) handle(evt any) {
 				b.reactionsSystem(ctx, e.JID, e.Timestamp, actor, list)
 				continue
 			}
+			if c.Tag == shareModeTag {
+				// Send message history changed: the info panel reads it.
+				b.infoMu.Lock()
+				delete(b.infoFetched, e.JID.String())
+				b.infoMu.Unlock()
+				b.emit(model.InfoEvent{ChatID: e.JID.String()})
+				continue
+			}
 			// A new group setting: log it whole.
 			b.log.Infof("group %s has an unknown change: %s", e.JID, c.String())
 		}

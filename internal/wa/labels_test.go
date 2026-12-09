@@ -1,7 +1,10 @@
 package wa
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/polymorfa/hypermeow/proto/waE2E"
 	"google.golang.org/protobuf/proto"
@@ -76,5 +79,94 @@ func TestMemberLabels(t *testing.T) {
 	b.labels = nil // as after a restart
 	if got := shown("first"); got != "" {
 		t.Errorf("after a reload, label %q, want none", got)
+	}
+}
+
+// TestMemberLabelInfo checks that the group's member list carries each
+// member's latest label, and what a label change sends.
+func TestMemberLabelInfo(t *testing.T) {
+	b := testBackend(t)
+	const chat = "123@g.us"
+	info := model.ChatInfo{ID: chat, IsGroup: true, Members: []model.Member{
+		{ID: "456@lid", Name: "Andre"}, {ID: "789@lid", Name: "Clara"}}}
+	raw, _ := json.Marshal(info)
+	if err := b.store.setMetaValue(b.ctx, "info:"+chat, string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	b.infoFetched = map[string]bool{chat: true} // no client to ask
+	b.onMessage(snippetEvent("change", &waE2E.Message{ProtocolMessage: &waE2E.ProtocolMessage{
+		Type:        waE2E.ProtocolMessage_GROUP_MEMBER_LABEL_CHANGE.Enum(),
+		MemberLabel: &waE2E.MemberLabel{Label: proto.String("Tech lead"), LabelTimestamp: proto.Int64(1_700_000_000)}}}))
+	got := b.Info(chat)
+	if got.Members[0].Label != "Tech lead" || got.Members[1].Label != "" {
+		t.Errorf("labels %q and %q, want Tech lead and none", got.Members[0].Label, got.Members[1].Label)
+	}
+
+	long := strings.Repeat("é", 40)
+	if c := cutLabel("  " + long); utf8.RuneCountInString(c) != model.MemberLabelMax {
+		t.Errorf("cut to %d characters, want %d", utf8.RuneCountInString(c), model.MemberLabelMax)
+	}
+	if m := memberLabelMeta(); len(m) != 1 || m[0].Tag != "meta" || m[0].Attrs["appdata"] != "member_tag" ||
+		m[0].Attrs["tag_reason"] != "user_update" {
+		t.Errorf("meta %v", m)
+	}
+}
+
+// TestShowAdminBadge reads and writes MemberLabel's showAdminBadge (field 3,
+// which hypermeow's protobufs lack): a change carrying false turns the
+// member's Admin pill off, and one without the field leaves it so.
+func TestShowAdminBadge(t *testing.T) {
+	ml := &waE2E.MemberLabel{Label: proto.String("x"), LabelTimestamp: proto.Int64(1)}
+	if _, set := showAdminBadge(ml); set {
+		t.Fatal("a label without the field has it")
+	}
+	setShowAdminBadge(ml, false)
+	raw, err := proto.Marshal(ml)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// What WhatsApp sends: label, labelTimestamp, showAdminBadge = 3.
+	if !strings.HasSuffix(string(raw), "\x18\x00") {
+		t.Errorf("encoded as %x, want it to end in field 3 false (1800)", raw)
+	}
+	back := &waE2E.MemberLabel{}
+	if err := proto.Unmarshal(raw, back); err != nil {
+		t.Fatal(err)
+	}
+	if show, set := showAdminBadge(back); !set || show {
+		t.Fatalf("read back show %v set %v, want false, true", show, set)
+	}
+
+	b := testBackend(t)
+	const chat = "123@g.us"
+	hidden := func() bool {
+		t.Helper()
+		var hide bool
+		for _, e := range b.Poll() {
+			if l, ok := e.(model.LabelEvent); ok {
+				hide = l.HideAdmin
+			}
+		}
+		return hide
+	}
+	change := func(id string, ml *waE2E.MemberLabel) {
+		b.onMessage(snippetEvent(id, &waE2E.Message{ProtocolMessage: &waE2E.ProtocolMessage{
+			Type: waE2E.ProtocolMessage_GROUP_MEMBER_LABEL_CHANGE.Enum(), MemberLabel: ml}}))
+	}
+	off := &waE2E.MemberLabel{Label: proto.String(""), LabelTimestamp: proto.Int64(1_700_000_000)}
+	setShowAdminBadge(off, false)
+	change("off", off)
+	if !hidden() {
+		t.Error("showAdminBadge false didn't turn the pill off")
+	}
+	change("later", &waE2E.MemberLabel{Label: proto.String("Boss"), LabelTimestamp: proto.Int64(1_700_000_100)})
+	if !hidden() {
+		t.Error("a label without the field turned the pill back on")
+	}
+	on := &waE2E.MemberLabel{Label: proto.String("Boss"), LabelTimestamp: proto.Int64(1_700_000_200)}
+	setShowAdminBadge(on, true)
+	change("on", on)
+	if hidden() {
+		t.Error("showAdminBadge true left the pill off")
 	}
 }

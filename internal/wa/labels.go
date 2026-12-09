@@ -2,9 +2,16 @@ package wa
 
 import (
 	"context"
+	"slices"
+	"strings"
+	"unicode/utf8"
 
+	"github.com/polymorfa/hypermeow"
+	waBinary "github.com/polymorfa/hypermeow/binary"
 	"github.com/polymorfa/hypermeow/proto/waE2E"
 	"github.com/polymorfa/hypermeow/types"
+	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/chomosuke9/wazzapclients/internal/model"
 )
@@ -17,10 +24,60 @@ import (
 // until it changes again. ContextInfo has a memberLabel too, though
 // WhatsApp doesn't fill it on ordinary messages. The latest of them, by the
 // time it was set, is kept per member in wz_member_labels.
+//
+// Yours is set the same way (sendMemberLabel): the protocol message, its
+// labelTimestamp in seconds (WhatsApp Web's WAWebHandleMemberLabelChange
+// reads it as a unix time) and at most 30 characters, in a stanza carrying
+// <meta tag_reason="user_update" appdata="member_tag"/>, as Baileys'
+// updateMemberLabel sends it.
+//
+// An admin's message shows an Admin pill beside their name unless they
+// turned off "Show admin tag in chat": MemberLabel's showAdminBadge (field
+// 3, missing from hypermeow's protobufs, so read from and written to the
+// unknown fields), sent with the label. One without it leaves the last
+// known choice; kept in wz_member_labels.hide_admin.
 
 type memberLabel struct {
 	label string
 	ts    int64
+	hide  bool // they turned off Show admin tag in chat
+}
+
+// showAdminBadgeField is MemberLabel's showAdminBadge.
+const showAdminBadgeField protowire.Number = 3
+
+// showAdminBadge reads ml's showAdminBadge; set is false without one.
+func showAdminBadge(ml *waE2E.MemberLabel) (show, set bool) {
+	b := ml.ProtoReflect().GetUnknown()
+	for len(b) > 0 {
+		num, typ, n := protowire.ConsumeTag(b)
+		if n < 0 {
+			break
+		}
+		b = b[n:]
+		if num == showAdminBadgeField && typ == protowire.VarintType {
+			v, n := protowire.ConsumeVarint(b)
+			if n < 0 {
+				break
+			}
+			show, set = v != 0, true // the last one wins, as in protobuf
+			b = b[n:]
+			continue
+		}
+		if n = protowire.ConsumeFieldValue(num, typ, b); n < 0 {
+			break
+		}
+		b = b[n:]
+	}
+	return show, set
+}
+
+// setShowAdminBadge sets ml's showAdminBadge.
+func setShowAdminBadge(ml *waE2E.MemberLabel, show bool) {
+	b := slices.Clone(ml.ProtoReflect().GetUnknown())
+	b = protowire.AppendTag(b, showAdminBadgeField, protowire.VarintType)
+	b = protowire.AppendVarint(b, protowire.EncodeBool(show))
+	ml.ProtoReflect().SetUnknown(b)
 }
 
 // labelsOf returns a group's labels by member, loading them once.
@@ -30,7 +87,7 @@ func (b *Backend) labelsOf(ctx context.Context, chat string) map[string]memberLa
 		return m
 	}
 	m := map[string]memberLabel{}
-	rows, err := b.store.db.QueryContext(ctx, `SELECT member, label, ts FROM wz_member_labels WHERE chat = ?`, chat)
+	rows, err := b.store.db.QueryContext(ctx, `SELECT member, label, ts, hide_admin FROM wz_member_labels WHERE chat = ?`, chat)
 	if err != nil {
 		return m // not cached: tried again next time
 	}
@@ -38,7 +95,7 @@ func (b *Backend) labelsOf(ctx context.Context, chat string) map[string]memberLa
 	for rows.Next() {
 		var who string
 		var l memberLabel
-		if rows.Scan(&who, &l.label, &l.ts) == nil {
+		if rows.Scan(&who, &l.label, &l.ts, &l.hide) == nil {
 			m[who] = l
 		}
 	}
@@ -49,8 +106,9 @@ func (b *Backend) labelsOf(ctx context.Context, chat string) map[string]memberLa
 	return m
 }
 
-// setMemberLabel records member's label in a group, unless a newer one is
-// known. It reports whether it changed.
+// setMemberLabel records member's label (and whether their Admin pill
+// shows) in a group, unless a newer one is known. It reports whether
+// either changed.
 func (b *Backend) setMemberLabel(ctx context.Context, chat string, member types.JID, ml *waE2E.MemberLabel) bool {
 	if ml == nil || member.IsEmpty() {
 		return false
@@ -64,17 +122,21 @@ func (b *Backend) setMemberLabel(ctx context.Context, chat string, member types.
 	defer b.labelMu.Unlock()
 	labels := b.labelsOf(ctx, chat)
 	old, ok := labels[who]
-	if ok && (ts < old.ts || ts == old.ts && old.label == ml.GetLabel()) {
+	l := memberLabel{label: ml.GetLabel(), ts: ts, hide: old.hide}
+	if show, set := showAdminBadge(ml); set {
+		l.hide = !show
+	}
+	if ok && (ts < old.ts || ts == old.ts && old.label == l.label && old.hide == l.hide) {
 		return false
 	}
-	_, err := b.store.db.ExecContext(ctx, `INSERT INTO wz_member_labels (chat, member, label, ts) VALUES (?, ?, ?, ?)
-		ON CONFLICT (chat, member) DO UPDATE SET label = excluded.label, ts = excluded.ts`,
-		chat, who, ml.GetLabel(), ts)
+	_, err := b.store.db.ExecContext(ctx, `INSERT INTO wz_member_labels (chat, member, label, ts, hide_admin) VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT (chat, member) DO UPDATE SET label = excluded.label, ts = excluded.ts, hide_admin = excluded.hide_admin`,
+		chat, who, l.label, ts, l.hide)
 	if err != nil {
 		return false
 	}
-	labels[who] = memberLabel{label: ml.GetLabel(), ts: ts}
-	return old.label != ml.GetLabel()
+	labels[who] = l
+	return old.label != l.label || old.hide != l.hide
 }
 
 // memberLabelOf returns a group member's latest label ("" once removed).
@@ -93,11 +155,70 @@ func (b *Backend) memberLabelOf(ctx context.Context, chat, member string) (label
 
 // emitLabel tells the UI that member's label changed, under both of their
 // IDs, since the messages it shows may carry either.
-func (b *Backend) emitLabel(chat string, member types.JID, label string) {
+func (b *Backend) emitLabel(chat string, member types.JID, ml *waE2E.MemberLabel) {
 	member = member.ToNonAD()
 	ids := []string{member.String()}
 	if c := b.canonical(b.ctx, member); c != member {
 		ids = append(ids, c.String())
 	}
-	b.emit(model.LabelEvent{ChatID: chat, Members: ids, Label: label})
+	ev := model.LabelEvent{ChatID: chat, Members: ids, Label: ml.GetLabel()}
+	b.labelMu.Lock()
+	ev.HideAdmin = b.labelsOf(b.ctx, chat)[b.canonical(b.ctx, member).String()].hide
+	b.labelMu.Unlock()
+	b.emit(ev)
+}
+
+// cutLabel trims a member label to what WhatsApp takes.
+func cutLabel(label string) string {
+	label = strings.TrimSpace(label)
+	if utf8.RuneCountInString(label) > model.MemberLabelMax {
+		label = string([]rune(label)[:model.MemberLabelMax])
+	}
+	return strings.TrimSpace(label)
+}
+
+// memberLabelMeta is the stanza's meta that marks a member label change.
+func memberLabelMeta() []waBinary.Node {
+	return []waBinary.Node{{Tag: "meta", Attrs: waBinary.Attrs{"tag_reason": "user_update", "appdata": "member_tag"}}}
+}
+
+// sendMemberLabel sets your own member label in a group ("" removes it)
+// and whether your Admin pill shows, and keeps them once the group took them.
+func (b *Backend) sendMemberLabel(ctx context.Context, cli *whatsmeow.Client, jid types.JID, label string, hideAdmin bool) error {
+	ml := &waE2E.MemberLabel{Label: proto.String(cutLabel(label)), LabelTimestamp: proto.Int64(b.now().Unix())}
+	setShowAdminBadge(ml, !hideAdmin)
+	msg := &waE2E.Message{ProtocolMessage: &waE2E.ProtocolMessage{
+		Type:        waE2E.ProtocolMessage_GROUP_MEMBER_LABEL_CHANGE.Enum(),
+		MemberLabel: ml,
+	}}
+	meta := memberLabelMeta()
+	if _, err := b.sendMessage(ctx, cli, jid, msg, whatsmeow.SendRequestExtra{AdditionalNodes: &meta}); err != nil {
+		return err
+	}
+	if me := b.ownJID(jid.String()); b.setMemberLabel(ctx, jid.String(), me, ml) {
+		b.emitLabel(jid.String(), me, ml)
+	}
+	return nil
+}
+
+// fillLabels gives a group's members the labels known for them.
+func (b *Backend) fillLabels(ctx context.Context, info *model.ChatInfo) {
+	if !info.IsGroup || len(info.Members) == 0 {
+		return
+	}
+	var mine string // your own are kept under your canonical ID
+	if me := b.ownJID(info.ID); !me.IsEmpty() {
+		mine = b.canonical(ctx, me).String()
+	}
+	b.labelMu.Lock()
+	defer b.labelMu.Unlock()
+	labels := b.labelsOf(ctx, info.ID)
+	for i := range info.Members {
+		m := &info.Members[i]
+		id := m.ID
+		if m.Me && mine != "" {
+			id = mine
+		}
+		m.Label, m.HideAdmin = labels[id].label, labels[id].hide
+	}
 }

@@ -297,20 +297,28 @@ func (u *UI) permRows(gtx C, c *model.Chat, info *model.ChatInfo) []layout.Widge
 	if u.btn("info:admins").Clicked(gtx) {
 		u.openInfoSub(infoAdmins)
 	}
-	return []layout.Widget{
+	rows := []layout.Widget{
 		u.infoSection("Members can:", false),
 		u.permRow(id, "edit", icEdit, "Edit group settings",
 			"This includes the name, icon, description, disappearing message timer, and the ability to pin, keep or unkeep messages.",
 			!info.Locked, set(model.GroupLock, !info.Locked)),
 		u.permRow(id, "send", icChats, "Send new messages", "", !info.Announce, set(model.GroupAnnounce, !info.Announce)),
 		u.permRow(id, "addmembers", icPersonAdd, "Add other members", "", !info.AdminsAdd, set(model.GroupAddMode, !info.AdminsAdd)),
+	}
+	if info.ShareKnown {
+		// Send message history: whether members may share the group's
+		// recent messages with the people they add (wa/sharemode.go).
+		rows = append(rows, u.permRow(id, "history", icSchedule, "Send message history",
+			"Past messages can be sent to new members.", !info.AdminsShare, set(model.GroupShareMode, !info.AdminsShare)))
+	}
+	return append(rows,
 		u.infoSection("Admins can:", false),
 		u.permRow(id, "approve", icPersonAddFill, "Approve new members",
 			"When turned on, admins must approve anyone who wants to join this group.",
 			info.Approval, set(model.GroupApproval, !info.Approval)),
 		u.infoSection("Group admins", false),
 		u.infoItem("admins", listItem{ic: icGroupAdmins, title: "Edit group admins", sub: adminNames(info)}),
-	}
+	)
 }
 
 // permRow is a permission of group id with its switch.
@@ -327,16 +335,25 @@ func (u *UI) permRow(id, key string, ic *icon.Icon, title, sub string, on bool, 
 	}
 }
 
-// adminNames lists a group's admins.
+// adminNames lists a group's admins as WhatsApp Web does: by first name,
+// you last ("Agus, Andrian, Vivy, You").
 func adminNames(info *model.ChatInfo) string {
 	var names []string
+	me := false
 	for _, m := range info.Members {
 		switch {
 		case m.Me && m.Admin:
-			names = append(names, "You")
+			me = true
 		case m.Admin:
-			names = append(names, plainText(memberTitle(m)))
+			name := plainText(memberTitle(m))
+			if first, _, ok := strings.Cut(name, " "); ok && first != "" && !strings.HasPrefix(name, "+") {
+				name = first
+			}
+			names = append(names, name)
 		}
+	}
+	if me {
+		names = append(names, "You")
 	}
 	return strings.Join(names, ", ")
 }
@@ -635,6 +652,14 @@ func (u *UI) infoChatActions(gtx C, c *model.Chat, info *model.ChatInfo) {
 	if chat == nil {
 		chat = c
 	}
+	if clicked("media") {
+		u.openInfoSub(infoGallery)
+	}
+	if info.IsGroup && clicked("notif") { // a contact's has a switch instead
+		if ch := u.chatByID(c.ID); ch != nil {
+			u.openMuteMenu(ch)
+		}
+	}
 	if clicked("starred") {
 		u.openInfoSub(infoStarred)
 	}
@@ -671,9 +696,6 @@ func (u *UI) infoChatActions(gtx C, c *model.Chat, info *model.ChatInfo) {
 	}
 	if clicked("add") {
 		u.openAddMembers(chat)
-	}
-	if clicked("link") {
-		u.openInviteLink(c.ID)
 	}
 	if clicked("email") {
 		u.inviteByEmail(c.ID, name)

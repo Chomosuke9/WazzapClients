@@ -222,6 +222,14 @@ func (u *UI) canAddMembers(c *model.Chat) bool {
 	return u.isAdminIn(info) || !info.AdminsAdd
 }
 
+// canShareHistory reports whether you may share a group's recent messages
+// with the people you add: unless its Send message history is off, which
+// leaves it to admins.
+func (u *UI) canShareHistory(chatID string) bool {
+	info := u.timerInfo(chatID)
+	return info == nil || !info.AdminsShare || u.isAdminIn(info)
+}
+
 // openAddMembers picks people to add to a group.
 func (u *UI) openAddMembers(c *model.Chat) {
 	u.dialog = dialogState{kind: dialogForward, contacts: true, addTo: c.ID}

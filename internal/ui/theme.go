@@ -82,6 +82,7 @@ type Palette struct {
 	RingViewed                       color.NRGBA // status ring once seen
 	RingAudience                     color.NRGBA // status ring of one shared with close friends or a custom audience
 	Verified                         color.NRGBA
+	AdminBadge                       color.NRGBA // the "Admin" pill's text and icon beside an admin's name (membertag.go)
 	AnnounceBg, AnnounceIcon         color.NRGBA // community announcements tile
 	ChannelAvatar, ChannelAvatarIcon color.NRGBA // channel without a picture
 	StatusBg                         color.NRGBA // status viewer backdrop
@@ -131,6 +132,7 @@ var darkPalette = Palette{
 	Hover: rgb(0x2d2e2e), Selected: rgb(0x2d2e2e), Search: rgb(0x2d2e2e),
 	Chip: rgb(0x161717), ChipBorder: rgb(0x2d2e2e), ChipText: rgb(0xa2a2a2),
 	ChipActive: rgb(0x103529), ChipActiveBorder: rgb(0x103529), ChipActiveText: rgb(0xd9fdd3),
+	AdminBadge: rgb(0xe8b04b),
 
 	Text: rgb(0xfafafa), TextSecondary: rgb(0xa2a2a2), Icon: rgb(0xa2a2a2), IconActive: rgb(0xfafafa),
 	IconStrong: rgb(0xfafafa),
@@ -189,6 +191,7 @@ var lightPalette = Palette{
 	Hover: rgb(0xf6f5f4), Selected: rgb(0xf6f5f4), Search: rgb(0xf6f5f4),
 	Chip: rgb(0xffffff), ChipBorder: rgb(0xcccccc), ChipText: rgb(0x666666),
 	ChipActive: rgb(0xd9fdd3), ChipActiveBorder: rgb(0xd9fdd3), ChipActiveText: rgb(0x15603e),
+	AdminBadge: rgb(0x9a6400),
 
 	Text: rgb(0x0a0a0a), TextSecondary: rgb(0x666666), Icon: rgb(0x666666), IconActive: rgb(0x0a0a0a),
 	IconStrong: rgb(0x0a0a0a),

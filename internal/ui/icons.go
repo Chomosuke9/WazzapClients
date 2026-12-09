@@ -74,6 +74,7 @@ var (
 	icWallpaper     = icon.Image
 	icLockOutline   = icon.Lock
 	icShield        = icon.Security
+	icAdminBadge    = icon.ShieldPersonFill
 	icSettings      = icon.Settings
 	icGroupAdd      = icon.GroupAdd
 	icLink          = icon.Link
@@ -157,6 +158,7 @@ var (
 	icDeleteSweep     = icon.DeleteSweep
 	icBackspace       = icon.Backspace
 	icScheduleSend    = icon.ScheduleSend
+	icSchedule        = icon.Schedule
 	icBedtime         = icon.Bedtime
 	icVisibilityOff   = icon.VisibilityOff
 	icVisibility      = icon.Visibility
