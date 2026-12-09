@@ -7,6 +7,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/polymorfa/hypermeow/proto/waE2E"
+	"github.com/polymorfa/hypermeow/proto/waHistorySync"
+	"github.com/polymorfa/hypermeow/types/events"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/chomosuke9/wazzapclients/internal/model"
@@ -168,5 +170,36 @@ func TestShowAdminBadge(t *testing.T) {
 	change("on", on)
 	if hidden() {
 		t.Error("showAdminBadge true left the pill off")
+	}
+}
+
+// TestHistoryLabelsRefreshInfo: tags that come in history sync's
+// participants tell the UI to read the group's member list again.
+func TestHistoryLabelsRefreshInfo(t *testing.T) {
+	b := testBackend(t)
+	const chat = "123@g.us"
+	sync := func() bool {
+		b.onHistory(&events.HistorySync{Data: &waHistorySync.HistorySync{
+			SyncType: waHistorySync.HistorySync_INITIAL_BOOTSTRAP.Enum(),
+			Conversations: []*waHistorySync.Conversation{{
+				ID: proto.String(chat), Name: proto.String("Team"),
+				Participant: []*waHistorySync.GroupParticipant{{
+					UserJID:     proto.String("456@lid"),
+					MemberLabel: &waE2E.MemberLabel{Label: proto.String("Tech lead"), LabelTimestamp: proto.Int64(1_700_000_000)},
+				}},
+			}},
+		}})
+		for _, e := range b.Poll() {
+			if ev, ok := e.(model.InfoEvent); ok && ev.ChatID == chat {
+				return true
+			}
+		}
+		return false
+	}
+	if !sync() {
+		t.Error("a new tag from history sync didn't refresh the group's info")
+	}
+	if sync() {
+		t.Error("the same tag again refreshed it")
 	}
 }
