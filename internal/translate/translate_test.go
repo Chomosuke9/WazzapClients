@@ -196,6 +196,12 @@ func TestTranslate(t *testing.T) {
 	if !strings.Contains(out[0], "meeting") || !strings.Contains(out[1], "<b>") {
 		t.Errorf("translated to %q", out)
 	}
+	// A sentence too long for the model in one piece goes in several.
+	for _, n := range []int{30, 400} {
+		if _, err := e.Translate(ctx, "id", "en", []string{strings.Repeat("halo apa kabar ", n)}, true); err != nil {
+			t.Fatalf("a sentence of %d words: %v", 3*n, err)
+		}
+	}
 	out, err = e.Translate(ctx, "id", "es", []string{"Terima kasih banyak!"}, false)
 	if err != nil {
 		t.Fatal(err)

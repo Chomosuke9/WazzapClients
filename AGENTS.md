@@ -734,7 +734,9 @@ Gotchas already found in the pinned version (v0.10.x):
   default) finds each message's language (`sourceLang`): the likeliest when it's at least
   half likely, or else the likeliest of the languages downloaded, as a chat's own are, when
   it beats the language translated into. One in a language that isn't here shows as it is,
-  unstored, until the chat opens again.
+  unstored, until the chat opens again. Asked from a message's menu, one too short or unclear
+  to tell (`clearGuess`) goes by the chat's other messages. Marian's `max-length-break` is 64,
+  not Firefox's 128: a sentence of about 90 tokens trapped with "invalid table access".
 - `widget.Clickable.Layout` reads and drops the clicks nobody has asked about yet.
   Check `Clicked` before laying the button out (the title bar's privacy button).
 - Many buttons act on their click while they're laid out, after parts of the window

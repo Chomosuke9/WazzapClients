@@ -379,6 +379,33 @@ func translateBatch(eng translateEngine, b model.Backend, in *translateInbox, no
 	}
 }
 
+// clearGuess reports whether a text's guessed language is to be trusted:
+// likely, and long enough or all but certain (as a script of its own is).
+func clearGuess(g translate.Guess, text string) bool {
+	_, p := g.Likeliest(nil)
+	letters := 0
+	for _, r := range text {
+		if unicode.IsLetter(r) {
+			letters++
+		}
+	}
+	return p >= 0.9 || p >= 0.5 && letters >= 20
+}
+
+// chatText is the text of a chat's latest loaded messages from others, to
+// guess its language by, leaving out message skip.
+func (u *UI) chatText(chatID, skip string) string {
+	var b strings.Builder
+	for i := len(u.msgs) - 1; i >= 0 && b.Len() < 400; i-- {
+		if m := u.msgs[i]; m.ChatID == chatID && m.ID != skip && !m.FromMe {
+			if s := plainOf(translatableText(m)); s != "" {
+				b.WriteString(s + "\n")
+			}
+		}
+	}
+	return b.String()
+}
+
 // sourceLang is the language a text is in, for a chat that translates from
 // whatever its messages are in into to: the likeliest that translates, when
 // it's clear (likely by half or more), or else the likeliest of those ready
@@ -481,7 +508,15 @@ func (u *UI) translateMessage(m *model.Message) {
 			return st.Ready || st.Downloading
 		}
 		g := translator.Detect(plainOf(src))
-		if from = sourceLang(g, to, here); from == "" {
+		from = sourceLang(g, to, here)
+		if !clearGuess(g, plainOf(src)) {
+			// A word or two says little ("iya" is nothing in
+			// particular, "mantap" Turkish): the chat's language does.
+			if l := sourceLang(translator.Detect(u.chatText(m.ChatID, m.ID)), to, here); l != "" {
+				from = l
+			}
+		}
+		if from == "" {
 			if best, p := g.Likeliest(nil); best == to && p >= 0.5 {
 				u.toast("This message is in " + langName(to) + " already")
 			} else {
@@ -956,12 +991,7 @@ func (u *UI) guessTranslateFrom() {
 		b.WriteString(plainOf(translatableText(d.msg)))
 	}
 	if b.Len() < 40 {
-		// The chat's latest messages from others.
-		for i := len(u.msgs) - 1; i >= 0 && b.Len() < 400; i-- {
-			if m := u.msgs[i]; m.ChatID == d.chatID && !m.FromMe {
-				b.WriteString(plainOf(translatableText(m)) + "\n")
-			}
-		}
+		b.WriteString("\n" + u.chatText(d.chatID, ""))
 	}
 	if g := translator.Detect(b.String()); g.Best != "" && g.Best != d.to && translate.CanTranslate(g.Best, d.to) {
 		d.guess = g.Best

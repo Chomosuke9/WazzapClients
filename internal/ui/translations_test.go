@@ -42,11 +42,14 @@ func (f *fakeTranslator) Translate(_ context.Context, from, to string, texts []s
 	f.asked = append(f.asked, texts...)
 	out := make([]string, len(texts))
 	for i, s := range texts {
-		out[i] = strings.ReplaceAll(strings.ReplaceAll(s, "halo", "hello"), "Halo", "Hello")
+		out[i] = strings.NewReplacer("halo", "hello", "Halo", "Hello", "iya", "yes").Replace(s)
 	}
 	return out, nil
 }
 func (f *fakeTranslator) Detect(s string) translate.Guess {
+	if strings.TrimSpace(s) == "iya" { // too short to say
+		return translate.Guess{}
+	}
 	if strings.Contains(strings.ToLower(s), "halo") {
 		return translate.Guess{Best: "id", Scores: map[string]float32{"id": 0.9, "ms": 0.9}}
 	}
@@ -372,5 +375,25 @@ func TestTranslateDetected(t *testing.T) {
 	st.settleTranslations()
 	if !u.translated(m) {
 		t.Error("not translated once downloaded")
+	}
+}
+
+// A message too short to say what it's in goes by the chat's language.
+func TestTranslateShortMessage(t *testing.T) {
+	f := &fakeTranslator{}
+	st, other := newTranslateTest(t, f) // an Indonesian message in the chat
+	u := st.u
+	u.setChatTranslation(other.ChatID, chatTranslate{from: translate.Auto})
+	var m *model.Message
+	for _, c := range u.msgs {
+		if c.ID != other.ID && c.Text != "" && translatableText(c) == c.Text {
+			m = c
+		}
+	}
+	m.Text = "iya"
+	u.translateMessage(m)
+	st.settleTranslations()
+	if got := u.translationOf(m, m.Text); got == nil || got.From != "id" || got.Text != "yes" {
+		t.Errorf("translated %+v", got)
 	}
 }

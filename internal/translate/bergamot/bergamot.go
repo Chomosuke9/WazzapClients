@@ -94,13 +94,17 @@ type Model struct {
 	m *gen.ClassTranslationModel
 }
 
-// options are Marian's, as Firefox's translations engine sets them.
+// options are Marian's, as Firefox's translations engine sets them, but for
+// max-length-break, which is 128 there: a sentence of about 90 tokens or more,
+// as a chat message without full stops easily is, then trapped with "invalid
+// table access", and one a little shorter came out cut off. Longer sentences
+// are translated in pieces of this many.
 var options = map[string]any{
 	"beam-size":          1,
 	"normalize":          1.0,
 	"word-penalty":       0,
 	"alignment":          "soft",
-	"max-length-break":   128,
+	"max-length-break":   64,
 	"mini-batch-words":   1024,
 	"workspace":          128,
 	"max-length-factor":  2.0,
