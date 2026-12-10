@@ -1,6 +1,7 @@
 package wa
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -432,6 +433,7 @@ func (b *Backend) download(ctx context.Context, chatID, msgID string) {
 	}
 	var get func() ([]byte, error)
 	var sticker *waE2E.StickerMessage
+	var answer *reupload // a media retry's new path, being tried
 	switch media {
 	case model.MediaImage:
 		m := &waE2E.ImageMessage{}
@@ -440,6 +442,11 @@ func (b *Backend) download(ctx context.Context, chatID, msgID string) {
 	case model.MediaSticker:
 		sticker = &waE2E.StickerMessage{}
 		err = proto.Unmarshal(blob, sticker)
+		if a := b.rmr.takeAnswer(key); err == nil && a != nil && bytes.Equal(sticker.GetFileEncSHA256(), a.enc) {
+			// The phone uploaded it again (onMediaRetry): try its new path.
+			sticker.DirectPath, sticker.URL = proto.String(a.path), nil
+			answer = a
+		}
 		if err == nil && sticker.GetDirectPath() == "" && chatID == stickerChat {
 			// A sticker of a pack, which came in its zip (packs.go).
 			b.refetchPackSticker(ctx, msgID)
@@ -484,6 +491,9 @@ func (b *Backend) download(ctx context.Context, chatID, msgID string) {
 			// A file the phone uploaded again under a key we don't have
 			// (reupload.go): downloading it again won't help.
 			errors.Is(err, whatsmeow.ErrInvalidMediaEncSHA256) || errors.Is(err, whatsmeow.ErrInvalidMediaHMAC))
+	if err != nil {
+		b.log.Infof("download media %s in %s: %v", msgID, chatID, err)
+	}
 	if dead && sticker != nil {
 		if chatID == stickerChat {
 			if b.askStickerReupload(ctx, cli, msgID, sticker.GetFileSHA256()) {
@@ -494,7 +504,6 @@ func (b *Backend) download(ctx context.Context, chatID, msgID string) {
 		}
 	}
 	if err != nil {
-		b.log.Infof("download media %s: %v", msgID, err)
 		if dead {
 			// A synced sticker's marker names the dead link: the sticker
 			// downloads again once it has another (stickerLinkChanged).
@@ -510,6 +519,9 @@ func (b *Backend) download(ctx context.Context, chatID, msgID string) {
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		b.log.Warnf("save media: %v", err)
 		return
+	}
+	if answer != nil {
+		b.keepAnswer(ctx, answer)
 	}
 	b.emit(model.MediaEvent{ChatID: chatID, MsgID: msgID})
 }

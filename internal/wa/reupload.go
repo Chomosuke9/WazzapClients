@@ -50,6 +50,7 @@ type reupload struct {
 	enc      []byte // its file's encrypted hash, to find the media in its payload
 	sticker  string // the synced sticker (its key in wz_stickers) it is for, or ""
 	at       time.Time
+	path     string // the new direct path, once answered
 }
 
 // reuploads are the media retry requests of a backend.
@@ -57,6 +58,32 @@ type reuploads struct {
 	mu      sync.Mutex
 	pending map[string]*reupload // by message ID
 	tries   map[string]int       // requests sent per sticker or chat message
+	// answered are the new direct paths the phone sent, by the key of
+	// the download they're for (a sticker's hash, or "chat/id"), until
+	// that download tries them (onMediaRetry).
+	answered map[string]*reupload
+}
+
+// answer keeps p's new direct path path for the download of key.
+func (r *reuploads) answer(key string, p *reupload, path string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.answered == nil {
+		r.answered = map[string]*reupload{}
+	}
+	cp := *p
+	cp.path = path
+	r.answered[key] = &cp
+}
+
+// takeAnswer returns and forgets the answer kept for the download of
+// key, or nil.
+func (r *reuploads) takeAnswer(key string) *reupload {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p := r.answered[key]
+	delete(r.answered, key)
+	return p
 }
 
 func (r *reuploads) init() {
@@ -197,8 +224,11 @@ func (b *Backend) askReupload(ctx context.Context, cli *whatsmeow.Client, chat, 
 }
 
 // onMediaRetry handles the phone's answer to a media retry request: the
-// message's media under a new direct path, which its payload and the
-// synced sticker it was for take on before they download again.
+// message's media under a new direct path. The download it was for tries
+// it, and the message's payload and the synced sticker take it on only
+// once that download works (keepAnswer): the phone often uploads the file
+// under a key it doesn't send, and a path stored with a key that can't
+// open its file was sent on to others when the sticker was sent again.
 func (b *Backend) onMediaRetry(e *events.MediaRetry) {
 	r := &b.rmr
 	r.mu.Lock()
@@ -209,44 +239,51 @@ func (b *Backend) onMediaRetry(e *events.MediaRetry) {
 	if p == nil {
 		return
 	}
-	retry := func() {
-		if p.sticker != "" {
-			b.queueDownload(stickerChat, p.sticker)
-		} else {
-			b.queueDownload(p.chat, p.id)
-		}
+	key := p.chat + "/" + p.id
+	if p.sticker != "" {
+		key = p.sticker
 	}
 	n, err := whatsmeow.DecryptMediaRetryNotification(e, p.key)
 	if err != nil || n.GetResult() != waMmsRetry.MediaRetryNotification_SUCCESS || n.GetDirectPath() == "" {
 		b.log.Infof("media retry %s in %s: %v (result %v)", p.id, p.chat, err, n.GetResult())
-		retry() // the next copy, or the failure marker
-		return
+	} else {
+		r.answer(key, p, n.GetDirectPath())
 	}
-	path := n.GetDirectPath()
-	ctx := b.ctx
+	// Downloads again: with the new path, or else the next copy or the
+	// failure marker.
+	if p.sticker != "" {
+		b.queueDownload(stickerChat, p.sticker)
+	} else {
+		b.queueDownload(p.chat, p.id)
+	}
+}
+
+// keepAnswer stores the new direct path of answer a, whose file just
+// downloaded with it: in its chat message's payload and, for a synced
+// sticker, in wz_stickers.
+func (b *Backend) keepAnswer(ctx context.Context, a *reupload) {
 	var raw []byte
-	if b.db.QueryRowContext(ctx, `SELECT raw_payload FROM wz_messages WHERE chat = ? AND id = ?`, p.chat, p.id).Scan(&raw) == nil {
+	if b.db.QueryRowContext(ctx, `SELECT raw_payload FROM wz_messages WHERE chat = ? AND id = ?`, a.chat, a.id).Scan(&raw) == nil {
 		var pm waE2E.Message
-		if proto.Unmarshal(raw, &pm) == nil && repath(pm.ProtoReflect(), p.enc, path) {
-			if err := b.store.setRawPayload(ctx, p.chat, p.id, &pm); err != nil {
-				b.log.Warnf("media retry: store %s: %v", p.id, err)
+		if proto.Unmarshal(raw, &pm) == nil && repath(pm.ProtoReflect(), a.enc, a.path) {
+			if err := b.store.setRawPayload(ctx, a.chat, a.id, &pm); err != nil {
+				b.log.Warnf("media retry: store %s: %v", a.id, err)
 			}
 		}
 	}
-	if p.sticker != "" {
-		if blob, err := b.store.stickerBlob(ctx, p.sticker); err == nil {
+	if a.sticker != "" {
+		if blob, err := b.store.stickerBlob(ctx, a.sticker); err == nil {
 			var s waE2E.StickerMessage
-			if proto.Unmarshal(blob, &s) == nil && bytes.Equal(s.GetFileEncSHA256(), p.enc) {
-				s.DirectPath, s.URL = proto.String(path), nil
+			if proto.Unmarshal(blob, &s) == nil && bytes.Equal(s.GetFileEncSHA256(), a.enc) {
+				s.DirectPath, s.URL = proto.String(a.path), nil
 				if blob, err := proto.Marshal(&s); err == nil {
-					_, _ = b.db.ExecContext(ctx, `UPDATE wz_stickers SET blob = ? WHERE hash = ?`, blob, p.sticker)
+					_, _ = b.db.ExecContext(ctx, `UPDATE wz_stickers SET blob = ? WHERE hash = ?`, blob, a.sticker)
 				}
 			}
 		}
 	}
-	retry()
 	// The chat's copy shows again too.
-	b.emit(model.MediaEvent{ChatID: p.chat, MsgID: p.id})
+	b.emit(model.MediaEvent{ChatID: a.chat, MsgID: a.id})
 }
 
 // repath gives the media in m whose encrypted file hash is enc a new

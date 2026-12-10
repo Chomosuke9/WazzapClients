@@ -200,7 +200,11 @@ Gotchas already found in the pinned version (v0.10.x):
   show them from the pack they have. A chat sticker is given the file kept
   here under its SHA-256 (an added pack's, a synced one) instead of being
   downloaded, and one marked failed looks there once a run (`keptSticker`,
-  `internal/wa/media.go`).
+  `internal/wa/media.go`). A media retry's new path is tried by the next
+  download and stored only once it works (`keepAnswer`): stored with a key
+  that couldn't open its file, it went on to whoever the sticker was sent
+  to. A sticker whose link expires within a day (`staleMargin`) is
+  uploaded again from its file as it's sent (`stickerUpload`).
 - A sticker app's pack is a `stickerPackMessage`: a zip ("WhatsApp Sticker Pack Keys",
   mms type `sticker-pack`) of its stickers, named in the message, and the tray icon,
   plus a picture ("WhatsApp Sticker Pack Thumbnail Keys", `thumbnail-sticker-pack`).

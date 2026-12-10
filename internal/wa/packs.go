@@ -530,6 +530,53 @@ func (b *Backend) refetchPackSticker(ctx context.Context, hash string) {
 	b.emit(model.MediaEvent{ChatID: stickerChat, MsgID: hash})
 }
 
+// staleMargin is how long a sticker's link must still work for it to be
+// sent with that link: one that expires sooner (or did) is uploaded again.
+const staleMargin = 24 * time.Hour
+
+// stickerUpload returns what a sticker to send is, and its file, when the
+// file must be uploaded as it's sent: a sticker of a pack's zip, which
+// has no link, or one whose link expires within staleMargin and whose
+// file is here. Sent with an expired link, a sticker showed only where
+// it was kept already (phones match a pack's stickers by their hash);
+// WhatsApp Web and other linked devices failed to download it. e is nil
+// when it goes as it is; loading reports a zip sticker whose file isn't
+// here yet. A sticker with a sound goes as it is.
+func (b *Backend) stickerUpload(sticker *model.Message) (e *waE2E.StickerMessage, data []byte, loading bool) {
+	if s := b.unuploaded(sticker.ID); sticker.ChatID == stickerChat && s != nil {
+		data, _ = os.ReadFile(b.mediaPath(stickerChat, sticker.ID))
+		if len(data) == 0 {
+			return nil, nil, true
+		}
+		return bareSticker(s), data, false
+	}
+	media, blob, err := b.store.mediaBlob(b.ctx, sticker.ChatID, sticker.ID)
+	var s waE2E.StickerMessage
+	if err != nil || media != model.MediaSticker || proto.Unmarshal(blob, &s) != nil || s.GetAudio() != nil {
+		return nil, nil, false
+	}
+	oe := linkExpiry(s.GetDirectPath())
+	if oe == 0 || time.Unix(oe, 0).After(b.now().Add(staleMargin)) || len(s.GetFileSHA256()) != 32 {
+		return nil, nil, false
+	}
+	for _, path := range []string{b.mediaPath(sticker.ChatID, sticker.ID), b.mediaPath(stickerChat, hex.EncodeToString(s.GetFileSHA256()))} {
+		if d, err := os.ReadFile(path); err == nil {
+			if sum := sha256.Sum256(d); bytes.Equal(sum[:], s.GetFileSHA256()) {
+				b.log.Infof("sticker %s: its link expired, uploading it again", sticker.ID)
+				return bareSticker(&s), d, false
+			}
+		}
+	}
+	return nil, nil, false
+}
+
+// bareSticker is what s is, without where its file is: an upload fills
+// that in.
+func bareSticker(s *waE2E.StickerMessage) *waE2E.StickerMessage {
+	return &waE2E.StickerMessage{Mimetype: s.Mimetype, Width: s.Width, Height: s.Height, IsAnimated: s.IsAnimated,
+		IsLottie: s.IsLottie, AccessibilityLabel: s.AccessibilityLabel, Emojis: s.Emojis}
+}
+
 // unuploaded returns a pack sticker that has never been uploaded (it came
 // in a zip), or nil: sending it uploads it first.
 func (b *Backend) unuploaded(hash string) *waE2E.StickerMessage {

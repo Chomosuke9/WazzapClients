@@ -235,15 +235,12 @@ func (b *Backend) stickerMessageOf(sticker *model.Message) (e *waE2E.StickerMess
 		b.emit(model.NoticeEvent{Text: "This sticker is still loading."})
 		return nil, nil, false
 	}
-	if s := b.unuploaded(sticker.ID); sticker.ChatID == stickerChat && s != nil {
-		data, _ = os.ReadFile(b.mediaPath(stickerChat, sticker.ID))
-		if len(data) == 0 {
-			b.emit(model.NoticeEvent{Text: "This sticker is still loading."})
-			return nil, nil, false
-		}
-		return &waE2E.StickerMessage{Mimetype: s.Mimetype, Width: s.Width, Height: s.Height, IsAnimated: s.IsAnimated,
-			IsLottie: s.IsLottie, AccessibilityLabel: s.AccessibilityLabel, Emojis: s.Emojis,
-			FileLength: proto.Uint64(uint64(len(data)))}, data, true
+	if e, data, loading := b.stickerUpload(sticker); loading {
+		b.emit(model.NoticeEvent{Text: "This sticker is still loading."})
+		return nil, nil, false
+	} else if e != nil {
+		e.FileLength = proto.Uint64(uint64(len(data)))
+		return e, data, true
 	}
 	media, blob, err := b.store.mediaBlob(b.ctx, sticker.ChatID, sticker.ID)
 	e = &waE2E.StickerMessage{}
