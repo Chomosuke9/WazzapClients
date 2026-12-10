@@ -37,8 +37,8 @@ What `gio.patch` does (marked `WazzapClients patch`):
 - `gpu/internal/opengl/opengl.go`: vertex attributes and uniforms that hold
   the value already aren't set again. Every draw set them all, a cgo call
   each: 14% of a frame's encoding.
-- `app/uncapped.go`: `app.SetUncapped`, for the FPS counter (Extra
-  features): an animating window draws its next frame as soon as the last
+- `app/uncapped.go`: `app.SetUncapped`, for the FPS counter
+  (`WAZZAP_FPS=1`): an animating window draws its next frame as soon as the last
   is done instead of once per display refresh. On Wayland it doesn't wait
   for the frame callback (but for one within 500 ms, so a hidden window
   stops) and asks for the next frame from the event loop, after it reads

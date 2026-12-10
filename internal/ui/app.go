@@ -51,7 +51,7 @@ type UI struct {
 	rowGen             uint64
 	notified           atomic.Uint64
 	scrollInput        time.Time // the mouse wheel or touchpad last scrolled a list
-	fps                fpsMeter  // Extra features > FPS counter (fps.go)
+	fps                fpsMeter  // the FPS counter, WAZZAP_FPS=1 (fps.go)
 
 	// statusShares are channel posts shared to status that wait for their
 	// picture to download (shareToStatus).

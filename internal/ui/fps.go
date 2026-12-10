@@ -13,9 +13,11 @@ import (
 	"gioui.org/unit"
 )
 
-// The FPS counter (Settings > Extra features > FPS counter): the frame
-// rate, its lows and the app's own time per frame, at the top of the
-// window, to rate how fast the app draws.
+// The FPS counter, for measuring: the frame rate, its lows and the app's
+// own time per frame, at the top of the window, to rate how fast the app
+// draws. It has no switch in Settings: run the app with WAZZAP_FPS=1.
+// (It was an Extra features switch; its old pref, fps_counter, is ignored,
+// or a counter left on would keep the CPU and GPU busy for good.)
 //
 // While it's on, the window draws frame after frame, uncapped: it asks
 // for the next frame at the end of each, and Gio's patch (app.SetUncapped)
@@ -27,8 +29,6 @@ import (
 //
 // It times frames by the real clock, not gtx.Now, which moves by whole
 // refresh intervals while frames follow each other (frameClock).
-
-const prefFPS = "fps_counter" // "on": the FPS counter shows
 
 // fpsIdle is the longest gap between frames that still counts as one
 // frame after another: longer, the app was idle, not slow.
