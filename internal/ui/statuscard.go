@@ -48,6 +48,10 @@ var (
 	cardMark      = rgb(0x8696a0)
 	cardQuoteBg   = rgb(0xf2f3f4)
 	cardFrom      = rgb(0x027eb5) // the channel a post was forwarded from
+	// A quote of the channel's own post: its name and bar in WhatsApp's
+	// greens, as a quote of your own message is.
+	cardQuoteName = rgb(0x15603e)
+	cardQuoteBar  = rgb(0x1daa61)
 )
 
 // cardPic is a decoded picture drawn on a card.
@@ -376,14 +380,14 @@ func (u *UI) cardForwarded(gtx C, m *model.Message) D {
 }
 
 // cardQuote is the post a channel's post replies to, as wide as gtx
-// allows: always the channel's own, so headed by its name in black.
+// allows: always the channel's own, so headed by its name in green.
 func (u *UI) cardQuote(gtx C, q *model.Quote, name string) D {
 	_, txt := u.quoteTexts(q)
 	w := gtx.Constraints.Max.X
 	c := record(gtx, func(gtx C) D {
 		return layout.Inset{Left: 12, Right: 10, Top: 5, Bottom: 6}.Layout(gtx, func(gtx C) D {
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-				layout.Rigid(u.label(15.5, name, cardName, labelOpts{weight: font.Medium, maxLines: 1}).Layout),
+				layout.Rigid(u.label(15.5, name, cardQuoteName, labelOpts{weight: font.Medium, maxLines: 1}).Layout),
 				layout.Rigid(func(gtx C) D {
 					var children []layout.FlexChild
 					if ic := mediaIcon(q.Media); ic != nil {
@@ -400,7 +404,7 @@ func (u *UI) cardQuote(gtx C, q *model.Quote, name string) D {
 	s := image.Pt(w, c.size.Y)
 	cl := clip.UniformRRect(image.Rectangle{Max: s}, gtx.Dp(7)).Push(gtx.Ops)
 	fillRect(gtx, image.Rectangle{Max: s}, cardQuoteBg)
-	fillRect(gtx, image.Rect(0, 0, gtx.Dp(3), s.Y), cardName)
+	fillRect(gtx, image.Rect(0, 0, gtx.Dp(3), s.Y), cardQuoteBar)
 	cl.Pop()
 	c.at(gtx, 0, 0)
 	return D{Size: s}
