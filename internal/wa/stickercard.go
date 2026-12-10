@@ -11,7 +11,6 @@ import (
 	"math"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -68,7 +67,10 @@ func (b *Backend) stickerCardVideo(post *model.Message, base string, area [4]flo
 	loops := max(1, int(math.Ceil(float64(stickerCardMin)/float64(src.loop))))
 	total := min(max(time.Duration(loops)*src.loop, src.fx), stickerCardMax)
 
-	out := filepath.Join(os.TempDir(), "wazzap-card-"+post.ID+".mp4")
+	out, err := cardTemp(".mp4") // this share's own (see cardVideo)
+	if err != nil {
+		return "", err
+	}
 	ctx, cancel := context.WithTimeout(b.ctx, 10*time.Minute)
 	defer cancel()
 	fps := strconv.Itoa(enc.fps)
@@ -83,11 +85,13 @@ func (b *Backend) stickerCardVideo(post *model.Message, base string, area [4]flo
 		"-color_primaries", "bt709", "-color_trc", "bt709", out)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
+		_ = os.Remove(out)
 		return "", err
 	}
 	var msg strings.Builder
 	cmd.Stdout, cmd.Stderr = &msg, &msg
 	if err := cmd.Start(); err != nil {
+		_ = os.Remove(out)
 		return "", err
 	}
 	werr := src.write(stdin, enc.fps, int(total*time.Duration(enc.fps)/time.Second))
