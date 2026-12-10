@@ -572,7 +572,7 @@ func (u *UI) layoutMessages(gtx C, c *model.Chat) D {
 		case r.msg != nil || r.kind == rowDate:
 			k := u.convRows.key(gtx, u, rowKey{id: convRowID(r), kind: r.kind, first: r.first, n: len(r.group),
 				maxBubble: maxBubble, margin: margin, in: in, band: u.conv.band})
-			dims = u.convRows.row(gtx, k, row)
+			dims = u.convRows.row(gtx, u, k, row)
 		default:
 			dims = row(gtx)
 		}

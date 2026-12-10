@@ -284,6 +284,12 @@ Gotchas already found in the pinned version (v0.10.x):
   change without input, a backend event or the notify function must be in
   `rowKey`, and a row that animates must ask for its frames with
   `gtx.Execute(op.InvalidateCmd{})` (rows that do are laid out live).
+  Caches that evict what wasn't drawn in a frame (`imageCache.endFrame`)
+  never hear of a replayed row's pictures: the keys a row asks `u.images`
+  and `u.emojiImgs` for are recorded with it and marked drawn when it's
+  replayed (`imageCache.touch`). Without that, avatars and emojis of rows
+  on screen were evicted, and flickered to a placeholder the next time
+  their row was laid out. A new cache like them needs the same.
   Settings > Performance > Reuse rows while scrolling turns it off.
 - `Backend.Pref` (`internal/wa`) keeps the preferences it read in memory:
   the UI reads some every frame, and each read was a query. Write them with
@@ -982,6 +988,7 @@ internal/ui/       Gio UI: login/QR, nav rail, pages (chats, status, channels, c
                    its Ethically gray features page (Edit history, Keep deleted messages, Replay view
                    once, and commands marked Gray, like /ghost, each with a switch of its own);
                    rows of the open chat and the chat list reused while they scroll in rowcache.go;
+                   the FPS counter (Extra features: the frame rate, its lows, the app's time a frame) in fps.go;
                    Smartwatch access (an extra feature: the host runs internal/remote's server
                    for the watch app, its token and address on the Extra features page) in remote.go;
                    the Performance settings (switches for animations, smooth scrolling and

@@ -215,7 +215,7 @@ func (u *UI) layoutChatList(gtx C) D {
 		if !moving {
 			sel := max(u.sidebar.openSel.of(c.ID), u.sidebar.menuSel.of(c.ID))
 			k := u.listRows.key(gtx, u, rowKey{id: c.ID, band: [2]int{int(sel * 1e4)}})
-			d := u.listRows.row(gtx, k, func(gtx C) D { return u.layoutChatRow(gtx, c) })
+			d := u.listRows.row(gtx, u, k, func(gtx C) D { return u.layoutChatRow(gtx, c) })
 			o.measured(c.ID, d.Size.Y)
 			return d
 		}

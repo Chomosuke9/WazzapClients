@@ -90,6 +90,9 @@ type rowRec struct {
 	// y and h are where the row was in the list when last drawn.
 	y, h int
 	seen int
+	// images and emojis are the keys of the pictures it drew from
+	// u.images and u.emojiImgs, marked as drawn when it's replayed.
+	images, emojis []string
 }
 
 // rowKey is what a row was laid out from, besides its own data.
@@ -156,7 +159,7 @@ func (c *rowCache) key(gtx C, u *UI, k rowKey) rowKey {
 }
 
 // row lays out a row with lay, or replays its last layout.
-func (c *rowCache) row(gtx C, k rowKey, lay layout.Widget) D {
+func (c *rowCache) row(gtx C, u *UI, k rowKey, lay layout.Widget) D {
 	rec := c.recs[k.id]
 	if rec == nil {
 		rec = new(rowRec)
@@ -166,15 +169,21 @@ func (c *rowCache) row(gtx C, k rowKey, lay layout.Widget) D {
 	if c.reuse && !hot && rec.still && rec.key == k && rec.gen == c.gen {
 		rec.call.AddRaster(gtx.Ops)
 		rec.seen = c.frame
+		u.images.touch(rec.images)
+		u.emojiImgs.touch(rec.emojis)
 		return rec.dims
 	}
 	rec.ops.Reset()
 	g := gtx
 	g.Ops = &rec.ops
 	inv, def := input.Invalidations(), op.Defers()
+	rec.images, rec.emojis = rec.images[:0], rec.emojis[:0]
+	prevI, prevE := u.images.collect(&rec.images), u.emojiImgs.collect(&rec.emojis)
 	m := op.Record(&rec.ops)
 	d := lay(g)
 	rec.call = m.Stop()
+	u.images.collect(prevI)
+	u.emojiImgs.collect(prevE)
 	rec.still = input.Invalidations() == inv && op.Defers() == def
 	rec.key, rec.gen, rec.dims, rec.seen = k, c.gen, d, c.frame
 	if rec.still && !hot {

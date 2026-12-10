@@ -51,6 +51,7 @@ type UI struct {
 	rowGen             uint64
 	notified           atomic.Uint64
 	scrollInput        time.Time // the mouse wheel or touchpad last scrolled a list
+	fps                fpsMeter  // Extra features > FPS counter (fps.go)
 
 	// statusShares are channel posts shared to status that wait for their
 	// picture to download (shareToStatus).
@@ -808,11 +809,14 @@ const (
 // Layout draws one frame: custom title bar, then either the login screen or
 // nav rail | chat list | conversation.
 func (u *UI) Layout(gtx C) D {
+	u.fps.begin()
+	defer u.fps.end()
 	u.trackTrap(gtx)
 	u.zoomKeys(gtx)
 	d := u.layoutWindow(u.applyZoom(gtx))
 	u.layoutZoomBubble(gtx)
 	u.drawFocusRing(gtx)
+	u.layoutFPS(gtx)
 	return d
 }
 
