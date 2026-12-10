@@ -85,7 +85,7 @@ func (b *Backend) ManageGroup(r model.GroupRequest) {
 			err = b.setGroupReactions(ctx, cli, jid, r.Reactions)
 			changed = false
 		case model.GroupMemberLabel:
-			err = b.sendMemberLabel(ctx, cli, jid, r.Text, r.HideAdmin)
+			err = b.sendMemberLabel(ctx, cli, jid, r.Text, r.ShowAdmin)
 			changed = false
 			if err == nil {
 				b.emit(model.InfoEvent{ChatID: r.ChatID}) // the member list reads it

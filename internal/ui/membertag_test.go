@@ -55,9 +55,9 @@ func TestMemberTagDialog(t *testing.T) {
 	}
 }
 
-// TestShowAdminTag turns off Show admin tag in chat: the switch shows for
-// an admin, Save sends it with the tag, and the pill goes from that
-// admin's messages.
+// TestShowAdminTag turns on Show admin tag in chat: the switch shows for
+// an admin, off at first, Save sends it with the tag, and an admin turning
+// theirs off takes the pill from their messages.
 func TestShowAdminTag(t *testing.T) {
 	it := newInfoTest(t, "work")
 	u := it.u
@@ -67,20 +67,23 @@ func TestShowAdminTag(t *testing.T) {
 	u.openMemberTag("work", "")
 	u.dialog.anim.snap(true)
 	it.frame()
+	if u.memberTag.show {
+		t.Fatal("Show admin tag in chat starts on")
+	}
 	it.click("mtag:admin")
-	if !u.memberTag.hide {
-		t.Fatal("the switch didn't turn off")
+	if !u.memberTag.show {
+		t.Fatal("the switch didn't turn on")
 	}
 	it.click("mtag:save")
 	it.frame()
 	for _, m := range u.backend.Info("work").Members {
-		if m.Me && !m.HideAdmin {
+		if m.Me && !m.ShowAdmin {
 			t.Fatal("Save didn't send the switch")
 		}
 	}
 	u.openMemberTag("work", "")
-	if !u.memberTag.hide {
-		t.Error("the dialog opened with the switch on again")
+	if !u.memberTag.show {
+		t.Error("the dialog opened with the switch off again")
 	}
 
 	// Andre turning his off takes his pill away: the backend (which kept
@@ -92,10 +95,10 @@ func TestShowAdminTag(t *testing.T) {
 	info := u.backend.Info("work")
 	for i := range info.Members {
 		if info.Members[i].ID == "andre" {
-			info.Members[i].HideAdmin = true
+			info.Members[i].ShowAdmin = false
 		}
 	}
-	u.labelChanged(model.LabelEvent{ChatID: "work", Members: []string{"andre"}, HideAdmin: true})
+	u.labelChanged(model.LabelEvent{ChatID: "work", Members: []string{"andre"}})
 	if u.senderAdmin(msg) {
 		t.Error("Andre's pill shows with his switch off")
 	}
@@ -136,19 +139,19 @@ func TestMemberTagSync(t *testing.T) {
 	setMine := func(hide bool) {
 		for i, m := range u.backend.Info("work").Members {
 			if m.Me {
-				u.backend.Info("work").Members[i].HideAdmin = hide
+				u.backend.Info("work").Members[i].ShowAdmin = hide
 			}
 		}
-		u.labelChanged(model.LabelEvent{ChatID: "work", Members: []string{u.meID}, Label: "QA", HideAdmin: hide})
+		u.labelChanged(model.LabelEvent{ChatID: "work", Members: []string{u.meID}, Label: "QA", ShowAdmin: hide})
 		u.memberTagSync("work") // as applyEvents does after the batch
 	}
 	setMine(true)
-	if !u.memberTag.hide || !u.memberTag.origHide {
-		t.Fatalf("hide %v, orig %v after another device turned the pill off", u.memberTag.hide, u.memberTag.origHide)
+	if !u.memberTag.show || !u.memberTag.origShow {
+		t.Fatalf("show %v, orig %v after another device turned the pill on", u.memberTag.show, u.memberTag.origShow)
 	}
-	it.click("mtag:admin") // on again, here
+	it.click("mtag:admin") // off again, here
 	setMine(true)
-	if u.memberTag.hide {
+	if u.memberTag.show {
 		t.Error("the change from elsewhere undid the switch flipped here")
 	}
 }

@@ -122,8 +122,8 @@ func TestMemberLabelInfo(t *testing.T) {
 }
 
 // TestShowAdminBadge reads and writes MemberLabel's showAdminBadge (field 3,
-// which hypermeow's protobufs lack): a change carrying false turns the
-// member's Admin pill off, and one without the field leaves it so.
+// which hypermeow's protobufs lack): the Admin pill is off until a change
+// carries true, one without the field leaves it, and false turns it off.
 func TestShowAdminBadge(t *testing.T) {
 	ml := &waE2E.MemberLabel{Label: proto.String("x"), LabelTimestamp: proto.Int64(1)}
 	if _, set := showAdminBadge(ml); set {
@@ -148,35 +148,39 @@ func TestShowAdminBadge(t *testing.T) {
 
 	b := testBackend(t)
 	const chat = "123@g.us"
-	hidden := func() bool {
+	shown := func() bool {
 		t.Helper()
-		var hide bool
+		var show bool
 		for _, e := range b.Poll() {
 			if l, ok := e.(model.LabelEvent); ok {
-				hide = l.HideAdmin
+				show = l.ShowAdmin
 			}
 		}
-		return hide
+		return show
 	}
 	change := func(id string, ml *waE2E.MemberLabel) {
 		b.onMessage(snippetEvent(id, &waE2E.Message{ProtocolMessage: &waE2E.ProtocolMessage{
 			Type: waE2E.ProtocolMessage_GROUP_MEMBER_LABEL_CHANGE.Enum(), MemberLabel: ml}}))
 	}
-	off := &waE2E.MemberLabel{Label: proto.String(""), LabelTimestamp: proto.Int64(1_700_000_000)}
-	setShowAdminBadge(off, false)
-	change("off", off)
-	if !hidden() {
-		t.Error("showAdminBadge false didn't turn the pill off")
+	change("tag", &waE2E.MemberLabel{Label: proto.String("Lead"), LabelTimestamp: proto.Int64(1_700_000_000)})
+	if shown() {
+		t.Error("a tag that never said showAdminBadge turned the pill on")
 	}
-	change("later", &waE2E.MemberLabel{Label: proto.String("Boss"), LabelTimestamp: proto.Int64(1_700_000_100)})
-	if !hidden() {
-		t.Error("a label without the field turned the pill back on")
-	}
-	on := &waE2E.MemberLabel{Label: proto.String("Boss"), LabelTimestamp: proto.Int64(1_700_000_200)}
+	on := &waE2E.MemberLabel{Label: proto.String("Lead"), LabelTimestamp: proto.Int64(1_700_000_100)}
 	setShowAdminBadge(on, true)
 	change("on", on)
-	if hidden() {
-		t.Error("showAdminBadge true left the pill off")
+	if !shown() {
+		t.Error("showAdminBadge true didn't turn the pill on")
+	}
+	change("later", &waE2E.MemberLabel{Label: proto.String("Boss"), LabelTimestamp: proto.Int64(1_700_000_200)})
+	if !shown() {
+		t.Error("a label without the field turned the pill back off")
+	}
+	off := &waE2E.MemberLabel{Label: proto.String("Boss"), LabelTimestamp: proto.Int64(1_700_000_300)}
+	setShowAdminBadge(off, false)
+	change("off", off)
+	if shown() {
+		t.Error("showAdminBadge false left the pill on")
 	}
 }
 
@@ -245,13 +249,13 @@ func TestFillLabelsByAltID(t *testing.T) {
 	b := testBackend(t)
 	lid, _ := types.ParseJID("456@lid")
 	ml := &waE2E.MemberLabel{Label: proto.String("Tech lead"), LabelTimestamp: proto.Int64(1_700_000_000)}
-	setShowAdminBadge(ml, false)
+	setShowAdminBadge(ml, true)
 	b.setMemberLabel(b.ctx, "123@g.us", lid, ml)
 	info := &model.ChatInfo{ID: "123@g.us", IsGroup: true, Members: []model.Member{
 		{ID: "62812@s.whatsapp.net", AltID: "456@lid", Admin: true}}}
 	b.fillLabels(b.ctx, info)
-	if m := info.Members[0]; m.Label != "Tech lead" || !m.HideAdmin {
-		t.Errorf("tag %q, hide %v; want Tech lead, true", m.Label, m.HideAdmin)
+	if m := info.Members[0]; m.Label != "Tech lead" || !m.ShowAdmin {
+		t.Errorf("tag %q, show %v; want Tech lead, true", m.Label, m.ShowAdmin)
 	}
 }
 
@@ -340,7 +344,7 @@ func TestLabelUpdateKeepsAliasHide(t *testing.T) {
 	b := testBackend(t)
 	lid, _ := types.ParseJID("456@lid")
 	pn, _ := types.ParseJID("62812@s.whatsapp.net")
-	if _, err := b.store.db.ExecContext(b.ctx, `INSERT INTO wz_member_labels (chat, member, label, ts, hide_admin) VALUES (?, ?, ?, ?, 1)`,
+	if _, err := b.store.db.ExecContext(b.ctx, `INSERT INTO wz_member_labels (chat, member, label, ts, hide_admin, hide_ts) VALUES (?, ?, ?, ?, 0, 1700000000)`,
 		"123@g.us", pn.String(), "Lead", 1_700_000_000); err != nil {
 		t.Fatal(err)
 	}
@@ -349,8 +353,8 @@ func TestLabelUpdateKeepsAliasHide(t *testing.T) {
 
 	info := &model.ChatInfo{ID: "123@g.us", IsGroup: true, Members: []model.Member{{ID: lid.String(), Me: true, Admin: true}}}
 	b.fillLabels(b.ctx, info)
-	if m := info.Members[0]; m.Label != "Lead" || !m.HideAdmin {
-		t.Errorf("your tag %q, hide %v; want Lead, true", m.Label, m.HideAdmin)
+	if m := info.Members[0]; m.Label != "Lead" || !m.ShowAdmin {
+		t.Errorf("your tag %q, show %v; want Lead, true", m.Label, m.ShowAdmin)
 	}
 
 	ml := &waE2E.MemberLabel{Label: proto.String("Boss"), LabelTimestamp: proto.Int64(1_700_000_100)}
@@ -358,8 +362,8 @@ func TestLabelUpdateKeepsAliasHide(t *testing.T) {
 		t.Fatal("the newer tag wasn't kept")
 	}
 	b.fillLabels(b.ctx, info)
-	if m := info.Members[0]; m.Label != "Boss" || !m.HideAdmin {
-		t.Errorf("tag %q, hide %v; want Boss with the pill still off", m.Label, m.HideAdmin)
+	if m := info.Members[0]; m.Label != "Boss" || !m.ShowAdmin {
+		t.Errorf("tag %q, show %v; want Boss with the pill still on", m.Label, m.ShowAdmin)
 	}
 }
 
@@ -368,22 +372,22 @@ func TestLabelUpdateKeepsAliasHide(t *testing.T) {
 func TestAdminBadgeOrder(t *testing.T) {
 	who, _ := types.ParseJID("456@lid")
 	tag := &waE2E.MemberLabel{Label: proto.String("Lead"), LabelTimestamp: proto.Int64(1_700_000_200)}
-	hide := &waE2E.MemberLabel{Label: proto.String(""), LabelTimestamp: proto.Int64(1_700_000_100)}
-	setShowAdminBadge(hide, false)
-	for _, order := range [][]*waE2E.MemberLabel{{tag, hide}, {hide, tag}} {
+	on := &waE2E.MemberLabel{Label: proto.String(""), LabelTimestamp: proto.Int64(1_700_000_100)}
+	setShowAdminBadge(on, true)
+	for _, order := range [][]*waE2E.MemberLabel{{tag, on}, {on, tag}} {
 		b := testBackend(t)
 		for _, ml := range order {
 			b.setMemberLabel(b.ctx, "123@g.us", who, ml)
 		}
 		info := &model.ChatInfo{ID: "123@g.us", IsGroup: true, Members: []model.Member{{ID: who.String(), Admin: true}}}
 		b.fillLabels(b.ctx, info)
-		if m := info.Members[0]; m.Label != "Lead" || !m.HideAdmin {
-			t.Errorf("tag %q, hide %v; want Lead with the pill off", m.Label, m.HideAdmin)
+		if m := info.Members[0]; m.Label != "Lead" || !m.ShowAdmin {
+			t.Errorf("tag %q, show %v; want Lead with the pill on", m.Label, m.ShowAdmin)
 		}
 	}
 }
 
-// TestAliasBadgeMerge: a phone JID's row that turned the pill off still
+// TestAliasBadgeMerge: a phone JID's row that turned the pill on still
 // counts beside a newer LID row that never said, and a later tag carries
 // it into the LID's row.
 func TestAliasBadgeMerge(t *testing.T) {
@@ -391,7 +395,7 @@ func TestAliasBadgeMerge(t *testing.T) {
 	lid, _ := types.ParseJID("456@lid")
 	pn, _ := types.ParseJID("62812@s.whatsapp.net")
 	if _, err := b.store.db.ExecContext(b.ctx, `INSERT INTO wz_member_labels (chat, member, label, ts, hide_admin, hide_ts) VALUES
-		(?1, ?2, 'Old', 1700000100, 1, 1700000100), (?1, ?3, 'New', 1700000200, 0, 0)`,
+		(?1, ?2, 'Old', 1700000100, 0, 1700000100), (?1, ?3, 'New', 1700000200, 0, 0)`,
 		"123@g.us", pn.String(), lid.String()); err != nil {
 		t.Fatal(err)
 	}
@@ -400,14 +404,14 @@ func TestAliasBadgeMerge(t *testing.T) {
 	b.cli = whatsmeow.NewClient(&store.Device{ID: &me, Contacts: none, LIDs: &oneLID{lid: lid, pn: pn}}, waLog.Noop)
 	info := &model.ChatInfo{ID: "123@g.us", IsGroup: true, Members: []model.Member{{ID: lid.String(), Admin: true}}}
 	b.fillLabels(b.ctx, info)
-	if m := info.Members[0]; m.Label != "New" || !m.HideAdmin {
-		t.Errorf("tag %q, hide %v; want New with the pill off", m.Label, m.HideAdmin)
+	if m := info.Members[0]; m.Label != "New" || !m.ShowAdmin {
+		t.Errorf("tag %q, show %v; want New with the pill on", m.Label, m.ShowAdmin)
 	}
 	b.setMemberLabel(b.ctx, "123@g.us", lid, &waE2E.MemberLabel{Label: proto.String("Newer"), LabelTimestamp: proto.Int64(1_700_000_300)})
 	b.labels = nil // read the rows again
 	b.fillLabels(b.ctx, info)
-	if m := info.Members[0]; m.Label != "Newer" || !m.HideAdmin {
-		t.Errorf("after a tag: %q, hide %v; want Newer with the pill off", m.Label, m.HideAdmin)
+	if m := info.Members[0]; m.Label != "Newer" || !m.ShowAdmin {
+		t.Errorf("after a tag: %q, show %v; want Newer with the pill on", m.Label, m.ShowAdmin)
 	}
 }
 
@@ -456,5 +460,22 @@ func TestFillLabelsAddsLID(t *testing.T) {
 	b.fillLabels(b.ctx, info)
 	if got := info.Members[0].AltID; got != lid.String() {
 		t.Errorf("AltID %q, want %s", got, lid)
+	}
+}
+
+// TestAdminPillOffByDefault: an admin's pill is off until they turn it on,
+// rows kept before the choice was said included (hide_admin 0, hide_ts 0).
+func TestAdminPillOffByDefault(t *testing.T) {
+	b := testBackend(t)
+	if _, err := b.store.db.ExecContext(b.ctx, `INSERT INTO wz_member_labels (chat, member, label, ts) VALUES ('123@g.us', '456@lid', 'Lead', 1700000000)`); err != nil {
+		t.Fatal(err)
+	}
+	info := &model.ChatInfo{ID: "123@g.us", IsGroup: true, Members: []model.Member{
+		{ID: "456@lid", Admin: true}, {ID: "789@lid", Admin: true}}}
+	b.fillLabels(b.ctx, info)
+	for _, m := range info.Members {
+		if m.ShowAdmin {
+			t.Errorf("%s's pill shows without being turned on", m.ID)
+		}
 	}
 }

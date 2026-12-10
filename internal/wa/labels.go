@@ -32,17 +32,19 @@ import (
 // <meta tag_reason="user_update" appdata="member_tag"/>, as Baileys'
 // updateMemberLabel sends it.
 //
-// An admin's message shows an Admin pill beside their name unless they
-// turned off "Show admin tag in chat": MemberLabel's showAdminBadge (field
-// 3, missing from hypermeow's protobufs, so read from and written to the
-// unknown fields), sent with the label. One without it leaves the last
-// known choice; kept in wz_member_labels.hide_admin.
+// An admin's message shows an Admin pill beside their name only once they
+// turned on "Show admin tag in chat" (it's off by default, as on phones):
+// MemberLabel's showAdminBadge (field 3, missing from hypermeow's protobufs,
+// so read from and written to the unknown fields), sent with the label. One
+// without it leaves the last known choice. Kept in wz_member_labels: the
+// pill shows when hide_ts is set and hide_admin isn't, so rows from before
+// the choice was ever said read as off.
 
 type memberLabel struct {
 	label  string
 	ts     int64 // when the label was set
-	hide   bool  // they turned off Show admin tag in chat
-	hideTS int64 // the time of the change that last said whether
+	show   bool  // they turned on Show admin tag in chat
+	showTS int64 // the time of the change that last said whether
 }
 
 // showAdminBadgeField is MemberLabel's showAdminBadge.
@@ -89,7 +91,7 @@ func (b *Backend) labelsOf(ctx context.Context, chat string) map[string]memberLa
 		return m
 	}
 	m := map[string]memberLabel{}
-	rows, err := b.store.db.QueryContext(ctx, `SELECT member, label, ts, hide_admin, hide_ts FROM wz_member_labels WHERE chat = ?`, chat)
+	rows, err := b.store.db.QueryContext(ctx, `SELECT member, label, ts, hide_ts > 0 AND hide_admin = 0, hide_ts FROM wz_member_labels WHERE chat = ?`, chat)
 	if err != nil {
 		return m // not cached: tried again next time
 	}
@@ -97,7 +99,7 @@ func (b *Backend) labelsOf(ctx context.Context, chat string) map[string]memberLa
 	for rows.Next() {
 		var who string
 		var l memberLabel
-		if rows.Scan(&who, &l.label, &l.ts, &l.hide, &l.hideTS) == nil {
+		if rows.Scan(&who, &l.label, &l.ts, &l.show, &l.showTS) == nil {
 			m[who] = l
 		}
 	}
@@ -152,8 +154,8 @@ func (b *Backend) storeMemberLabelIn(ctx context.Context, chat string, member ty
 	if !ok || ts > old.ts || ts == old.ts && ml.GetLabel() != old.label {
 		l.label, l.ts = ml.GetLabel(), ts
 	}
-	if show, set := showAdminBadge(ml); set && (!ok || ts >= old.hideTS) {
-		l.hide, l.hideTS = !show, ts
+	if show, set := showAdminBadge(ml); set && (!ok || ts >= old.showTS) {
+		l.show, l.showTS = show, max(ts, 1) // a time of 0 would read as never said
 	}
 	if ok && l == old {
 		return false, nil
@@ -161,12 +163,12 @@ func (b *Backend) storeMemberLabelIn(ctx context.Context, chat string, member ty
 	_, err := b.store.db.ExecContext(ctx, `INSERT INTO wz_member_labels (chat, member, label, ts, hide_admin, hide_ts) VALUES (?, ?, ?, ?, ?, ?)
 		ON CONFLICT (chat, member) DO UPDATE SET label = excluded.label, ts = excluded.ts,
 			hide_admin = excluded.hide_admin, hide_ts = excluded.hide_ts`,
-		chat, who, l.label, l.ts, l.hide, l.hideTS)
+		chat, who, l.label, l.ts, !l.show, l.showTS)
 	if err != nil {
 		return false, err
 	}
 	labels[who] = l
-	return old.label != l.label || old.hide != l.hide, nil
+	return old.label != l.label || old.show != l.show, nil
 }
 
 // labelIDs are the IDs a member's labels may be kept under: their
@@ -203,8 +205,8 @@ func newestLabel(labels map[string]memberLabel, ids []string) (memberLabel, bool
 		if !found || l.ts > out.ts {
 			out.label, out.ts = l.label, l.ts
 		}
-		if !found || l.hideTS > out.hideTS {
-			out.hide, out.hideTS = l.hide, l.hideTS
+		if !found || l.showTS > out.showTS {
+			out.show, out.showTS = l.show, l.showTS
 		}
 		found = true
 	}
@@ -232,7 +234,7 @@ func (b *Backend) emitLabel(chat string, member types.JID, ml *waE2E.MemberLabel
 	ev := model.LabelEvent{ChatID: chat, Members: ids, Label: ml.GetLabel()}
 	b.labelMu.Lock()
 	if l, ok := newestLabel(b.labelsOf(b.ctx, chat), ids); ok {
-		ev.Label, ev.HideAdmin = l.label, l.hide
+		ev.Label, ev.ShowAdmin = l.label, l.show
 	}
 	b.labelMu.Unlock()
 	b.emit(ev)
@@ -254,9 +256,9 @@ func memberLabelMeta() []waBinary.Node {
 
 // sendMemberLabel sets your own member label in a group ("" removes it)
 // and whether your Admin pill shows, and keeps them once the group took them.
-func (b *Backend) sendMemberLabel(ctx context.Context, cli *whatsmeow.Client, jid types.JID, label string, hideAdmin bool) error {
+func (b *Backend) sendMemberLabel(ctx context.Context, cli *whatsmeow.Client, jid types.JID, label string, showAdmin bool) error {
 	ml := &waE2E.MemberLabel{Label: proto.String(cutLabel(label)), LabelTimestamp: proto.Int64(b.sendTime().Unix())}
-	setShowAdminBadge(ml, !hideAdmin)
+	setShowAdminBadge(ml, showAdmin)
 	msg := &waE2E.Message{ProtocolMessage: &waE2E.ProtocolMessage{
 		Type:        waE2E.ProtocolMessage_GROUP_MEMBER_LABEL_CHANGE.Enum(),
 		MemberLabel: ml,
@@ -312,7 +314,7 @@ func (b *Backend) fillLabels(ctx context.Context, info *model.ChatInfo) {
 		m := &info.Members[i]
 		// Each ID may hold a row of its own: the newest wins.
 		best, _ := newestLabel(labels, keys[i])
-		m.Label, m.HideAdmin = best.label, best.hide
+		m.Label, m.ShowAdmin = best.label, best.show
 		// A member cached by phone JID before its LID was known gets the
 		// LID as its alias now, so messages from it find them (senderAdmin).
 		for _, k := range keys[i] {

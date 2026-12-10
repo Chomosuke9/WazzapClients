@@ -276,7 +276,7 @@ func (b *Backend) DeleteChannel(id string) {
 }
 func (b *Backend) Communities() []*model.Community { return b.communities }
 
-// demoAdmins administer the demo groups besides you.
+// demoAdmins administer the demo groups besides you, Admin pill shown.
 var demoAdmins = map[string]bool{"andre": true}
 
 // Info returns canned details, or builds them from the chat's messages.
@@ -322,7 +322,7 @@ func (b *Backend) Info(chatID string) *model.ChatInfo {
 			if id == "" {
 				id = strings.ToLower(m.Sender) // demo messages may leave it out
 			}
-			mem := model.Member{ID: id, Name: m.Sender, Label: m.SenderLabel, Admin: demoAdmins[id]}
+			mem := model.Member{ID: id, Name: m.Sender, Label: m.SenderLabel, Admin: demoAdmins[id], ShowAdmin: demoAdmins[id]}
 			if push, ok := strings.CutPrefix(m.Sender, "~"); ok {
 				mem.Push = push // a hidden number, or Name would be it
 			} else {

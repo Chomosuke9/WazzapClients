@@ -598,12 +598,14 @@ Gotchas already found in the pinned version (v0.10.x):
   History sync's `GroupParticipant.memberLabel` and messages' `ContextInfo.memberLabel`
   bring them too; there's no query, so a tag set before linking shows only once it
   changes. The newest is kept per member in `wz_member_labels` and given to the member
-  list by `fillLabels`. The amber Admin pill beside an admin's name comes from the
+  list by `fillLabels`. The amber Admin pill beside an admin's name shows only once
+  that admin turned it on (off by default, as on phones), and comes from the
   group's member list (`senderAdmin`, matching `Member.AltID` too, since messages may
   carry the phone JID of a LID member). Its "Show admin tag in chat" switch (admins only) is `MemberLabel.showAdminBadge`, field 3,
   missing from hypermeow's protobufs: `showAdminBadge` and `setShowAdminBadge` read and write
   it in the unknown fields, it goes with every tag sent, and a label without it keeps the last
-  choice (`wz_member_labels.hide_admin`, `Member.HideAdmin`). Sending a tag is untested against
+  choice (`Member.ShowAdmin`; kept in `wz_member_labels` as `hide_admin` 0 with `hide_ts`
+  set, so a choice never said reads as off). Sending a tag is untested against
   a phone.
 - A group's custom default reactions (the reaction bar's six, set with WhatsApp Plus) aren't
   in its `w:g2` node: they come only as a `<notification type="mex">` from the group,

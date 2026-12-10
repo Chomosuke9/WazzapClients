@@ -1015,9 +1015,9 @@ type Member struct {
 	// Label is the member tag they gave themselves in the group ("QA"),
 	// shown under their name; "" for none.
 	Label string
-	// HideAdmin is set when an admin turned off Show admin tag in chat:
-	// their messages get no Admin pill.
-	HideAdmin bool `json:",omitempty"`
+	// ShowAdmin is set when an admin turned on Show admin tag in chat:
+	// only then do their messages get the Admin pill (it's off by default).
+	ShowAdmin bool `json:",omitempty"`
 	// AltID is their other ID (the phone number's JID beside a LID), which
 	// their messages may carry as SenderID instead of ID.
 	AltID string `json:",omitempty"`
@@ -1514,8 +1514,8 @@ type LabelEvent struct {
 	ChatID  string
 	Members []string
 	Label   string
-	// HideAdmin: they turned off Show admin tag in chat.
-	HideAdmin bool
+	// ShowAdmin: they turned on Show admin tag in chat.
+	ShowAdmin bool
 }
 
 // InfoEvent reports that the info panel details of a chat changed.
@@ -1754,9 +1754,9 @@ type GroupRequest struct {
 	Photo []byte
 	// Reactions are the emoji of GroupReactions.
 	Reactions []string
-	// HideAdmin, for GroupMemberLabel, turns off Show admin tag in chat:
-	// your messages show no Admin pill.
-	HideAdmin bool
+	// ShowAdmin, for GroupMemberLabel, turns on Show admin tag in chat:
+	// your messages show the Admin pill.
+	ShowAdmin bool
 	// ShareHistory, for GroupAdd, shares the group's recent messages with
 	// the people added (up to 100 from the last 14 days).
 	ShareHistory bool

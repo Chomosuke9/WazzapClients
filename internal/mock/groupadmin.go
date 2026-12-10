@@ -102,8 +102,8 @@ func (b *Backend) ManageGroup(r model.GroupRequest) {
 		}
 		for i := range info.Members {
 			if info.Members[i].Me {
-				info.Members[i].Label, info.Members[i].HideAdmin = label, r.HideAdmin
-				b.emit(model.LabelEvent{ChatID: r.ChatID, Members: []string{info.Members[i].ID}, Label: label, HideAdmin: r.HideAdmin})
+				info.Members[i].Label, info.Members[i].ShowAdmin = label, r.ShowAdmin
+				b.emit(model.LabelEvent{ChatID: r.ChatID, Members: []string{info.Members[i].ID}, Label: label, ShowAdmin: r.ShowAdmin})
 			}
 		}
 	case model.GroupLink:

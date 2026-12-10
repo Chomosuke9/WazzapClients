@@ -162,8 +162,8 @@ CREATE TABLE IF NOT EXISTS wz_member_labels (
 	member TEXT NOT NULL,             -- participant, canonical (usually a LID)
 	label  TEXT NOT NULL DEFAULT '',  -- '' once they removed it
 	ts     INTEGER NOT NULL DEFAULT 0, -- Unix seconds it was set
-	hide_admin INTEGER NOT NULL DEFAULT 0, -- 1: their Admin pill is off (showAdminBadge false)
-	hide_ts    INTEGER NOT NULL DEFAULT 0, -- Unix seconds of the change that set hide_admin
+	hide_admin INTEGER NOT NULL DEFAULT 0, -- 1: showAdminBadge false; the pill shows only when 0 and hide_ts is set
+	hide_ts    INTEGER NOT NULL DEFAULT 0, -- Unix seconds of the change that said showAdminBadge (0: never said, off)
 	PRIMARY KEY (chat, member)
 );
 `

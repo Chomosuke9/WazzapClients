@@ -20,8 +20,8 @@ import (
 // shown beside their name on their messages (memberlabel.go) and under it in
 // the group's member list. Your own is set in the Add member tag dialog,
 // opened from your row of the member list, as on WhatsApp Desktop. Admins
-// also get an amber "Admin" pill beside their name in the chat, unless they
-// turned off the dialog's "Show admin tag in chat" (sent with the tag as
+// also get an amber "Admin" pill beside their name in the chat, once they
+// turned on the dialog's "Show admin tag in chat" (sent with the tag as
 // MemberLabel's showAdminBadge, wa/labels.go).
 
 // memberTagHelp is the Learn more link's page.
@@ -32,8 +32,8 @@ type memberTagState struct {
 	chatID   string
 	orig     string // the tag as last known (another device may change it)
 	ed       widget.Editor
-	hide     bool        // Show admin tag in chat is off
-	origHide bool        // the choice as last known (another device may change it)
+	show     bool        // Show admin tag in chat is on
+	origShow bool        // the choice as last known (another device may change it)
 	touched  bool        // the switch was flipped here
 	stale    bool        // a LabelEvent came for the group: sync after the batch
 	list     widget.List // the body, when the window is too short for it
@@ -43,15 +43,15 @@ type memberTagState struct {
 func (u *UI) openMemberTag(chatID, current string) {
 	t := &u.memberTag
 	t.chatID, t.orig = chatID, current
-	t.hide = false
+	t.show = false
 	if info := u.chatMembers(chatID); info != nil {
 		for _, m := range info.Members {
 			if m.Me {
-				t.hide = m.HideAdmin
+				t.show = m.ShowAdmin
 			}
 		}
 	}
-	t.origHide, t.touched = t.hide, false
+	t.origShow, t.touched = t.show, false
 	t.ed.SingleLine, t.ed.Submit = true, true
 	t.ed.MaxLen = model.MemberLabelMax
 	t.ed.SetText(current)
@@ -82,9 +82,9 @@ func (u *UI) memberTagSync(chatID string) {
 			t.ed.SetCaret(t.ed.Len(), t.ed.Len())
 		}
 		t.orig = m.Label
-		t.origHide = m.HideAdmin
+		t.origShow = m.ShowAdmin
 		if !t.touched {
-			t.hide = m.HideAdmin
+			t.show = m.ShowAdmin
 		}
 	}
 }
@@ -96,7 +96,7 @@ func (u *UI) saveMemberTag(label string) {
 	if label == "" {
 		done = "Member tag removed"
 	}
-	req := model.GroupRequest{ChatID: chatID, Action: model.GroupMemberLabel, Text: label, HideAdmin: u.memberTag.hide}
+	req := model.GroupRequest{ChatID: chatID, Action: model.GroupMemberLabel, Text: label, ShowAdmin: u.memberTag.show}
 	slashHost{u: u}.Group(req, func(ev model.GroupEvent) {
 		if ev.Err != "" {
 			u.toast(ev.Err)
@@ -126,14 +126,14 @@ func (u *UI) memberTagPanel(gtx C) D {
 	tag := trimSpace(t.ed.Text())
 	admin := u.amAdmin(t.chatID)
 	if open && admin && u.btn("mtag:admin").Clicked(gtx) {
-		t.hide, t.touched = !t.hide, true
+		t.show, t.touched = !t.show, true
 	}
-	changed := tag != t.orig || t.hide != t.origHide
+	changed := tag != t.orig || t.show != t.origShow
 	if open && u.btn("mtag:close").Clicked(gtx) {
 		u.closeDialog()
 	}
 	if open && t.orig != "" && u.btn("mtag:delete").Clicked(gtx) {
-		t.hide = t.origHide // the trash removes the tag alone
+		t.show = t.origShow // the trash removes the tag alone
 		u.saveMemberTag("")
 	}
 	if open && changed && (u.btn("mtag:save").Clicked(gtx) || submit) {
@@ -208,11 +208,11 @@ func (u *UI) memberTagPanel(gtx C) D {
 								if !admin {
 									return layout.Spacer{Height: 18}.Layout(gtx)
 								}
-								return layout.Inset{Top: 8, Bottom: 8}.Layout(gtx, func(gtx C) D { return u.memberTagAdminRow(gtx, !t.hide) })
+								return layout.Inset{Top: 8, Bottom: 8}.Layout(gtx, func(gtx C) D { return u.memberTagAdminRow(gtx, t.show) })
 							}),
 							layout.Rigid(section("Preview")),
 							layout.Rigid(layout.Spacer{Height: 14}.Layout),
-							layout.Rigid(func(gtx C) D { return u.memberTagPreview(gtx, tag, admin && !t.hide) }),
+							layout.Rigid(func(gtx C) D { return u.memberTagPreview(gtx, tag, admin && t.show) }),
 						)
 					})
 				}
@@ -412,7 +412,7 @@ func (u *UI) senderAdmin(m *model.Message) bool {
 	if a.of != info {
 		a.of, a.ids = info, map[string]bool{}
 		for _, mem := range info.Members {
-			if mem.Admin && !mem.Me && !mem.HideAdmin {
+			if mem.Admin && !mem.Me && mem.ShowAdmin {
 				a.ids[memberKey(mem.ID, "")] = true
 				if mem.AltID != "" {
 					a.ids[memberKey(mem.AltID, "")] = true
