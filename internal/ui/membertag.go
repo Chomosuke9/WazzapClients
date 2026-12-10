@@ -274,9 +274,9 @@ func (u *UI) memberTagAbout(gtx C) D {
 
 // memberTagPreview is a message of yours as others see it: your picture,
 // then a bubble with your name, the tag under it and lines standing for
-// its text.
+// its text, on the chat's wallpaper and in its colors.
 func (u *UI) memberTagPreview(gtx C, tag string, admin bool) D {
-	p := u.pal
+	p := u.lookPalette(u.lookOf(u.memberTag.chatID))
 	w := gtx.Constraints.Max.X
 	pad := gtx.Dp(14)
 	inner := record(gtx, func(gtx C) D {
@@ -341,7 +341,11 @@ func (u *UI) memberTagPreview(gtx C, tag string, admin bool) D {
 	})
 	h := inner.size.Y + 2*gtx.Dp(12)
 	box := image.Rect(0, 0, w, h)
-	borderRRect(gtx, box, gtx.Dp(10), p.Dialog, p.PopupBorder)
+	rad := gtx.Dp(10)
+	fillRRect(gtx, box, rad, u.pal.PopupBorder)
+	t := op.Offset(image.Pt(1, 1)).Push(gtx.Ops)
+	u.wallBox(gtx, box.Inset(1).Size(), rad-1, p, 1)
+	t.Pop()
 	inner.at(gtx, pad, gtx.Dp(12))
 	return D{Size: box.Size()}
 }

@@ -53,6 +53,12 @@ Gotchas already found in the pinned version (v0.10.x):
   `Center` and the corners clear both. Reset `Min` yourself if the child must shrink-wrap.
 - Gio blends colors in linear space, so a translucent overlay looks much stronger than the
   same alpha in CSS. For subtle tints (wallpaper doodles), pre-mix an opaque sRGB color.
+- The wallpaper's doodles (`wallpaper.go`) are Material Symbols in five sizes, each in
+  the weight whose line is about 1 dp at that size (`icon.DoodlesBig` to
+  `DoodlesMicro`, generated), packed at random on a 480 dp tile with rings and
+  sparkles in the gaps, like WhatsApp's pattern; never bundle WhatsApp's own. A box
+  that stands for a chat's background (the theme page's tiles, the member tag's
+  preview) draws it with `wallBox`, so it shows the chat's doodles.
 - `widget.Icon` caches only its last size and color. Icons come from `internal/ui/icon`
   instead, which caches a rasterized image per size and color.
 - If a dependency fails to compile in a way upstream can't (e.g. an import cycle), run
