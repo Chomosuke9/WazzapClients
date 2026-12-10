@@ -106,16 +106,16 @@ func layoutDoodles() []doodleItem {
 		order := rng.Perm(len(glyphs))
 		n := 0
 		for miss := 0; miss < sz.tries && n < sz.count; {
+			ic := glyphs[order[n%len(order)]]
 			size := sz.min + (sz.max-sz.min)*rng.Float32()
-			// Material Symbols draw within about 80% of their box.
-			r := size * 0.4
+			// The whole outline, turned any way, is within r of the center.
+			r := size * ic.Reach()
 			x, y := rng.Float32()*T, rng.Float32()*T
 			if !fits(x, y, r) {
 				miss++
 				continue
 			}
-			items = append(items, doodleItem{x: x, y: y, r: r, size: size,
-				ic: glyphs[order[n%len(order)]], angle: turn()})
+			items = append(items, doodleItem{x: x, y: y, r: r, size: size, ic: ic, angle: turn()})
 			n, miss = n+1, 0
 		}
 	}
@@ -183,9 +183,13 @@ func (wp *wallpaper) layout(gtx C, bg, doodle color.NRGBA, doodles bool) D {
 func renderDoodles(w, h int, px float32, col color.NRGBA) *image.RGBA {
 	z := vector.NewRasterizer(w, h)
 	tile := doodleTile * px
+	// Copies of the tile from one before the picture's top left (for what
+	// crosses into it) to as many as cover it.
+	nx, ny := int(float32(w)/tile)+1, int(float32(h)/tile)+1
 	for _, it := range doodleLayout() {
-		for _, dy := range []float32{-tile, 0, tile} {
-			for _, dx := range []float32{-tile, 0, tile} {
+		for j := -1; j <= ny; j++ {
+			for i := -1; i <= nx; i++ {
+				dx, dy := float32(i)*tile, float32(j)*tile
 				cx, cy, r := it.x*px+dx, it.y*px+dy, it.r*px+1
 				if cx+r < 0 || cy+r < 0 || cx-r > float32(w) || cy-r > float32(h) {
 					continue

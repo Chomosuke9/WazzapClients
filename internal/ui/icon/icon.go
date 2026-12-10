@@ -290,6 +290,27 @@ func (ic *Icon) image(px int, col color.NRGBA) paint.ImageOp {
 
 // Rasterize adds the icon to z, scaled to size and rotated by angle
 // (radians) around its center, with its top-left corner at (x, y).
+// Reach is how far from its box's center the glyph's outline goes at
+// most, as a fraction of the box's side, whichever way it's turned. Curves'
+// control points count, so it's never short of the outline.
+func (ic *Icon) Reach() float32 {
+	var r float32
+	at := func(p f32.Point) {
+		dx, dy := p.X-0.5, p.Y-0.5
+		r = max(r, float32(math.Sqrt(float64(dx*dx+dy*dy))))
+	}
+	for _, s := range ic.segs {
+		switch s.op {
+		case 'M', 'L':
+			at(s.a)
+		case 'Q':
+			at(s.a)
+			at(s.b)
+		}
+	}
+	return r
+}
+
 func (ic *Icon) Rasterize(z *vector.Rasterizer, x, y, size, angle float32) {
 	sin, cos := float32(math.Sin(float64(angle))), float32(math.Cos(float64(angle)))
 	tr := func(p f32.Point) (float32, float32) {
