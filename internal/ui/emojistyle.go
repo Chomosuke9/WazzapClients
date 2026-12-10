@@ -712,6 +712,7 @@ func (u *UI) drawEmojiAnim(gtx C, name string, side int, at image.Point) bool {
 	if side <= 0 || u.rest.on || !emojiStore.Ready(emojiset.Animated, name) {
 		return false
 	}
+	u.liveDraws++
 	as := &u.emojiAnims
 	k := emojiAnimKey{name, side}
 	as.mu.Lock()

@@ -569,7 +569,9 @@ func (u *UI) layoutMessages(gtx C, c *model.Chat) D {
 			})
 		case r.kind == rowTyping && typingV < 1:
 			dims = growRow(gtx, 0, easeOut(typingV), row)
-		case r.msg != nil || r.kind == rowDate:
+		case r.msg != nil:
+			// A day chip's row isn't reused: laying it out hands the chip
+			// to layoutFloats, which draws it over the list.
 			k := u.convRows.key(gtx, u, rowKey{id: convRowID(r), kind: r.kind, first: r.first, n: len(r.group),
 				maxBubble: maxBubble, margin: margin, in: in, band: u.conv.band})
 			dims = u.convRows.row(gtx, u, k, row)
@@ -585,7 +587,8 @@ func (u *UI) layoutMessages(gtx C, c *model.Chat) D {
 		u.conv.scroll.laidOut(&u.conv.list.List, i, dims.Size.Y)
 		return dims
 	})
-	u.convRows.end(gtx, u.conv.list.Position, len(rows), func(i int) string { return convRowID(rows[i]) })
+	u.convRows.end(gtx, u.conv.list.Position, len(rows), func(i int) string { return convRowID(rows[i]) },
+		func(i int) int { return u.conv.heights[i] })
 	u.layoutFloats(gtx, c, rows)
 	return dims
 }

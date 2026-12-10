@@ -45,9 +45,11 @@ import (
 //   - what it was laid out from is the same (rowKey: its size and place
 //     in a run, the palette, privacy mode's veil, select mode, the
 //     minute, for times like "Yesterday");
-//   - laying it out asked for no redraw (it animates, or will at a time)
-//     and deferred nothing (a menu or picker drawn from it, whose input
-//     its layout handles);
+//   - laying it out asked for no redraw (it animates, or will at a time),
+//     deferred nothing (a menu or picker drawn from it, whose input its
+//     layout handles) and drew nothing that plays on its own (u.liveDraws:
+//     a sticker, GIF or animated emoji, whose player asks for frames from
+//     its goroutine and stops after a frame it wasn't drawn in);
 //   - the pointer isn't near it (hover);
 //   - the keyboard isn't moving through the list: a focused row reads
 //     its keys while laid out.
@@ -183,7 +185,7 @@ func (c *rowCache) row(gtx C, u *UI, k rowKey, lay layout.Widget) D {
 	rec.ops.Reset()
 	g := gtx
 	g.Ops = &rec.ops
-	inv, def := input.Invalidations(), op.Defers()
+	inv, def, live := input.Invalidations(), op.Defers(), u.liveDraws
 	rec.images, rec.emojis = rec.images[:0], rec.emojis[:0]
 	rec.loaded = [2]uint64{u.images.loaded(), u.emojiImgs.loaded()}
 	prevI, prevE := u.images.collect(&rec.images), u.emojiImgs.collect(&rec.emojis)
@@ -192,7 +194,7 @@ func (c *rowCache) row(gtx C, u *UI, k rowKey, lay layout.Widget) D {
 	rec.call = m.Stop()
 	u.images.collect(prevI)
 	u.emojiImgs.collect(prevE)
-	rec.still = input.Invalidations() == inv && op.Defers() == def
+	rec.still = input.Invalidations() == inv && op.Defers() == def && u.liveDraws == live
 	rec.key, rec.gen, rec.dims, rec.seen = k, c.gen, d, c.frame
 	if rec.still && !hot {
 		rec.call.AddRaster(gtx.Ops)
@@ -203,14 +205,19 @@ func (c *rowCache) row(gtx C, u *UI, k rowKey, lay layout.Widget) D {
 }
 
 // end notes where the rows drawn are, from the list's position pos (n
-// rows, id naming each), and tracks the pointer over the list. Call it
-// after the list is laid out, with its gtx.
-func (c *rowCache) end(gtx C, pos layout.Position, n int, id func(i int) string) {
+// rows, id naming each, and height, when not nil, telling their heights,
+// rows that aren't reused included), and tracks the pointer over the
+// list. Call it after the list is laid out, with its gtx.
+func (c *rowCache) end(gtx C, pos layout.Position, n int, id func(i int) string, height func(i int) int) {
 	y := -pos.Offset
 	for i := pos.First; i < n && y < gtx.Constraints.Max.Y; i++ {
 		rec := c.recs[id(i)]
 		if rec == nil || rec.seen != c.frame {
-			break
+			if height == nil {
+				break
+			}
+			y += height(i) // laid out without the cache
+			continue
 		}
 		rec.y, rec.h = y, rec.dims.Size.Y
 		y += rec.h

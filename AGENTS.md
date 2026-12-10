@@ -284,6 +284,11 @@ Gotchas already found in the pinned version (v0.10.x):
   change without input, a backend event or the notify function must be in
   `rowKey`, and a row that animates must ask for its frames with
   `gtx.Execute(op.InvalidateCmd{})` (rows that do are laid out live).
+  Stickers, GIFs and animated emojis ask for frames from their players'
+  goroutines and stop after a frame that didn't draw them: drawing one
+  counts in `u.liveDraws`, which keeps its row live too. A row whose
+  layout hands something to what's drawn after the list (a day chip, which
+  `layoutFloats` draws) is never reused.
   Caches that evict what wasn't drawn in a frame (`imageCache.endFrame`)
   never hear of a replayed row's pictures: the keys a row asks `u.images`
   and `u.emojiImgs` for are recorded with it and marked drawn when it's

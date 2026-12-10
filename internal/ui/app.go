@@ -49,9 +49,13 @@ type UI struct {
 	// backend's events and notified the background work that finished.
 	convRows, listRows rowCache
 	rowGen             uint64
-	notified           atomic.Uint64
-	scrollInput        time.Time // the mouse wheel or touchpad last scrolled a list
-	fps                fpsMeter  // the FPS counter, WAZZAP_FPS=1 (fps.go)
+	// liveDraws counts the draws of things that play on their own
+	// (stickers, GIFs, animated emojis): a row that made one is laid out
+	// every frame, or its player stops (rowcache.go).
+	liveDraws   uint64
+	notified    atomic.Uint64
+	scrollInput time.Time // the mouse wheel or touchpad last scrolled a list
+	fps         fpsMeter  // the FPS counter, WAZZAP_FPS=1 (fps.go)
 
 	// statusShares are channel posts shared to status that wait for their
 	// picture to download (shareToStatus).
@@ -295,6 +299,8 @@ type UI struct {
 		list         widget.List
 		rows         map[string]*widget.Clickable
 		visible      []*model.Chat
+		// heights are the list's rows' heights, as laid out (rowcache.go).
+		heights []int
 
 		// Highlights of the open chat and of the chat whose menu is open.
 		openSel, menuSel switcher[string]
