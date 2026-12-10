@@ -108,6 +108,7 @@ func (u *UI) wheelList(gtx C, l *layout.List, lay layout.Widget) D {
 		if !ok || e.Kind != pointer.Scroll || e.Scroll.Y == 0 {
 			continue
 		}
+		u.scrollInput = gtx.Now // see rowcache.go
 		if w == nil {
 			w = &wheelScroll{last: gtx.Now.Add(-wheelLead), at: l.Position}
 			u.wheels[l] = w

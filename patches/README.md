@@ -3,7 +3,7 @@
 `typesetting.patch` patches go-text (`github.com/go-text/typesetting`, Gio's
 text library) to use far less memory for fonts, and lets the app swap emoji
 pictures. `gio.patch` patches Gio (`gioui.org`) so it lets go of pictures it
-drew. `hypermeow.patch` patches hypermeow (`github.com/polymorfa/hypermeow`)
+drew and keeps work between the frames of a scrolling list. `hypermeow.patch` patches hypermeow (`github.com/polymorfa/hypermeow`)
 so it decrypts status updates, can send to some of status@broadcast, can take scheduled messages back,
 sends stickers with a sound as stickers, chat themes as chat themes and Zaps as Zaps, adds options to polls,
 can send a group message to some of its members (a group history bundle), reads a group's Send message history setting, and asks for missed messages in batches. `go.mod` replaces the modules with
@@ -19,6 +19,28 @@ Run it after cloning, and again when the patch or the go-text version in
 ./third_party/typesetting does not exist".
 
 What `gio.patch` does (marked `WazzapClients patch`):
+
+- `gpu/retain.go`, `gpu/gpu.go`, `gpu/path.go`: two caches for lists that
+  scroll. The coverage cache keeps a path's stencil coverage in a page of
+  its own (2048x2048 R16F, 8 MB) and reuses it while the path is drawn at
+  the same size and sub-pixel offset, as text is while a list scrolls by
+  whole pixels; upstream stenciled every path of every frame. Paths
+  recorded in the frame's own ops, and ones clipped differently from frame
+  to frame (the edge of a list), aren't cached. The raster cache draws a
+  call added with `op.CallOp.AddRaster` (`op/op.go`, `internal/ops`'s
+  `TypeRaster`) from a texture: on the second frame that replays the same
+  recording (an `op.Ops` not reset since) its content is rendered into a
+  texture, and from then on drawn as one quad at any whole-pixel offset,
+  without decoding its ops (`ops.Reader.SkipNextCall`). Content holding
+  opacity layers or deferred ops is drawn as usual. Pictures go after 120
+  frames unused, or past 32 MB.
+- `gpu/internal/opengl/opengl.go`: vertex attributes and uniforms that hold
+  the value already aren't set again. Every draw set them all, a cgo call
+  each: 14% of a frame's encoding.
+- `io/input/router.go`: `input.Invalidations` counts the redraws asked
+  for and `input.Inputs` the events other than the pointer moving or
+  scrolling; `op.Defers` counts `op.Defer`'s calls. The app's row reuse
+  (`internal/ui/rowcache.go`) reads them.
 
 - `gpu/gpu.go`: the renderer clears its list of the frame's image draws
   before reusing it. Truncated, the list kept pointing past its new length

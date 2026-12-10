@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"gioui.org/app"
@@ -44,6 +45,13 @@ var filterNames = [...]string{"All", "Unread", "Favourites", "Groups"}
 // It is only touched from the window goroutine; backend updates arrive
 // through Backend.Poll.
 type UI struct {
+	// Rows reused while lists scroll (rowcache.go). rowGen counts the
+	// backend's events and notified the background work that finished.
+	convRows, listRows rowCache
+	rowGen             uint64
+	notified           atomic.Uint64
+	scrollInput        time.Time // the mouse wheel or touchpad last scrolled a list
+
 	// statusShares are channel posts shared to status that wait for their
 	// picture to download (shareToStatus).
 	statusShares []pendingShare
@@ -460,6 +468,11 @@ func New(b model.Backend) *UI {
 // Start loads the stored chats and starts the backend. notify is called
 // (from any goroutine) whenever the UI should redraw.
 func (u *UI) Start(notify func()) {
+	wake := notify
+	notify = func() {
+		u.notified.Add(1) // something may show differently: see rowcache.go
+		wake()
+	}
 	u.images.invalidate = notify
 	u.emojiImgs.invalidate = notify
 	if emojiStore != nil {
@@ -1347,6 +1360,7 @@ func (u *UI) applyEvents() {
 	u.takeTranscripts()
 	u.takeTranslations()
 	for _, ev := range u.backend.Poll() {
+		u.rowGen++ // see rowcache.go
 		switch e := ev.(type) {
 		case model.ConnEvent:
 			me, meID := u.me, u.meID

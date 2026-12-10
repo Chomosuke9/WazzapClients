@@ -47,8 +47,13 @@ type Backend struct {
 	log          waLog.Logger
 	logf         *os.File
 
-	db        *sql.DB
-	store     msgStore
+	db    *sql.DB
+	store msgStore
+	// prefs holds the preferences read so far (Pref). The UI reads some
+	// every frame (app lock, link previews), and each read was a query on
+	// the UI goroutine: about a second a minute while scrolling.
+	prefMu    sync.Mutex
+	prefs     map[string]string
 	container *sqlstore.Container
 
 	cliMu  sync.Mutex
@@ -566,6 +571,7 @@ func (b *Backend) wipeData() {
 	if err := b.store.wipe(b.ctx, keep...); err != nil {
 		b.log.Errorf("wipe message store: %v", err)
 	}
+	b.forgetPrefs()
 	b.cleanSnippetMedia()
 	_ = os.RemoveAll(b.themeDir())
 }

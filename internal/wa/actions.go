@@ -1394,10 +1394,35 @@ func (b *Backend) LeaveGroup(chatID string) {
 	}()
 }
 
-func (b *Backend) Pref(key string) string { return b.store.meta(b.ctx, "pref:"+key) }
+func (b *Backend) Pref(key string) string {
+	b.prefMu.Lock()
+	defer b.prefMu.Unlock()
+	if v, ok := b.prefs[key]; ok {
+		return v
+	}
+	v := b.store.meta(b.ctx, "pref:"+key)
+	if b.prefs == nil {
+		b.prefs = make(map[string]string)
+	}
+	b.prefs[key] = v
+	return v
+}
+
+// forgetPrefs drops the preferences kept in memory, after they were
+// changed in the database by other means.
+func (b *Backend) forgetPrefs() {
+	b.prefMu.Lock()
+	clear(b.prefs)
+	b.prefMu.Unlock()
+}
 
 func (b *Backend) SetPref(key, value string) {
+	b.prefMu.Lock()
 	_ = b.store.setMetaValue(b.ctx, "pref:"+key, value)
+	if b.prefs != nil {
+		b.prefs[key] = value
+	}
+	b.prefMu.Unlock()
 	if key == model.PrefStatusSharing {
 		// Set here, it stands until your phone posts a newer update.
 		_ = b.store.setMetaValue(b.ctx, metaStatusSharingTS, strconv.FormatInt(time.Now().Unix(), 10))

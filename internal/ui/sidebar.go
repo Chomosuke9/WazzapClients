@@ -194,6 +194,15 @@ func (u *UI) layoutChatList(gtx C) D {
 	chats := u.sidebar.visible
 	o := &u.sidebar.order
 	first := u.listRow(0)
+	u.listRows.begin(gtx, u, &u.sidebar.list)
+	defer func() {
+		u.listRows.end(gtx, u.sidebar.list.Position, first+len(chats), func(i int) string {
+			if i < first {
+				return ""
+			}
+			return chats[i-first].ID
+		})
+	}()
 	return u.scrollList(gtx, &u.sidebar.list, first+len(chats), func(gtx C, i int) D {
 		if i < first {
 			if i == 0 && u.sidebar.archivedRow {
@@ -204,7 +213,9 @@ func (u *UI) layoutChatList(gtx C) D {
 		c := chats[i-first]
 		dy, a, moving := o.at(c.ID)
 		if !moving {
-			d := u.layoutChatRow(gtx, c)
+			sel := max(u.sidebar.openSel.of(c.ID), u.sidebar.menuSel.of(c.ID))
+			k := u.listRows.key(gtx, u, rowKey{id: c.ID, band: [2]int{int(sel * 1e4)}})
+			d := u.listRows.row(gtx, k, func(gtx C) D { return u.layoutChatRow(gtx, c) })
 			o.measured(c.ID, d.Size.Y)
 			return d
 		}

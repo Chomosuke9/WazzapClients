@@ -274,6 +274,20 @@ Gotchas already found in the pinned version (v0.10.x):
   (`bulletAt`, `composertext.go`), and `listKeys` reads Shift+Enter (Enter too, when
   it adds a line) before the editor: it starts the next item, or ends the list on an
   empty one (`composerNewLine`).
+- Gio stenciled every path again every frame, and every visible row was laid
+  out and encoded again while a list scrolled. `patches/gio.patch` keeps a
+  path's coverage (the coverage cache) and draws a call added with
+  `CallOp.AddRaster` from a picture of it, and `internal/ui/rowcache.go`
+  replays the rows of the open chat and the chat list that didn't change,
+  while a list is being scrolled (the wheel, the touchpad or its thumb). A
+  replayed row's layout doesn't run, so anything a row reads that can
+  change without input, a backend event or the notify function must be in
+  `rowKey`, and a row that animates must ask for its frames with
+  `gtx.Execute(op.InvalidateCmd{})` (rows that do are laid out live).
+  Settings > Performance > Reuse rows while scrolling turns it off.
+- `Backend.Pref` (`internal/wa`) keeps the preferences it read in memory:
+  the UI reads some every frame, and each read was a query. Write them with
+  `SetPref`, or call `forgetPrefs` after changing `pref:` keys another way.
 - `f32.Rectangle` no longer exists. `image.Rect` normalizes swapped corners, so build an
   `image.Rectangle{Min: ..., Max: ...}` literal when `Max` is computed from `Min`.
 - `gtx.Disabled()` blocks `gtx.Execute` too, so a disabled context can't ask for the
@@ -967,6 +981,7 @@ internal/ui/       Gio UI: login/QR, nav rail, pages (chats, status, channels, c
                    recording and Raw photos: each off until turned on), and
                    its Ethically gray features page (Edit history, Keep deleted messages, Replay view
                    once, and commands marked Gray, like /ghost, each with a switch of its own);
+                   rows of the open chat and the chat list reused while they scroll in rowcache.go;
                    Smartwatch access (an extra feature: the host runs internal/remote's server
                    for the watch app, its token and address on the Extra features page) in remote.go;
                    the Performance settings (switches for animations, smooth scrolling and
