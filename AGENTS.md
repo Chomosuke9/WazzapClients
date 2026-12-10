@@ -988,7 +988,8 @@ internal/ui/       Gio UI: login/QR, nav rail, pages (chats, status, channels, c
                    its Ethically gray features page (Edit history, Keep deleted messages, Replay view
                    once, and commands marked Gray, like /ghost, each with a switch of its own);
                    rows of the open chat and the chat list reused while they scroll in rowcache.go;
-                   the FPS counter (Extra features: the frame rate, its lows, the app's time a frame) in fps.go;
+                   the FPS counter (Extra features: the frame rate, its lows, the app's time a frame;
+                   while it's on the window draws continuously and uncapped, app.SetUncapped) in fps.go;
                    Smartwatch access (an extra feature: the host runs internal/remote's server
                    for the watch app, its token and address on the Extra features page) in remote.go;
                    the Performance settings (switches for animations, smooth scrolling and

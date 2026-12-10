@@ -37,6 +37,15 @@ What `gio.patch` does (marked `WazzapClients patch`):
 - `gpu/internal/opengl/opengl.go`: vertex attributes and uniforms that hold
   the value already aren't set again. Every draw set them all, a cgo call
   each: 14% of a frame's encoding.
+- `app/uncapped.go`: `app.SetUncapped`, for the FPS counter (Extra
+  features): an animating window draws its next frame as soon as the last
+  is done instead of once per display refresh. On Wayland it doesn't wait
+  for the frame callback (but for one within 500 ms, so a hidden window
+  stops) and asks for the next frame from the event loop, after it reads
+  the compositor's events (`os_wayland.go`); vertical sync is off on
+  Wayland, X11 and Windows meanwhile. Gio's `EnableVSync(false)` on
+  Wayland ran with no context current and did nothing, so the swap
+  interval is now set in `wlContext.Lock`: 1 as before, 0 while uncapped.
 - `io/input/router.go`: `input.Invalidations` counts the redraws asked
   for and `input.Inputs` the events other than the pointer moving or
   scrolling; `op.Defers` counts `op.Defer`'s calls. The app's row reuse

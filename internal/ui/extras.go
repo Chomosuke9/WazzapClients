@@ -47,7 +47,7 @@ func (u *UI) loadExtras() {
 	u.slash.on = extraOn(b, prefSlash)
 	u.extendedMentions = extraOn(b, prefExtendedMentions)
 	u.rawPhotos = extraOn(b, prefRawPhotos)
-	u.fps.on = extraOn(b, prefFPS)
+	u.setFPS(extraOn(b, prefFPS))
 	u.editHistory = extraOn(b, prefEditHistory)
 	if b != nil {
 		u.attach.quality = savedQuality(b, u.rawPhotos)
@@ -167,9 +167,9 @@ func (u *UI) extrasSettings() []settingsSection {
 		u.gifSettings(),
 		{title: "Performance", rows: []settingRow{
 			u.extraToggle(prefFPS, "FPS counter",
-				"Show the frame rate at the top of the window: frames drawn in the last second, the 1% and 0.1% lows (the slowest frames), and the app's own time per frame",
-				&u.fps.on, func() { u.fps = fpsMeter{on: u.fps.on} }),
-		}, note: "It counts the frames drawn anyway, and stays still while nothing moves."},
+				"Draw frames as fast as this computer can, not one per refresh of the display, and show how many: frames drawn in the last second, the 1% and 0.1% lows (the slowest frames), and the app's own time per frame",
+				&u.fps.on, func() { u.setFPS(u.fps.on) }),
+		}, note: "While it's on, the app uses all the CPU and GPU it gets, even when nothing moves: turn it off when you're done measuring."},
 		u.remoteSettings(),
 		{rows: []settingRow{{key: "gray", ic: icExtensionGray, title: "Ethically gray features",
 			sub: "Edit history, deleted messages, view once and more", run: func() { u.openSettingsSub("gray") }}},

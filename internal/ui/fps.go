@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"gioui.org/app"
 	"gioui.org/io/pointer"
 	"gioui.org/layout"
 	"gioui.org/op"
@@ -14,13 +15,18 @@ import (
 
 // The FPS counter (Settings > Extra features > FPS counter): the frame
 // rate, its lows and the app's own time per frame, at the top of the
-// window, to rate how smooth the app is.
+// window, to rate how fast the app draws.
+//
+// While it's on, the window draws frame after frame, uncapped: it asks
+// for the next frame at the end of each, and Gio's patch (app.SetUncapped)
+// draws it without waiting for the display's refresh. So it shows how
+// many frames a second the app can draw, of whatever is on screen, not
+// how many the display shows (at most its refresh rate) or how many the
+// app needed (none while nothing moves). It uses all the CPU and GPU it
+// gets: it's for measuring only.
 //
 // It times frames by the real clock, not gtx.Now, which moves by whole
-// refresh intervals while frames follow each other (frameClock). It never
-// asks for a frame itself, so it doesn't change what it measures: it
-// shows what the frames drawn anyway say, and stays as it was while none
-// are drawn.
+// refresh intervals while frames follow each other (frameClock).
 
 const prefFPS = "fps_counter" // "on": the FPS counter shows
 
@@ -130,6 +136,9 @@ func (u *UI) layoutFPS(gtx C) {
 	if !m.on {
 		return
 	}
+	// The next frame, at once. Asked for here, after everything else was
+	// laid out, so no row counts as animating for it (rowcache.go).
+	gtx.Execute(op.InvalidateCmd{})
 	p := u.pal
 	gtx.Constraints.Min = image.Point{}
 	c := record(gtx, func(gtx C) D {
@@ -141,4 +150,10 @@ func (u *UI) layoutFPS(gtx C) {
 	defer pointer.PassOp{}.Push(gtx.Ops).Pop()
 	fillRRect(gtx, image.Rectangle{Max: c.size}, c.size.Y/2, withAlpha(p.Text, 200))
 	c.at(gtx, 0, 0)
+}
+
+// setFPS turns the FPS counter, and with it uncapped frames, on or off.
+func (u *UI) setFPS(on bool) {
+	u.fps = fpsMeter{on: on}
+	app.SetUncapped(on)
 }
