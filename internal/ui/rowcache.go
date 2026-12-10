@@ -28,17 +28,20 @@ import (
 // row is replayed only when all of these hold, and laid out live
 // otherwise:
 //
-//   - the list is being scrolled: the mouse wheel or touchpad scrolled
-//     in the last second and the list moved in the last reuseWindow, or
-//     its scrollbar's thumb is being dragged. Only then is a frame mostly
-//     the same rows moved, and nothing stays stale once it stops. A list
-//     that moves by itself (a chat opening, a jump to a message, a new
-//     message coming in) lays its rows out;
+//   - a list is being scrolled: the mouse wheel or touchpad scrolled one
+//     in the last second, or a scrollbar's thumb is being dragged. Only
+//     then is a frame mostly the same rows, moved or not (the chat list
+//     stands still while a chat scrolls), and nothing stays stale once it
+//     stops. A list that moves by itself (a chat opening, a jump to a
+//     message, a new message coming in) lays its rows out;
 //   - no pointer button is held but on the thumb (a drag selects text);
 //   - nothing but the pointer moving or scrolling came since it was laid
 //     out (input.Inputs: keys, typing, clicks, focus), no backend event
-//     (u.rowGen) and no background work finished (u.notified: pictures
-//     decoded, emojis, transcripts, translations);
+//     (u.rowGen), no background work finished (u.notified: emojis
+//     downloaded, transcripts, translations) and none of the pictures it
+//     asked u.images and u.emojiImgs for finished loading (imageCache.
+//     loadedSince: while a list scrolls, pictures of the rows coming in
+//     finish all the time, and each laid out every row again);
 //   - what it was laid out from is the same (rowKey: its size and place
 //     in a run, the palette, privacy mode's veil, select mode, the
 //     minute, for times like "Yesterday");
@@ -51,8 +54,9 @@ import (
 //
 // Settings > Performance > Reuse rows while scrolling turns it off.
 
-// reuseWindow is how long after a list last moved its rows may be reused.
-const reuseWindow = 300 * time.Millisecond
+// reuseWindow is how long after the last scroll input rows may be reused:
+// a wheel notch glides on for a while, and notches come apart.
+const reuseWindow = time.Second
 
 // hotMargin is how near the pointer a row is laid out live: more than a
 // fast fling moves a list in a frame.
@@ -66,9 +70,6 @@ type rowCache struct {
 	// and whether rows may be replayed at all.
 	gen   uint64
 	reuse bool
-	// moved is when the list last moved, from its position.
-	moved time.Time
-	at    layout.Position
 	// ptr is the pointer over the list, in its coordinates, and down
 	// whether a button is held.
 	tag   int
@@ -91,8 +92,10 @@ type rowRec struct {
 	y, h int
 	seen int
 	// images and emojis are the keys of the pictures it drew from
-	// u.images and u.emojiImgs, marked as drawn when it's replayed.
+	// u.images and u.emojiImgs, marked as drawn when it's replayed, and
+	// loaded the caches' counts of pictures loaded when it was laid out.
 	images, emojis []string
+	loaded         [2]uint64
 }
 
 // rowKey is what a row was laid out from, besides its own data.
@@ -144,7 +147,10 @@ func (c *rowCache) begin(gtx C, u *UI, l *widget.List) {
 	fi := gtx.Source.Focus()
 	keyboard := fi.Tag != nil && fi.Keyboard && !isEditor(fi.Tag)
 	thumb := u.bar(l).dragging
-	scrolling := thumb || gtx.Now.Sub(u.scrollInput) < time.Second && gtx.Now.Sub(c.moved) < reuseWindow
+	if thumb {
+		u.scrollInput = gtx.Now
+	}
+	scrolling := gtx.Now.Sub(u.scrollInput) < reuseWindow
 	c.reuse = reuseRows && !gtx.Now.IsZero() && scrolling && (!c.down || thumb) && !keyboard
 }
 
@@ -166,7 +172,8 @@ func (c *rowCache) row(gtx C, u *UI, k rowKey, lay layout.Widget) D {
 		c.recs[k.id] = rec
 	}
 	hot := c.ptrIn && rec.seen == c.frame-1 && c.ptr.Y >= rec.y-hotMargin && c.ptr.Y < rec.y+rec.h+hotMargin
-	if c.reuse && !hot && rec.still && rec.key == k && rec.gen == c.gen {
+	if c.reuse && !hot && rec.still && rec.key == k && rec.gen == c.gen &&
+		!u.images.loadedSince(rec.images, rec.loaded[0]) && !u.emojiImgs.loadedSince(rec.emojis, rec.loaded[1]) {
 		rec.call.AddRaster(gtx.Ops)
 		rec.seen = c.frame
 		u.images.touch(rec.images)
@@ -178,6 +185,7 @@ func (c *rowCache) row(gtx C, u *UI, k rowKey, lay layout.Widget) D {
 	g.Ops = &rec.ops
 	inv, def := input.Invalidations(), op.Defers()
 	rec.images, rec.emojis = rec.images[:0], rec.emojis[:0]
+	rec.loaded = [2]uint64{u.images.loaded(), u.emojiImgs.loaded()}
 	prevI, prevE := u.images.collect(&rec.images), u.emojiImgs.collect(&rec.emojis)
 	m := op.Record(&rec.ops)
 	d := lay(g)
@@ -198,9 +206,6 @@ func (c *rowCache) row(gtx C, u *UI, k rowKey, lay layout.Widget) D {
 // rows, id naming each), and tracks the pointer over the list. Call it
 // after the list is laid out, with its gtx.
 func (c *rowCache) end(gtx C, pos layout.Position, n int, id func(i int) string) {
-	if pos.First != c.at.First || pos.Offset != c.at.Offset {
-		c.moved, c.at = gtx.Now, pos
-	}
 	y := -pos.Offset
 	for i := pos.First; i < n && y < gtx.Constraints.Max.Y; i++ {
 		rec := c.recs[id(i)]

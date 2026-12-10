@@ -74,6 +74,11 @@ const retryAfter = 15 * time.Second
 // bitmaps are the biggest memory cost of a chat app, so entries are capped
 // and evicted least-recently-used first, by count and by decoded size.
 type imageCache struct {
+	// seq counts the pictures that finished loading, and doneAt is the
+	// count each key finished at: a row laid out before a picture it
+	// asked for finished is laid out again (rowcache.go).
+	seq    uint64
+	doneAt map[string]uint64
 	// keys, while set, collects the keys asked for: the pictures a row
 	// laid out uses, which a replay of it marks as drawn (rowcache.go).
 	keys       *[]string
@@ -265,6 +270,11 @@ func (c *imageCache) getSized(key string, load func() []byte, decode func([]byte
 			}
 			c.bytes += done.bytes - e.bytes
 			c.m[key] = done
+			c.seq++
+			if c.doneAt == nil {
+				c.doneAt = make(map[string]uint64)
+			}
+			c.doneAt[key] = c.seq
 		}
 		c.mu.Unlock()
 		if c.invalidate != nil {
@@ -328,6 +338,7 @@ func (c *imageCache) remove(key string) {
 		c.bytes -= e.bytes
 		delete(c.m, key)
 	}
+	delete(c.doneAt, key)
 }
 
 // clearAll drops every picture that has loaded, so the next get loads it
@@ -484,4 +495,30 @@ func (c *imageCache) collect(keys *[]string) *[]string {
 	c.keys = keys
 	c.mu.Unlock()
 	return prev
+}
+
+// loaded is the count of pictures that finished loading so far.
+func (c *imageCache) loaded() uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.seq
+}
+
+// loadedSince reports whether a picture of keys finished loading after
+// the count since.
+func (c *imageCache) loadedSince(keys []string, since uint64) bool {
+	if len(keys) == 0 {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.seq == since {
+		return false
+	}
+	for _, k := range keys {
+		if c.doneAt[k] > since {
+			return true
+		}
+	}
+	return false
 }

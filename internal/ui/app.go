@@ -474,8 +474,10 @@ func (u *UI) Start(notify func()) {
 		u.notified.Add(1) // something may show differently: see rowcache.go
 		wake()
 	}
-	u.images.invalidate = notify
-	u.emojiImgs.invalidate = notify
+	// A picture loaded changes only the rows that asked for it, which
+	// rowcache.go tells by their keys.
+	u.images.invalidate = wake
+	u.emojiImgs.invalidate = wake
 	if emojiStore != nil {
 		emojiStore.SetNotify(notify)
 	}
