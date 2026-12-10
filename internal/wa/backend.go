@@ -81,6 +81,10 @@ type Backend struct {
 	avatars   *fetcher
 	downloads *fetcher
 	rmr       reuploads // media retry requests waiting for the phone (reupload.go)
+	// keptTried are the chat messages whose failed media was looked for
+	// among the stickers kept here this run (queueKeptSticker).
+	keptMu    sync.Mutex
+	keptTried map[string]bool
 	transfers transfers // files uploading and downloading (transfer.go)
 	playing   sync.Map  // files being downloaded for OpenMedia and MediaFile, by path
 	albums    sync.Map  // album ID → chan closed once the album message is sent (album.go)

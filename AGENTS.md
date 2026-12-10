@@ -195,6 +195,12 @@ Gotchas already found in the pinned version (v0.10.x):
   the phone answers most requests with a file under a key it doesn't send (the
   answer holds the path alone, and no stored copy's key opens it), though some keep
   theirs, so a sticker asks once and is marked gone when the file fails its hash check.
+  Some stickers of WhatsApp's own packs (Chomp, Flump) come with a link to a
+  file under other keys than the message's, which nothing can read; phones
+  show them from the pack they have. A chat sticker is given the file kept
+  here under its SHA-256 (an added pack's, a synced one) instead of being
+  downloaded, and one marked failed looks there once a run (`keptSticker`,
+  `internal/wa/media.go`).
 - A sticker app's pack is a `stickerPackMessage`: a zip ("WhatsApp Sticker Pack Keys",
   mms type `sticker-pack`) of its stickers, named in the message, and the tray icon,
   plus a picture ("WhatsApp Sticker Pack Thumbnail Keys", `thumbnail-sticker-pack`).

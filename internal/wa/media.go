@@ -328,13 +328,71 @@ func (b *Backend) MediaData(chatID, msgID string) []byte {
 		return data
 	}
 	if _, err := os.Stat(b.failedPath(chatID, msgID)); err == nil {
-		if chatID != stickerChat || !b.stickerLinkChanged(msgID) {
+		if chatID != stickerChat {
+			b.queueKeptSticker(chatID, msgID)
+			return nil
+		}
+		if !b.stickerLinkChanged(msgID) {
 			return nil
 		}
 		_ = os.Remove(b.failedPath(chatID, msgID))
 	}
 	b.queueDownload(chatID, msgID)
 	return nil
+}
+
+// queueKeptSticker looks, once a run, for the file of a chat message whose
+// download failed among the stickers kept here (keptSticker): it may be a
+// sticker whose own file can't be read.
+func (b *Backend) queueKeptSticker(chatID, msgID string) {
+	key := chatID + "/" + msgID
+	b.keptMu.Lock()
+	if b.keptTried == nil {
+		b.keptTried = make(map[string]bool)
+	}
+	tried := b.keptTried[key]
+	b.keptTried[key] = true
+	b.keptMu.Unlock()
+	if tried {
+		return
+	}
+	b.downloads.add(key+"#kept", func() {
+		media, blob, err := b.store.mediaBlob(b.ctx, chatID, msgID)
+		m := &waE2E.StickerMessage{}
+		if err != nil || media != model.MediaSticker || proto.Unmarshal(blob, m) != nil {
+			return
+		}
+		b.keptSticker(chatID, msgID, m)
+	})
+}
+
+// keptSticker gives a chat message's sticker the file of the same sticker
+// kept here (an added pack's, a synced or a recent one, under its SHA-256),
+// checked against the hash the message names, and reports whether it did.
+// Phones show a sticker from WhatsApp's own packs the same way: some come
+// with a link to a file encrypted under other keys than the message's
+// (Chomp and Flump's, December 2026), which no download can read.
+func (b *Backend) keptSticker(chatID, msgID string, m *waE2E.StickerMessage) bool {
+	sha := m.GetFileSHA256()
+	if len(sha) != 32 {
+		return false
+	}
+	data, err := os.ReadFile(b.mediaPath(stickerChat, hex.EncodeToString(sha)))
+	if err != nil {
+		return false
+	}
+	if sum := sha256.Sum256(data); string(sum[:]) != string(sha) {
+		return false
+	}
+	path := b.mediaPath(chatID, msgID)
+	_ = os.MkdirAll(filepath.Dir(path), 0o700)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		b.log.Warnf("save media: %v", err)
+		return false
+	}
+	_ = os.Remove(b.failedPath(chatID, msgID))
+	b.emit(model.MediaEvent{ChatID: chatID, MsgID: msgID})
+	return true
 }
 
 // queueDownload downloads a message's picture or sticker in the
@@ -386,6 +444,9 @@ func (b *Backend) download(ctx context.Context, chatID, msgID string) {
 			// A sticker of a pack, which came in its zip (packs.go).
 			b.refetchPackSticker(ctx, msgID)
 			return
+		}
+		if err == nil && chatID != stickerChat && b.keptSticker(chatID, msgID, sticker) {
+			return // the same sticker is here already: no download
 		}
 		get = func() ([]byte, error) { return cli.Download(ctx, sticker) }
 	case model.MediaStickerPack:

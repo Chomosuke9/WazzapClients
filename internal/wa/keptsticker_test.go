@@ -1,0 +1,76 @@
+package wa
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/polymorfa/hypermeow/proto/waE2E"
+
+	"github.com/chomosuke9/wazzapclients/internal/model"
+)
+
+// TestKeptSticker checks that a chat sticker whose download failed shows
+// the same sticker's file kept here (an added pack's), and only when that
+// file has the hash the message names.
+func TestKeptSticker(t *testing.T) {
+	b := testBackend(t)
+	ctx, cancel := context.WithCancel(b.ctx)
+	defer cancel()
+	b.downloads = newFetcher()
+	go b.downloads.run(ctx, 0)
+
+	data := []byte("Chomp's dinosaur")
+	sum := sha256.Sum256(data)
+	write := func(path string, data []byte) {
+		t.Helper()
+		_ = os.MkdirAll(filepath.Dir(path), 0o700)
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put := func(id string, sha []byte) *model.Message {
+		t.Helper()
+		m := &model.Message{ID: id, ChatID: "g@g.us", Kind: model.KindSticker, Media: model.MediaSticker}
+		st := &waE2E.StickerMessage{FileSHA256: sha, DirectPath: pstr("/v/t62.15575-24/x.enc?oe=6B000000")}
+		if err := b.store.putMessage(b.ctx, b.db, storedMsg{Message: m, rawPayload: marshal(&waE2E.Message{StickerMessage: st})}); err != nil {
+			t.Fatal(err)
+		}
+		// Its download failed: the file at its link is under other keys.
+		write(b.failedPath(m.ChatID, m.ID), nil)
+		return m
+	}
+	write(b.mediaPath(stickerChat, hex.EncodeToString(sum[:])), data)
+	ok := put("ok", sum[:])
+	other := sha256.Sum256([]byte("another sticker"))
+	write(b.mediaPath(stickerChat, hex.EncodeToString(other[:])), []byte("not its file"))
+	bad := put("bad", other[:])
+
+	if got := b.MediaData(ok.ChatID, ok.ID); got != nil {
+		t.Fatalf("file at once: %q", got)
+	}
+	b.MediaData(bad.ChatID, bad.ID)
+	deadline := time.Now().Add(5 * time.Second)
+	for b.MediaData(ok.ChatID, ok.ID) == nil {
+		if time.Now().After(deadline) {
+			t.Fatal("the kept sticker's file never came")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := string(b.MediaData(ok.ChatID, ok.ID)); got != string(data) {
+		t.Fatalf("file = %q", got)
+	}
+	if _, err := os.Stat(b.failedPath(ok.ChatID, ok.ID)); err == nil {
+		t.Error("still marked failed")
+	}
+	time.Sleep(50 * time.Millisecond)
+	if got := b.MediaData(bad.ChatID, bad.ID); got != nil {
+		t.Errorf("a file of the wrong hash was used: %q", got)
+	}
+}
+
+func pstr(s string) *string { return &s }
