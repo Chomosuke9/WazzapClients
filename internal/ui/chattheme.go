@@ -835,7 +835,10 @@ func (u *UI) themeRows(gtx C, id string, w int) []layout.Widget {
 				s := gtx.Dp(30)
 				r := image.Rect(0, 0, s, s)
 				fillRRect(gtx, r, gtx.Dp(7), p.ChipBorder)
-				fillRRect(gtx, r.Inset(max(1, gtx.Dp(1))), gtx.Dp(6), lp.ChatBg)
+				bw := max(1, gtx.Dp(1))
+				t := op.Offset(image.Pt(bw, bw)).Push(gtx.Ops)
+				u.wallBox(gtx, r.Inset(bw).Size(), gtx.Dp(6), lp, 0.35)
+				t.Pop()
 				return D{Size: image.Pt(s, s)}
 			})
 		},
@@ -918,15 +921,27 @@ func (u *UI) themeSwatch(gtx C, id string, i int, on bool) D {
 		sz := gtx.Constraints.Max
 		r := image.Rectangle{Max: sz}
 		rad := gtx.Dp(14)
+		// Its wallpaper with the chat's doodles, as the chat would show it.
+		wp := tp
+		if u.bareWall(u.lookOf(id)) {
+			q := *tp
+			q.Plain = true
+			wp = &q
+		}
+		wall := func(in int) {
+			t := op.Offset(image.Pt(in, in)).Push(gtx.Ops)
+			u.wallBox(gtx, r.Inset(in).Size(), rad-in, wp, wallSwatchScale)
+			t.Pop()
+		}
 		if on {
 			bw := gtx.Dp(2)
 			fillRRect(gtx, r, rad, p.Text)
 			fillRRect(gtx, r.Inset(bw), rad-bw, u.themeBg())
-			fillRRect(gtx, r.Inset(2*bw), rad-2*bw, tp.ChatBg)
+			wall(2 * bw)
 		} else {
 			bw := max(1, gtx.Dp(1))
 			fillRRect(gtx, r, rad, mix(p.ChipBorder, p.TextSecondary, u.hover(gtx, c)))
-			fillRRect(gtx, r.Inset(bw), rad-bw, tp.ChatBg)
+			wall(bw)
 		}
 		bub := image.Pt(sz.X*27/100, sz.Y*19/100)
 		in := image.Pt(sz.X*23/100, sz.Y*16/100)
@@ -1100,14 +1115,11 @@ func (u *UI) wallRows(gtx C, id string, w int) []layout.Widget {
 					t.Pop()
 				}
 			} else if !lp.plain && !u.bareWall(l) {
-				// Rings in the doodles' color hint at the pattern.
-				step := gtx.Dp(20)
-				for y := step; y < sz.Y-step/2; y += step {
-					for x := step / 2 * (1 + y/step%2); x < sz.X-step/3; x += step {
-						fillCircle(gtx, image.Pt(x, y), gtx.Dp(4), lp.doodle)
-						fillCircle(gtx, image.Pt(x, y), gtx.Dp(2), lp.bg)
-					}
-				}
+				// The chat's doodles, seen from afar, inside the frame.
+				in := image.Rectangle{Max: sz}.Inset(gtx.Dp(3))
+				t := op.Offset(in.Min).Push(gtx.Ops)
+				u.drawDoodles(gtx, in.Size(), gtx.Dp(12)-gtx.Dp(3), lp.doodle, wallSwatchScale)
+				t.Pop()
 			}
 			return D{Size: sz}
 		})

@@ -52,6 +52,8 @@ type UI struct {
 	dark         bool
 	// doodles draws the wallpaper's doodles behind conversations.
 	doodles bool
+	// wallSwatches are the theme page's wallpaper swatches with doodles.
+	wallSwatches wallSwatches
 	// autoPhotos downloads pictures as they show (Settings > Chats);
 	// otherwise their thumbnails show until they're opened.
 	autoPhotos bool
@@ -819,6 +821,7 @@ func (u *UI) layoutWindow(gtx C) D {
 	defer u.anims.endFrame()
 	defer u.follows.endFrame()
 	defer u.endFrameClicks()
+	defer u.endFrameSwatches()
 	defer u.memberColors.endFrame(u.backend)
 
 	sz := gtx.Constraints.Max
