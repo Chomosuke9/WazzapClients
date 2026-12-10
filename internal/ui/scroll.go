@@ -14,58 +14,142 @@ import (
 
 // Smooth wheel scrolling. Gio's List moves by a whole wheel notch (120px on
 // Windows) in one frame. wheelList takes the wheel events before the list
-// (and its scrollbar) does, and a critically damped spring pulls the list
-// to where the notches point. Its speed builds up and dies down without
-// jumps, and a notch that comes while it moves only moves where it heads,
-// so a spinning wheel glides instead of lurching at each notch. Touchpads
-// already scroll smoothly and move the list at once, as notches do with
-// Smooth scrolling off (perf.go). Touch drags still go to the list.
+// (and its scrollbar) does and glides the list to where the notches point,
+// as a browser does: WhatsApp Web's lists scroll natively, and Chrome,
+// where most people run it, eases each notch in and out along CSS's
+// ease-in-out curve, in 100 to 200 ms. A notch that comes mid-glide starts
+// a new curve to the new target from the speed the list has, so a
+// spinning wheel glides on instead of lurching at each notch (Chromium's
+// cc/animation/scroll_offset_animation_curve.cc: kInverseDelta durations,
+// EaseInOutWithInitialSlope). Touchpads already scroll smoothly and move
+// the list at once, as notches do with Smooth scrolling off (perf.go).
+// Touch drags still go to the list.
+//
+// It used to be a critically damped spring, whose speed peaked 30 ms into
+// a notch and then crawled to a stop for 300 ms more: a lunge, then a
+// drift that read as sluggish.
 
-// wheelSettle is how long the spring takes to cover 95% of a notch.
-const wheelSettle = 150 * time.Millisecond
+// The ease-in-out curve's control points' x; the second's y is 1, the
+// first's 0 when the list starts at rest (cubic-bezier(0.42, 0, 0.58, 1)).
+const wheelX1, wheelX2 = 0.42, 0.58
 
-// wheelOmega is the spring's angular frequency (per second): a critically
-// damped spring covers 95% of a step in 4.74/ω.
-var wheelOmega = 4.74 / wheelSettle.Seconds()
+// wheelDuration is how long a glide of dp takes: 12 frames of 60 Hz up to
+// 120 dp, down to 6 from 480 dp, as Chrome's.
+func wheelDuration(dp float32) float64 {
+	frames := math.Max(6, math.Min(12, 14-math.Abs(float64(dp))/60))
+	return frames / 60
+}
 
-// wheelLead is the time a scroll's first frame moves the spring by. It is
+// wheelLead is the time a scroll's first frame moves the glide by. It is
 // shorter than any display's frame interval (4.2 ms at 240 Hz), so the
 // first step is never bigger than the ones after it.
 const wheelLead = 4 * time.Millisecond
-
-// wheelRest is the speed (px/s) under which a spring within half a pixel
-// of its target stops.
-const wheelRest = 20
 
 // wheelScroll is a list's wheel scroll in motion. Only lists that are
 // moving have one.
 type wheelScroll struct {
 	left float32 // px from where the list really is to the target, positive towards the end
-	vel  float32 // px/s, positive towards the end
 	// frac is how far the list really is past its whole-pixel offset:
 	// it moves by whole pixels and carries the rest.
 	frac float32
-	last time.Time       // frame that last moved the list
-	at   layout.Position // where that frame left the list
+	// The glide: from start, dist px over dur seconds along the curve
+	// whose first control point's y is y1; moved is how much of it the
+	// list has covered.
+	start time.Time
+	dur   float64
+	dist  float32
+	y1    float64
+	moved float32
+	at    layout.Position // where the last frame left the list
 }
 
-// step moves the spring on by dt seconds and returns the distance it
-// covered. It is the exact solution, so frames of any length move it alike.
-func (w *wheelScroll) step(dt float64) float32 {
-	om := wheelOmega
-	e, de := float64(w.left), -float64(w.vel) // distance left, and its rate
-	c := de + om*e
-	k := math.Exp(-om * dt)
-	e1 := (e + c*dt) * k
-	de1 := (de - om*c*dt) * k
-	w.left, w.vel = float32(e1), float32(-de1)
-	return float32(e - e1)
+// bezier is one coordinate of a cubic Bézier curve from 0 to 1 with
+// control points a and b, at s, and its derivative.
+func bezier(a, b, s float64) (v, d float64) {
+	r := 1 - s
+	v = 3*a*s*r*r + 3*b*s*s*r + s*s*s
+	d = 3*a*r*r + 6*(b-a)*s*r + 3*(1-b)*s*s
+	return v, d
+}
+
+// curveAt returns the curve's parameter s where its x is u.
+func curveAt(u float64) float64 {
+	s := u
+	for range 8 {
+		x, dx := bezier(wheelX1, wheelX2, s)
+		if math.Abs(x-u) < 1e-7 || dx < 1e-6 {
+			break
+		}
+		s = min(1, max(0, s-(x-u)/dx))
+	}
+	return s
+}
+
+// progress returns the share of the glide covered at t, and its rate per
+// second.
+func (w *wheelScroll) progress(t time.Time) (p, rate float64) {
+	if w.dur <= 0 {
+		return 1, 0
+	}
+	u := t.Sub(w.start).Seconds() / w.dur
+	if u >= 1 {
+		return 1, 0
+	}
+	u = max(0, u)
+	s := curveAt(u)
+	y, dy := bezier(w.y1, 1, s)
+	_, dx := bezier(wheelX1, wheelX2, s)
+	if dx > 1e-6 {
+		rate = dy / dx / w.dur
+	}
+	return y, rate
+}
+
+// advance moves the glide on to t, carrying what it covered into frac.
+func (w *wheelScroll) advance(t time.Time) {
+	p, _ := w.progress(t)
+	at := float32(p) * w.dist
+	if p >= 1 {
+		at = w.dist
+	}
+	w.frac += at - w.moved
+	w.moved = at
+	w.left = w.dist - w.moved
+}
+
+// retarget starts a glide at t that covers what was left and d px more,
+// from the speed the list has (px a second, pxPerDp px to a dp).
+func (w *wheelScroll) retarget(t time.Time, d, pxPerDp float32) {
+	_, rate := w.progress(t)
+	vel := rate * float64(w.dist)
+	w.advance(t)
+	w.start, w.moved = t, 0
+	w.dist = w.left + d
+	w.left = w.dist
+	w.dur = wheelDuration(w.dist / pxPerDp)
+	w.y1 = 0
+	if math.Abs(float64(w.dist)) < 1 {
+		return
+	}
+	// The curve's slope at its start is y1/x1 times the average speed.
+	// Faster than the curve can start, shorten it rather than overshoot.
+	slope := vel * w.dur / float64(w.dist)
+	if slope*wheelX1 > 1 {
+		w.dur = max(0.05, float64(w.dist)/(vel*wheelX1))
+		slope = vel * w.dur / float64(w.dist)
+	}
+	w.y1 = min(1, max(-1, slope*wheelX1))
+}
+
+// done reports whether the glide has ended by t.
+func (w *wheelScroll) done(t time.Time) bool {
+	return w.dur <= 0 || t.Sub(w.start).Seconds() >= w.dur
 }
 
 // wheelNotch reports whether a scroll of d px comes from a mouse wheel's
-// notches, which the spring eases in. Windows sends multiples of 120 for
-// those, and any amount from a precision touchpad. Other systems' deltas
-// are all eased.
+// notches, which are eased in. Windows sends multiples of 120 for those,
+// and any amount from a precision touchpad. Other systems' deltas are all
+// eased.
 func wheelNotch(d float32) bool {
 	return runtime.GOOS != "windows" || math.Mod(float64(d), 120) == 0
 }
@@ -110,26 +194,23 @@ func (u *UI) wheelList(gtx C, l *layout.List, lay layout.Widget) D {
 		}
 		u.scrollInput = gtx.Now // see rowcache.go
 		if w == nil {
-			w = &wheelScroll{last: gtx.Now.Add(-wheelLead), at: l.Position}
+			w = &wheelScroll{start: gtx.Now.Add(-wheelLead), at: l.Position}
 			u.wheels[l] = w
 		}
-		if wheelNotch(e.Scroll.Y) && perf.smoothScroll {
-			w.left += e.Scroll.Y
+		if wheelNotch(e.Scroll.Y) && perf.smoothScroll && !gtx.Now.IsZero() {
+			start := gtx.Now
+			if w.dur == 0 {
+				start = w.start // a new glide: lead into it
+			}
+			w.retarget(start, e.Scroll.Y, max(gtx.Metric.PxPerDp, 0.1))
 		} else {
 			w.frac += e.Scroll.Y
 		}
 	}
 
 	if w != nil {
-		if gtx.Now.IsZero() {
-			// No clock (cmd/screenshot): all at once.
-			w.frac += w.left
-			w.left, w.vel = 0, 0
-		} else {
-			w.frac += w.step(max(0, gtx.Now.Sub(w.last).Seconds()))
-		}
-		w.last = gtx.Now
-		done := math.Abs(float64(w.left)) < 0.5 && math.Abs(float64(w.vel)) < wheelRest
+		w.advance(gtx.Now)
+		done := gtx.Now.IsZero() || w.done(gtx.Now)
 		if done {
 			w.frac += w.left
 			w.left = 0

@@ -1386,6 +1386,29 @@ index 0000000..33103a4
 +#endif
 +
 +#endif
+diff --git a/gpu/caches.go b/gpu/caches.go
+index 0945e7a..6ba224d 100644
+--- a/gpu/caches.go
++++ b/gpu/caches.go
+@@ -126,6 +126,18 @@ func (r *opCache) put(key opKey, val opCacheValue) {
+ 	}
+ }
+ 
++// forget drops key's entry unless its GPU data was made (WazzapClients
++// patch: see drawOps.dropPaths).
++func (r *opCache) forget(key opKey) {
++	v := r.index[key]
++	if v == 0 || r.cache[v-1].data.data != nil {
++		return
++	}
++	delete(r.index, key)
++	r.cache[v-1] = opCacheValue{}
++	r.freelist = append(r.freelist, v-1)
++}
++
+ func (r *opCache) frame() {
+ 	r.freelist = r.freelist[:0]
+ 	for i, v := range r.cache {
 diff --git a/gpu/gpu.go b/gpu/gpu.go
 index bd8950f..7dc6bb1 100644
 --- a/gpu/gpu.go
@@ -1695,10 +1718,10 @@ index 3470263..6e2e07b 100644
  
 diff --git a/gpu/retain.go b/gpu/retain.go
 new file mode 100644
-index 0000000..5a88f83
+index 0000000..53c3693
 --- /dev/null
 +++ b/gpu/retain.go
-@@ -0,0 +1,480 @@
+@@ -0,0 +1,496 @@
 +// SPDX-License-Identifier: Unlicense OR MIT
 +
 +package gpu
@@ -2039,7 +2062,7 @@ index 0000000..5a88f83
 +		// it should be.
 +		s.noRaster[f.key] = true
 +		d.imageOps = d.imageOps[:f.start]
-+		d.pathOps = d.pathOps[:f.paths]
++		d.dropPaths(f.paths)
 +		d.layers = d.layers[:f.layers]
 +		*r = f.saved
 +		s.stack = append(s.stack, rasterFrame{mode: rasterPlain})
@@ -2049,12 +2072,28 @@ index 0000000..5a88f83
 +	if vis.Empty() {
 +		// Nothing of it shows: draw nothing and keep nothing.
 +		d.imageOps = d.imageOps[:f.start]
-+		d.pathOps = d.pathOps[:f.paths]
++		d.dropPaths(f.paths)
 +		return
 +	}
 +	e := &rasterEntry{size: sz, rel: bounds.Min.Sub(f.origin), used: s.frame, after: after}
 +	s.entries[f.key] = e
 +	s.jobs = append(s.jobs, rasterJob{key: f.key, start: f.start, end: len(d.imageOps), rect: bounds, vis: vis, entry: e})
++}
++
++// dropPaths drops the clip paths collected from the n-th on, of content
++// a capture let go of. A path's vertices are built when it's first
++// collected in a frame and uploaded after collecting, from that first
++// path; until then the path cache holds its bounds alone, and a path with
++// the same key collected later takes those and keeps its raw outline. So
++// a dropped path that was first takes its key's entry with it: otherwise
++// the next path with its key (every avatar's circle of a size, a label's
++// text drawn elsewhere) uploaded its raw outline as vertices, and drew as
++// slivers and scribbles for as long as it stayed in the cache.
++func (d *drawOps) dropPaths(n int) {
++	for _, p := range d.pathOps[n:] {
++		d.pathCache.forget(p.pathKey)
++	}
++	d.pathOps = d.pathOps[:n]
 +}
 +
 +// rasterOp draws the part vis of e's picture, which is at rect.

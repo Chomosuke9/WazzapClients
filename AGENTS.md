@@ -1406,10 +1406,11 @@ from `gtx.Now`; a moving one asks for the next frame, and nothing asks at rest
   color and the parts on it one by one, or cover content on a plain background with a
   `veil` of that background.
 - Lay out vertical lists with `u.scrollList`, not `List.Layout`: besides the scrollbar,
-  it takes the mouse wheel before the list and a critically damped spring eases the
-  notches in, its speed never jumping, even when a notch comes mid-scroll (`wheelList`,
-  `internal/ui/scroll.go`). On Windows, touchpad deltas (not multiples of 120) move
-  the list at once.
+  it takes the mouse wheel before the list and glides each notch in and out the way
+  Chrome scrolls WhatsApp Web (CSS ease-in-out, 100 to 200 ms); a notch that comes
+  mid-glide starts a new curve from the speed the list has, so a spinning wheel cruises
+  instead of surging at each notch (`wheelList`, `internal/ui/scroll.go`). On Windows,
+  touchpad deltas (not multiples of 120) move the list at once.
 - Frames go out one per display refresh, but start unevenly (4.5 to 7.5 ms apart at
   165 Hz), and steps worked out from those times judder. The window's `gtx.Now` comes
   from `frameClock` (`anim.go`), which moves by whole refresh intervals while frames

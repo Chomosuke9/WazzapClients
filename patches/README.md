@@ -33,7 +33,11 @@ What `gio.patch` does (marked `WazzapClients patch`):
   texture, and from then on drawn as one quad at any whole-pixel offset,
   without decoding its ops (`ops.Reader.SkipNextCall`). Content holding
   opacity layers or deferred ops is drawn as usual. Pictures go after 120
-  frames unused, or past 32 MB.
+  frames unused, or past 32 MB. Content a capture lets go of (that, or
+  content that doesn't show) takes the path cache entries its paths made
+  with it (`dropPaths`, `opCache.forget` in `gpu/caches.go`): the next path
+  with the same key (an avatar's circle, a label's text) otherwise drew its
+  raw outline as vertices, slivers and scribbles.
 - `gpu/internal/opengl/opengl.go`: vertex attributes and uniforms that hold
   the value already aren't set again. Every draw set them all, a cgo call
   each: 14% of a frame's encoding.
