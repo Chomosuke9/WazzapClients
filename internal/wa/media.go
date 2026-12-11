@@ -329,11 +329,18 @@ func (b *Backend) MediaData(chatID, msgID string) []byte {
 		return data
 	}
 	if _, err := os.Stat(b.failedPath(chatID, msgID)); err == nil {
+		key := msgID
 		if chatID != stickerChat {
+			key = chatID + "/" + msgID
+		}
+		switch {
+		case b.rmr.answerFor(key) != nil:
+			// The phone's new path came after the marker, and a download
+			// of it hasn't worked or failed for good yet: try it.
+		case chatID != stickerChat:
 			b.queueKeptSticker(chatID, msgID)
 			return nil
-		}
-		if !b.stickerLinkChanged(msgID) {
+		case !b.stickerLinkChanged(msgID):
 			return nil
 		}
 		_ = os.Remove(b.failedPath(chatID, msgID))

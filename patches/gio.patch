@@ -1410,7 +1410,7 @@ index 0945e7a..6ba224d 100644
  	r.freelist = r.freelist[:0]
  	for i, v := range r.cache {
 diff --git a/gpu/gpu.go b/gpu/gpu.go
-index bd8950f..7b6d260 100644
+index bd8950f..494fa19 100644
 --- a/gpu/gpu.go
 +++ b/gpu/gpu.go
 @@ -66,6 +66,8 @@ type renderer struct {
@@ -1472,8 +1472,8 @@ index bd8950f..7b6d260 100644
  	g.renderer.blitter.viewport = viewport
  	g.renderer.pather.viewport = viewport
  	g.drawOps.reset(viewport)
-+	// The raster cache makes its textures as it collects (retain.go):
-+	// the context is current for the whole of Frame.
++	// The raster cache reads the device's limits as it collects
++	// (retain.go); its textures are made and released in frame.
 +	g.drawOps.raster.dev = g.ctx
  	g.drawOps.collect(frameOps, viewport)
  	if false && g.timers == nil && g.ctx.Caps().Features.Has(driver.FeatureTimers) {
@@ -1648,10 +1648,10 @@ index bd8950f..7b6d260 100644
  	}
 diff --git a/gpu/headless/raster_test.go b/gpu/headless/raster_test.go
 new file mode 100644
-index 0000000..baa0d27
+index 0000000..c6eefc1
 --- /dev/null
 +++ b/gpu/headless/raster_test.go
-@@ -0,0 +1,139 @@
+@@ -0,0 +1,202 @@
 +// SPDX-License-Identifier: Unlicense OR MIT
 +
 +package headless
@@ -1666,6 +1666,7 @@ index 0000000..baa0d27
 +	"image/color"
 +	"testing"
 +
++	"gioui.org/gpu"
 +	"gioui.org/internal/f32color"
 +	"gioui.org/op"
 +	"gioui.org/op/clip"
@@ -1715,6 +1716,7 @@ index 0000000..baa0d27
 +	m = op.Record(&rec)
 +	paint.FillShape(&rec, blue, clip.Rect(image.Rect(0, 0, 50, 50)).Op())
 +	c2 := m.Stop()
++	caps, hits := gpu.RasterStats()
 +	img := rasterFrames(t, w, 4, func(o *op.Ops, _ int) {
 +		st := op.Offset(image.Pt(100, 100)).Push(o)
 +		c1.AddRaster(o)
@@ -1725,6 +1727,67 @@ index 0000000..baa0d27
 +	})
 +	wantColor(t, img, 125, 125, red)
 +	wantColor(t, img, 225, 125, blue)
++	// The second frame captured both, and the ones after drew them from
++	// their pictures.
++	if c, h := gpu.RasterStats(); c-caps != 2 || h-hits != 4 {
++		t.Errorf("%d pictures made and %d drawn, want 2 and 4", c-caps, h-hits)
++	}
++}
++
++// TestRasterPaintSameFrame checks that a recording drawn twice in a frame
++// under different paint keeps the picture of the first, which another
++// recording captured in that frame mustn't take over.
++func TestRasterPaintSameFrame(t *testing.T) {
++	w, release := newTestWindow(t)
++	defer release()
++	var rec op.Ops
++	m := op.Record(&rec)
++	st := clip.Rect(image.Rect(0, 0, 50, 50)).Push(&rec)
++	paint.PaintOp{}.Add(&rec)
++	st.Pop()
++	a := m.Stop()
++	m = op.Record(&rec)
++	paint.FillShape(&rec, color.NRGBA{G: 0xff, A: 0xff}, clip.Rect(image.Rect(0, 0, 50, 50)).Op())
++	b := m.Stop()
++	// Each frame is checked: the second, where both are captured, most.
++	for range 4 {
++		img := rasterFrames(t, w, 1, func(o *op.Ops, _ int) {
++			for i, col := range []color.NRGBA{red, blue} {
++				paint.ColorOp{Color: col}.Add(o)
++				st := op.Offset(image.Pt(100*i, 0)).Push(o)
++				a.AddRaster(o)
++				st.Pop()
++			}
++			st := op.Offset(image.Pt(200, 0)).Push(o)
++			b.AddRaster(o)
++			st.Pop()
++		})
++		wantColor(t, img, 25, 25, red)
++		wantColor(t, img, 125, 25, blue)
++		wantColor(t, img, 225, 25, color.NRGBA{G: 0xff, A: 0xff})
++	}
++}
++
++// TestRasterHiddenFirst checks that a recording drawn out of sight before
++// it's drawn where it shows still gets a picture.
++func TestRasterHiddenFirst(t *testing.T) {
++	w, release := newTestWindow(t)
++	defer release()
++	var rec op.Ops
++	m := op.Record(&rec)
++	paint.FillShape(&rec, red, clip.Rect(image.Rect(0, 0, 50, 50)).Op())
++	c := m.Stop()
++	caps, hits := gpu.RasterStats()
++	img := rasterFrames(t, w, 4, func(o *op.Ops, _ int) {
++		st := op.Offset(image.Pt(-1000, 0)).Push(o)
++		c.AddRaster(o)
++		st.Pop()
++		c.AddRaster(o)
++	})
++	wantColor(t, img, 25, 25, red)
++	if c, h := gpu.RasterStats(); c == caps || h == hits {
++		t.Errorf("%d pictures made and %d drawn, want some", c-caps, h-hits)
++	}
 +}
 +
 +// TestRasterPaint checks that a recording painting with the paint it's
@@ -1898,10 +1961,10 @@ index 3470263..6e2e07b 100644
  
 diff --git a/gpu/retain.go b/gpu/retain.go
 new file mode 100644
-index 0000000..9bd24c7
+index 0000000..cd96571
 --- /dev/null
 +++ b/gpu/retain.go
-@@ -0,0 +1,633 @@
+@@ -0,0 +1,723 @@
 +// SPDX-License-Identifier: Unlicense OR MIT
 +
 +package gpu
@@ -1926,6 +1989,8 @@ index 0000000..9bd24c7
 +	"image/color"
 +	"math"
 +	"reflect"
++	"slices"
++	"sync/atomic"
 +
 +	"gioui.org/gpu/internal/driver"
 +	"gioui.org/internal/f32"
@@ -2089,7 +2154,21 @@ index 0000000..9bd24c7
 +	// new ones: making and freeing a texture for each row scrolled past
 +	// costs the driver more than reusing one.
 +	rasterPool = 16
++	// rasterRetry is how many frames content that found no room in the
++	// budget, or no texture, is drawn as usual before it's tried again.
++	rasterRetry = 30
 +)
++
++// rasterCaptures and rasterHits count the pictures made and drawn, for
++// tests (RasterStats).
++var rasterCaptures, rasterHits atomic.Uint64
++
++// RasterStats reports how many pictures the raster cache made and how
++// many times it drew one instead of its content, in every renderer so far
++// (WazzapClients patch, for tests).
++func RasterStats() (captures, hits uint64) {
++	return rasterCaptures.Load(), rasterHits.Load()
++}
 +
 +type rasterKey struct {
 +	ops     *ops.Ops
@@ -2187,9 +2266,13 @@ index 0000000..9bd24c7
 +	entry      *rasterEntry
 +}
 +
++// rasterSeen is the last frame a recording was drawn in, and the one
++// before: every instance of it in a frame may be captured if it was drawn
++// in the frame before, whichever instance comes first.
 +type rasterSeen struct {
-+	version uint32
-+	frame   int
++	version, lastVersion uint32
++	frame, last          int
++	before               bool // drawn in an earlier frame
 +}
 +
 +// rasterCall is a recording: the part of an Ops a call draws.
@@ -2213,7 +2296,14 @@ index 0000000..9bd24c7
 +	// noRaster are the recordings that can't be pictures, and the frame
 +	// each was last drawn in: they go once their recording is reset or
 +	// isn't drawn for a while, and with them what they kept reachable.
-+	noRaster  map[rasterKey]int
++	noRaster map[rasterKey]int
++	// later are the recordings that found no room in the budget, or no
++	// texture, and the frame from which they may be tried again.
++	later map[rasterKey]int
++	// releases are textures to release once the frame has begun: on a
++	// context shared with the host, the backend saves the host's state
++	// when it begins, and texture calls before that changed it.
++	releases  []driver.Texture
 +	stack     []rasterFrame
 +	capturing int
 +	// capture is the capture under way's frame in stack (captures don't
@@ -2234,6 +2324,7 @@ index 0000000..9bd24c7
 +		s.entries = map[rasterKey]*rasterEntry{}
 +		s.seen = map[rasterCall]rasterSeen{}
 +		s.noRaster = map[rasterKey]int{}
++		s.later = map[rasterKey]int{}
 +	}
 +}
 +
@@ -2278,14 +2369,29 @@ index 0000000..9bd24c7
 +		outer = state.cpath.intersect.Intersect(outer)
 +	}
 +	call := rasterCall{ops: callee, rng: rng}
-+	prev, seen := s.seen[call]
-+	s.seen[call] = rasterSeen{version: key.version, frame: s.frame}
-+	if e := s.entries[key]; e != nil && e.tex != nil {
++	seen, ok := s.seen[call]
++	if !ok || seen.frame != s.frame {
++		seen = rasterSeen{version: key.version, frame: s.frame, lastVersion: seen.version, last: seen.frame, before: ok}
++		s.seen[call] = seen
++	}
++	if e := s.entries[key]; e != nil && e.tex == nil {
++		// Captured this frame, and its texture is made after collecting:
++		// another instance of it is drawn as usual.
++		s.stack = append(s.stack, rasterFrame{mode: rasterPlain})
++		return
++	} else if e != nil {
 +		if e.usesPaint && !e.before.same(paintOf(state)) {
 +			// Captured under other paint, which it may have drawn with.
++			if e.used == s.frame {
++				// Drawn under its own paint this frame already: its
++				// texture stays, and this one is drawn as usual.
++				s.stack = append(s.stack, rasterFrame{mode: rasterPlain})
++				return
++			}
 +			s.drop(key, e)
 +		} else {
 +			e.used = s.frame
++			rasterHits.Add(1)
 +			r.SkipNextCall = true
 +			s.stack = append(s.stack, rasterFrame{mode: rasterDrawn})
 +			in := *state
@@ -2307,9 +2413,13 @@ index 0000000..9bd24c7
 +		s.stack = append(s.stack, rasterFrame{mode: rasterPlain})
 +		return
 +	}
++	if at, ok := s.later[key]; ok && s.frame < at {
++		s.stack = append(s.stack, rasterFrame{mode: rasterPlain})
++		return
++	}
 +	// Capture only a recording replayed unchanged since the last frame:
 +	// one made anew every frame would be rendered twice for nothing.
-+	if !seen || prev.version != key.version || prev.frame != s.frame-1 {
++	if !seen.before || seen.lastVersion != key.version || seen.last != s.frame-1 {
 +		s.stack = append(s.stack, rasterFrame{mode: rasterPlain})
 +		return
 +	}
@@ -2360,15 +2470,21 @@ index 0000000..9bd24c7
 +		return
 +	}
 +	var e *rasterEntry
++	room := true
 +	if keep {
 +		e = &rasterEntry{size: sz, rel: bounds.Min.Sub(f.origin), used: s.frame, before: paintOf(&f.entry),
 +			set: f.set, usesPaint: f.usesPaint, after: after}
-+		keep = s.texture(s.dev, e)
++		room = s.texture(e)
 +	}
-+	if !keep {
++	if !keep || !room {
 +		// Draw it as usual: go back to the call and collect it again,
-+		// clipped as it should be, from the state it started in.
-+		s.noRaster[f.key] = s.frame
++		// clipped as it should be, from the state it started in. Content
++		// that found no room is tried again later; the rest never.
++		if keep {
++			s.later[f.key] = s.frame + rasterRetry
++		} else {
++			s.noRaster[f.key] = s.frame
++		}
 +		clear(d.imageOps[f.start:])
 +		d.imageOps = d.imageOps[:f.start]
 +		d.dropPaths(f.paths)
@@ -2379,6 +2495,7 @@ index 0000000..9bd24c7
 +		return
 +	}
 +	s.entries[f.key] = e
++	rasterCaptures.Add(1)
 +	s.jobs = append(s.jobs, rasterJob{key: f.key, start: f.start, end: len(d.imageOps), rect: bounds, vis: vis, entry: e})
 +}
 +
@@ -2413,12 +2530,29 @@ index 0000000..9bd24c7
 +	}
 +}
 +
-+// drawRasters renders the content captured this frame into the pictures
-+// made for it as it was collected, and replaces each with one draw of its
-+// picture.
++// drawRasters renders the content captured this frame into pictures, and
++// replaces each with one draw of its picture. The textures were found in
++// the pool or room made for them in the budget as content was collected,
++// and new ones are made here, once the frame has begun.
 +func (r *renderer) drawRasters(s *rasterState, ops []imageOp) {
++	s.flush()
 +	for _, j := range s.jobs {
 +		e := j.entry
++		if e.tex == nil {
++			tex, err := r.ctx.NewTexture(driver.TextureFormatSRGBA, e.size.X, e.size.Y,
++				driver.FilterNearest, driver.FilterNearest, driver.BufferBindingTexture|driver.BufferBindingFramebuffer)
++			if err != nil {
++				// Out of texture memory: this frame draws nothing of it
++				// (its ops were collected unclipped), and the frames
++				// after it draw it as usual for a while.
++				s.bytes -= e.size.X * e.size.Y * 4
++				delete(s.entries, j.key)
++				s.later[j.key] = s.frame + rasterRetry
++				ops[j.start] = imageOp{layerOps: j.end - j.start - 1}
++				continue
++			}
++			e.tex = tex
++		}
 +		r.ctx.BeginRenderPass(e.tex, driver.LoadDesc{Action: driver.LoadActionClear})
 +		r.ctx.Viewport(0, 0, e.size.X, e.size.Y)
 +		r.drawOps(true, j.rect.Min.Mul(-1), e.size, ops[j.start:j.end])
@@ -2430,9 +2564,10 @@ index 0000000..9bd24c7
 +	}
 +}
 +
-+// texture gives e a texture: from the pool when one fits, or else a new
-+// one if it fits in the budget once pictures not drawn this frame go.
-+func (s *rasterState) texture(ctx driver.Device, e *rasterEntry) bool {
++// texture gives e a texture from the pool when one fits, or else room in
++// the budget, once pictures not drawn this frame go, for a texture that
++// drawRasters makes.
++func (s *rasterState) texture(e *rasterEntry) bool {
 +	for i, t := range s.pool {
 +		if t.size.X >= e.size.X && t.size.Y >= e.size.Y && t.size.X*t.size.Y <= 2*e.size.X*e.size.Y {
 +			e.tex, e.texSize = t.tex, t.size
@@ -2447,14 +2582,18 @@ index 0000000..9bd24c7
 +			return false
 +		}
 +	}
-+	tex, err := ctx.NewTexture(driver.TextureFormatSRGBA, e.size.X, e.size.Y,
-+		driver.FilterNearest, driver.FilterNearest, driver.BufferBindingTexture|driver.BufferBindingFramebuffer)
-+	if err != nil {
-+		return false
-+	}
-+	e.tex, e.texSize = tex, e.size
++	e.texSize = e.size
 +	s.bytes += need
 +	return true
++}
++
++// flush releases the textures let go of.
++func (s *rasterState) flush() {
++	for _, t := range s.releases {
++		t.Release()
++	}
++	clear(s.releases)
++	s.releases = s.releases[:0]
 +}
 +
 +func (s *rasterState) drop(k rasterKey, e *rasterEntry) {
@@ -2466,7 +2605,7 @@ index 0000000..9bd24c7
 +		s.pool = append(s.pool, rasterTex{tex: e.tex, size: e.texSize})
 +		return
 +	}
-+	e.tex.Release()
++	s.releases = append(s.releases, e.tex)
 +	s.bytes -= e.texSize.X * e.texSize.Y * 4
 +}
 +
@@ -2474,27 +2613,33 @@ index 0000000..9bd24c7
 +// then the pictures drawn longest ago, never one drawn this frame.
 +func (s *rasterState) reclaim(n int) {
 +	goal := s.bytes - n
-+	for s.bytes > goal {
-+		if k := len(s.pool); k > 0 {
-+			t := s.pool[k-1]
-+			s.pool = s.pool[:k-1]
-+			t.tex.Release()
-+			s.bytes -= t.size.X * t.size.Y * 4
-+			continue
++	for s.bytes > goal && len(s.pool) > 0 {
++		t := s.pool[len(s.pool)-1]
++		s.pool = s.pool[:len(s.pool)-1]
++		s.releases = append(s.releases, t.tex)
++		s.bytes -= t.size.X * t.size.Y * 4
++	}
++	if s.bytes <= goal {
++		return
++	}
++	type victim struct {
++		k rasterKey
++		e *rasterEntry
++	}
++	var vs []victim
++	for k, e := range s.entries {
++		if e.tex != nil && e.used != s.frame {
++			vs = append(vs, victim{k, e})
 +		}
-+		var ok rasterKey
-+		var oe *rasterEntry
-+		for k, e := range s.entries {
-+			if e.tex != nil && e.used != s.frame && (oe == nil || e.used < oe.used) {
-+				ok, oe = k, e
-+			}
++	}
++	slices.SortFunc(vs, func(a, b victim) int { return a.e.used - b.e.used })
++	for _, v := range vs {
++		if s.bytes <= goal {
++			break
 +		}
-+		if oe == nil {
-+			return
-+		}
-+		oe.tex.Release()
-+		s.bytes -= oe.texSize.X * oe.texSize.Y * 4
-+		delete(s.entries, ok)
++		s.releases = append(s.releases, v.e.tex)
++		s.bytes -= v.e.texSize.X * v.e.texSize.Y * 4
++		delete(s.entries, v.k)
 +	}
 +}
 +
@@ -2514,6 +2659,12 @@ index 0000000..9bd24c7
 +			delete(s.noRaster, k)
 +		}
 +	}
++	for k, at := range s.later {
++		if s.frame >= at {
++			delete(s.later, k)
++		}
++	}
++	s.flush() // the frame is under way
 +	for o, v := range s.seen {
 +		if s.frame-v.frame > 2 {
 +			delete(s.seen, o)
@@ -2532,7 +2683,9 @@ index 0000000..9bd24c7
 +		t.tex.Release()
 +	}
 +	s.pool, s.bytes = nil, 0
++	s.flush()
 +	clear(s.noRaster)
++	clear(s.later)
 +	s.dev = nil
 +}
 diff --git a/internal/ops/ops.go b/internal/ops/ops.go

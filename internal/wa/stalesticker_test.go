@@ -140,3 +140,32 @@ func TestRetryAnswerCopyKeys(t *testing.T) {
 		t.Fatalf("sticker = %v", &s)
 	}
 }
+
+// TestRetryAnswerKeepsNewerLink checks that a retry answer that worked
+// doesn't replace a link that works and lasts longer, given to the
+// synced sticker while the download ran.
+func TestRetryAnswerKeepsNewerLink(t *testing.T) {
+	b := testBackend(t)
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	b.clock = func() time.Time { return now }
+	sum := sha256.Sum256([]byte("a sticker"))
+	hash := hex.EncodeToString(sum[:])
+	link := func(d time.Duration) string {
+		return fmt.Sprintf("/v/t62.15575-24/x.enc?oe=%X&_nc_sid=1", now.Add(d).Unix())
+	}
+	newer := &waE2E.StickerMessage{FileSHA256: sum[:], FileEncSHA256: []byte("synced-enc"), MediaKey: []byte("synced-key"),
+		DirectPath: proto.String(link(30 * 24 * time.Hour))}
+	if err := b.store.putSticker(b.ctx, b.db, hash, newer, 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	b.keepAnswer(b.ctx, &reupload{chat: "g@g.us", id: "m1", key: []byte("copy-key"), enc: []byte("copy-enc"),
+		sticker: hash, path: link(14 * 24 * time.Hour)})
+	blob, err := b.store.stickerBlob(b.ctx, hash)
+	var s waE2E.StickerMessage
+	if err != nil || proto.Unmarshal(blob, &s) != nil {
+		t.Fatal(err)
+	}
+	if s.GetDirectPath() != link(30*24*time.Hour) || string(s.GetMediaKey()) != "synced-key" {
+		t.Fatalf("the newer link was replaced: %v", &s)
+	}
+}

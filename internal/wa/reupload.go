@@ -283,7 +283,14 @@ func (b *Backend) keepAnswer(ctx context.Context, a *reupload) {
 	if a.sticker != "" {
 		if blob, err := b.store.stickerBlob(ctx, a.sticker); err == nil {
 			var s waE2E.StickerMessage
-			if proto.Unmarshal(blob, &s) == nil && len(a.enc) > 0 {
+			// A send or sync may have given it a link that works and lasts
+			// longer while the download ran: that one stays.
+			cur := int64(0)
+			if proto.Unmarshal(blob, &s) == nil {
+				cur = linkExpiry(s.GetDirectPath())
+			}
+			newer := cur > linkExpiry(a.path) && cur > b.now().Unix()
+			if len(a.enc) > 0 && len(blob) > 0 && !newer && proto.Unmarshal(blob, &s) == nil {
 				if !bytes.Equal(s.GetFileEncSHA256(), a.enc) {
 					// The chat copy asked about has the same file under
 					// keys of its own (stickerCopies), which opened the

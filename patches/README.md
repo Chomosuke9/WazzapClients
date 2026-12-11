@@ -37,10 +37,12 @@ What `gio.patch` does (marked `WazzapClients patch`):
   holding opacity layers or deferred ops, that leaves the transform
   changed for the ops after it, or that is bigger than the device's
   textures (or 4096 px) is drawn as usual, from the state it was called
-  in. So is content whose texture can't be made, or wouldn't fit in 32 MB
-  once the pictures not drawn this frame go: textures are made while the
-  frame is collected. Pictures go after 120 frames unused; recordings that
-  can't be pictures are forgotten the same way. Content a capture lets go of (that, or
+  in. So is content that wouldn't fit in 32 MB once the pictures not
+  drawn this frame go, for 30 frames before it's tried again. Textures are
+  made and released only once the frame has begun, after the backend
+  saved a shared context's state. Pictures go after 120 frames unused;
+  recordings that can't be pictures are forgotten the same way.
+  `gpu.RasterStats` counts the pictures made and drawn, for tests. Content a capture lets go of (that, or
   content that doesn't show) takes the path cache entries its paths made
   with it (`dropPaths`, `opCache.forget` in `gpu/caches.go`): the next path
   with the same key (an avatar's circle, a label's text) otherwise drew its

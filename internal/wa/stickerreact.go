@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/polymorfa/hypermeow"
@@ -133,6 +134,48 @@ func (s *msgStore) dropStickerReact(ctx context.Context, chat, sid string) (pare
 	_ = s.db.QueryRowContext(ctx, `DELETE FROM wz_sticker_reacts WHERE rchat = ? AND sid = ? RETURNING parent`,
 		chat, sid).Scan(&parent)
 	return parent
+}
+
+// setStickerReactPayload updates the payload of the sticker reaction sid,
+// if it is still there: another of yours may have taken it out meanwhile.
+func (s *msgStore) setStickerReactPayload(ctx context.Context, chat, sid string, payload []byte) {
+	_, _ = s.db.ExecContext(ctx, `UPDATE wz_sticker_reacts SET payload = ? WHERE rchat = ? AND sid = ?`, payload, chat, sid)
+}
+
+// reactHolds are sticker reactions of yours taken out to make room for
+// one still being sent. They come back if it fails, unless they were taken
+// back meanwhile (deleted for everyone from another device) or were never
+// sent themselves.
+type reactHolds struct {
+	mu   sync.Mutex
+	gone map[string]bool // by chat/sid: held, and whether it was taken back since
+}
+
+func (h *reactHolds) hold(key string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.gone == nil {
+		h.gone = map[string]bool{}
+	}
+	h.gone[key] = false
+}
+
+// takenBack notes that key went for good, if it's held.
+func (h *reactHolds) takenBack(key string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, ok := h.gone[key]; ok {
+		h.gone[key] = true
+	}
+}
+
+// release ends key's hold and reports whether it may come back.
+func (h *reactHolds) release(key string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	gone, ok := h.gone[key]
+	delete(h.gone, key)
+	return ok && !gone
 }
 
 // takeStickerReact removes the sticker reaction sid and returns it, to be
@@ -309,6 +352,7 @@ func (b *Backend) ReactSticker(m *model.Message, sticker *model.Message) {
 	var dropped []stickerReact
 	for _, sid := range old {
 		if r, ok := b.store.takeStickerReact(ctx, chat, sid); ok {
+			b.reactHolds.hold(chat + "/" + sid)
 			dropped = append(dropped, r)
 		}
 	}
@@ -325,22 +369,28 @@ func (b *Backend) ReactSticker(m *model.Message, sticker *model.Message) {
 			err = b.uploadSticker(ctx, cli, e, data)
 		}
 		if err == nil {
-			r.payload = marshal(msg)
-			_ = b.store.putStickerReact(ctx, b.db, chat, m.ID, r)
+			b.store.setStickerReactPayload(ctx, chat, r.sid, marshal(msg))
 			_, err = b.sendMessage(ctx, cli, jid, msg, whatsmeow.SendRequestExtra{ID: r.sid})
 		}
 		if err != nil {
 			b.log.Warnf("react with a sticker in %s: %v", chat, err)
 			b.store.dropStickerReact(ctx, chat, r.sid)
+			// Never sent: if another reaction took it out meanwhile, it
+			// mustn't come back with that one's.
+			b.reactHolds.takenBack(chat + "/" + r.sid)
 			for _, o := range dropped {
-				_ = b.store.putStickerReact(ctx, b.db, chat, m.ID, o)
+				if b.reactHolds.release(chat + "/" + o.sid) {
+					_ = b.store.putStickerReact(ctx, b.db, chat, m.ID, o)
+				}
 			}
 			b.emitMessage(chat, m.ID)
 			b.emit(model.NoticeEvent{Text: "Couldn't send the reaction."})
 			return
 		}
-		r.payload = marshal(msg) // sending may add to it
-		_ = b.store.putStickerReact(ctx, b.db, chat, m.ID, r)
+		b.store.setStickerReactPayload(ctx, chat, r.sid, marshal(msg)) // sending may add to it
+		for _, o := range dropped {
+			b.reactHolds.release(chat + "/" + o.sid)
+		}
 		b.recentSticker(marshal(e), time.Now(), chat, r.sid)
 		takeBack()
 	}()

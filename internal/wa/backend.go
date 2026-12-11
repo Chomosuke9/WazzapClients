@@ -85,9 +85,12 @@ type Backend struct {
 	// among the stickers kept here this run (queueKeptSticker).
 	keptMu    sync.Mutex
 	keptTried map[string]bool
-	transfers transfers // files uploading and downloading (transfer.go)
-	playing   sync.Map  // files being downloaded for OpenMedia and MediaFile, by path
-	albums    sync.Map  // album ID → chan closed once the album message is sent (album.go)
+	// reactHolds are your sticker reactions waiting to come back if the
+	// one that replaced them fails (stickerreact.go).
+	reactHolds reactHolds
+	transfers  transfers // files uploading and downloading (transfer.go)
+	playing    sync.Map  // files being downloaded for OpenMedia and MediaFile, by path
+	albums     sync.Map  // album ID → chan closed once the album message is sent (album.go)
 
 	subMu     sync.Mutex
 	subtitles map[string]string // group JID → participant list
@@ -1453,6 +1456,7 @@ func (b *Backend) apply(info *types.MessageInfo, p parsed) {
 // flagged, also when you deleted it (from another device; Delete does the
 // same here).
 func (b *Backend) revoke(ctx context.Context, chat string, p parsed) {
+	b.reactHolds.takenBack(chat + "/" + p.target)
 	if parent := b.store.dropStickerReact(ctx, chat, p.target); parent != "" {
 		// A sticker reaction taken back (stickerreact.go).
 		b.emitMessage(chat, parent)
