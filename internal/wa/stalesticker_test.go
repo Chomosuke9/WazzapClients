@@ -518,3 +518,22 @@ func TestSendStickerWipedMidway(t *testing.T) {
 		t.Error("the wiped media folder was made again")
 	}
 }
+
+// TestSameAccount checks the gate late work writes through: it runs while
+// the account is the one the work began with, and not after a wipe.
+func TestSameAccount(t *testing.T) {
+	b := testBackend(t)
+	wipes := b.wipes.Load()
+	ran := false
+	if !b.sameAccount(wipes, func() { ran = true }) || !ran {
+		t.Error("work for the same account didn't run")
+	}
+	b.wipeData()
+	ran = false
+	if b.sameAccount(wipes, func() { ran = true }) || ran {
+		t.Error("work begun before a wipe ran after it")
+	}
+	if !b.sameAccount(b.wipes.Load(), func() { ran = true }) || !ran {
+		t.Error("work begun after the wipe didn't run")
+	}
+}
