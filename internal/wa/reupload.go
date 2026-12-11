@@ -3,6 +3,8 @@ package wa
 import (
 	"bytes"
 	"context"
+	"database/sql"
+	"errors"
 	"sync"
 	"time"
 
@@ -305,19 +307,29 @@ func (b *Backend) onMediaRetry(e *events.MediaRetry) {
 // keepAnswer stores the new direct path of answer a, whose file just
 // downloaded with it: in its chat message's payload and, for a synced
 // sticker, in wz_stickers, in place of failed, the link whose download
-// failed.
-func (b *Backend) keepAnswer(ctx context.Context, a *reupload, failed string) {
+// failed. It reports a write that failed, after which the answer is kept
+// and stored again later (both writes are the same again).
+func (b *Backend) keepAnswer(ctx context.Context, a *reupload, failed string) error {
 	var raw []byte
-	if b.db.QueryRowContext(ctx, `SELECT raw_payload FROM wz_messages WHERE chat = ? AND id = ?`, a.chat, a.id).Scan(&raw) == nil {
+	err := b.db.QueryRowContext(ctx, `SELECT raw_payload FROM wz_messages WHERE chat = ? AND id = ?`, a.chat, a.id).Scan(&raw)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+	case err != nil:
+		return err
+	default:
 		var pm waE2E.Message
 		if proto.Unmarshal(raw, &pm) == nil && repath(pm.ProtoReflect(), a.enc, a.path) {
 			if err := b.store.setRawPayload(ctx, a.chat, a.id, &pm); err != nil {
-				b.log.Warnf("media retry: store %s: %v", a.id, err)
+				return err
 			}
 		}
 	}
 	if a.sticker != "" {
-		if blob, err := b.store.stickerBlob(ctx, a.sticker); err == nil {
+		blob, err := b.store.stickerBlob(ctx, a.sticker)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err == nil {
 			var s waE2E.StickerMessage
 			// A send or sync may have given it a link that works and lasts
 			// longer while the download ran: that one stays. The failed
@@ -335,14 +347,19 @@ func (b *Backend) keepAnswer(ctx context.Context, a *reupload, failed string) {
 					s.MediaKey, s.FileEncSHA256 = a.key, a.enc
 				}
 				s.DirectPath, s.URL = proto.String(a.path), nil
-				if blob, err := proto.Marshal(&s); err == nil {
-					_, _ = b.db.ExecContext(ctx, `UPDATE wz_stickers SET blob = ? WHERE hash = ?`, blob, a.sticker)
+				blob, err := proto.Marshal(&s)
+				if err == nil {
+					_, err = b.db.ExecContext(ctx, `UPDATE wz_stickers SET blob = ? WHERE hash = ?`, blob, a.sticker)
+				}
+				if err != nil {
+					return err
 				}
 			}
 		}
 	}
 	// The chat's copy shows again too.
 	b.emit(model.MediaEvent{ChatID: a.chat, MsgID: a.id})
+	return nil
 }
 
 // repath gives the media in m whose encrypted file hash is enc a new

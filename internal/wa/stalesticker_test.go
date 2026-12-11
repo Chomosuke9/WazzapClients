@@ -231,3 +231,17 @@ func TestRetryAnswerAgain(t *testing.T) {
 		t.Error("tried again after it was dropped")
 	}
 }
+
+// TestRetryAnswerStoreFails checks that keepAnswer reports a write that
+// failed, so the answer is kept and stored again later.
+func TestRetryAnswerStoreFails(t *testing.T) {
+	b := testBackend(t)
+	a := &reupload{chat: "g@g.us", id: "m1", enc: []byte("e"), path: "/v/new"}
+	if err := b.keepAnswer(b.ctx, a, "/v/old"); err != nil {
+		t.Fatalf("nothing to store: %v", err)
+	}
+	_ = b.db.Close()
+	if err := b.keepAnswer(b.ctx, a, "/v/old"); err == nil {
+		t.Error("a store that failed reported nothing")
+	}
+}

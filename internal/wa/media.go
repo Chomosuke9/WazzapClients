@@ -514,9 +514,6 @@ func (b *Backend) download(ctx context.Context, chatID, msgID string) {
 		b.rehashSticker(msgID, data)
 		return
 	}
-	if err != nil && chatID == stickerChat && b.stickerFromChats(ctx, cli, msgID) {
-		return
-	}
 	// A sticker's expired link (403) is as dead as a missing file: only
 	// the phone can upload it again (reupload.go).
 	dead := errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith404) || errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith410) ||
@@ -527,6 +524,8 @@ func (b *Backend) download(ctx context.Context, chatID, msgID string) {
 	if err != nil {
 		b.log.Infof("download media %s in %s: %v", msgID, chatID, err)
 	}
+	// An answer's failure is noted before anything else shows the
+	// sticker, or what shows it would ask for the answer again at once.
 	if answer != nil && dead {
 		// Its file can't be read: trying it again won't help.
 		b.rmr.dropAnswer(key, answer)
@@ -534,12 +533,18 @@ func (b *Backend) download(ctx context.Context, chatID, msgID string) {
 		// After anything else (a timeout) it's tried again, in a while.
 		b.rmr.retryLater(key, answer, b.now().Add(answerRetry))
 	}
-	if err != nil && answer != nil && chatID != stickerChat {
-		// The answer was tried first; the same sticker's file kept here
-		// shows meanwhile, unless it's there already (a retry).
-		if _, serr := os.Stat(path); serr == nil || b.keptSticker(chatID, msgID, sticker) {
-			return
+	if err != nil && answer != nil {
+		if _, serr := os.Stat(path); serr == nil {
+			return // a retry while a file shows: it stays as it is
 		}
+	}
+	if err != nil && chatID == stickerChat && b.stickerFromChats(ctx, cli, msgID) {
+		return
+	}
+	if err != nil && answer != nil && chatID != stickerChat && b.keptSticker(chatID, msgID, sticker) {
+		// The answer was tried first; the same sticker's file kept here
+		// shows meanwhile.
+		return
 	}
 	if dead && sticker != nil {
 		if chatID == stickerChat {
@@ -563,13 +568,22 @@ func (b *Backend) download(ctx context.Context, chatID, msgID string) {
 		}
 		return
 	}
-	if err := os.WriteFile(path, data, 0o600); err != nil {
+	// Whole or not at all: a retry may write over a file that shows.
+	if err := writeWhole(path, data); err != nil {
 		b.log.Warnf("save media: %v", err)
+		if answer != nil {
+			b.rmr.retryLater(key, answer, b.now().Add(answerRetry))
+		}
 		return
 	}
 	if answer != nil {
-		b.rmr.dropAnswer(key, answer)
-		b.keepAnswer(ctx, answer, failed)
+		// Kept until its link is stored: a store that fails tries again.
+		if err := b.keepAnswer(ctx, answer, failed); err != nil {
+			b.log.Warnf("media retry: store the new link of %s: %v", msgID, err)
+			b.rmr.retryLater(key, answer, b.now().Add(answerRetry))
+		} else {
+			b.rmr.dropAnswer(key, answer)
+		}
 	}
 	b.emit(model.MediaEvent{ChatID: chatID, MsgID: msgID})
 }
