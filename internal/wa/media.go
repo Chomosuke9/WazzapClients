@@ -453,6 +453,9 @@ func (b *Backend) queueDownload(chatID, msgID string) {
 }
 
 func (b *Backend) download(ctx context.Context, chatID, msgID string) {
+	// Before anything of the account is read: a wipe after it drops what
+	// the download gets.
+	wipes := b.wipes.Load()
 	key := msgID
 	if chatID != stickerChat {
 		key = chatID + "/" + msgID
@@ -535,10 +538,13 @@ func (b *Backend) download(ctx context.Context, chatID, msgID string) {
 	if err != nil {
 		return
 	}
-	wipes := b.wipes.Load()
 	data, err := get()
 	b.downloaded(ctx, cli, chatID, msgID, key, sticker, answer, failed, data, err, wipes)
 }
+
+// downloadedHook, set by tests, runs in downloaded after its first check
+// of the account, where a wipe may come.
+var downloadedHook func()
 
 // downloaded handles what a download got: data, or the error err. sticker
 // is the sticker downloaded, if it is one, and answer the media retry
@@ -549,6 +555,9 @@ func (b *Backend) downloaded(ctx context.Context, cli *whatsmeow.Client, chatID,
 	sticker *waE2E.StickerMessage, answer *reupload, failed string, data []byte, err error, wipes uint64) {
 	if b.wipes.Load() != wipes {
 		return
+	}
+	if downloadedHook != nil {
+		downloadedHook() // tests: a wipe from here on
 	}
 	path := b.mediaPath(chatID, msgID)
 	if errors.Is(err, whatsmeow.ErrInvalidMediaSHA256) && chatID == stickerChat && len(data) > 0 {
@@ -610,9 +619,12 @@ func (b *Backend) downloaded(ctx context.Context, cli *whatsmeow.Client, chatID,
 			if sticker != nil && chatID == stickerChat {
 				mark = []byte(sticker.GetDirectPath())
 			}
-			_ = os.MkdirAll(filepath.Dir(path), 0o700)
-			_ = os.WriteFile(b.failedPath(chatID, msgID), mark, 0o600)
-			b.emit(model.MediaEvent{ChatID: chatID, MsgID: msgID})
+			if b.sameAccount(wipes, func() {
+				_ = os.MkdirAll(filepath.Dir(path), 0o700)
+				_ = os.WriteFile(b.failedPath(chatID, msgID), mark, 0o600)
+			}) {
+				b.emit(model.MediaEvent{ChatID: chatID, MsgID: msgID})
+			}
 		}
 		return
 	}

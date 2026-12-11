@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/polymorfa/hypermeow"
 	"github.com/polymorfa/hypermeow/proto/waE2E"
 	"google.golang.org/protobuf/proto"
 
@@ -431,5 +432,27 @@ func TestDownloadedAfterWipe(t *testing.T) {
 	b.downloaded(b.ctx, nil, chat, id, chat+"/"+id, nil, nil, "", []byte("the old account's file"), nil, wipes)
 	if _, err := os.Stat(b.mediaPath(chat, id)); err == nil {
 		t.Error("a download that ended after the wipe wrote its file")
+	}
+}
+
+// TestDownloadedWipedMidway checks that a wipe coming after a download's
+// first check of the account leaves no file, nor failure marker, of the
+// old account's.
+func TestDownloadedWipedMidway(t *testing.T) {
+	b := testBackend(t)
+	defer func() { downloadedHook = nil }()
+	downloadedHook = b.wipeData
+	const chat, id = "g@g.us", "m1"
+	key := chat + "/" + id
+	b.downloaded(b.ctx, nil, chat, id, key, nil, nil, "", []byte("the old account's file"), nil, b.wipes.Load())
+	if _, err := os.Stat(b.mediaPath(chat, id)); err == nil {
+		t.Error("a download wiped midway wrote its file")
+	}
+	b.downloaded(b.ctx, nil, chat, id, key, nil, nil, "", nil, whatsmeow.ErrMediaDownloadFailedWith404, b.wipes.Load())
+	if _, err := os.Stat(b.failedPath(chat, id)); err == nil {
+		t.Error("a download wiped midway wrote its failure marker")
+	}
+	if _, err := os.Stat(filepath.Dir(b.mediaPath(chat, id))); err == nil {
+		t.Error("the wiped media folder was made again")
 	}
 }
