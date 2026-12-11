@@ -91,6 +91,7 @@ type Backend struct {
 	// reactHolds are your sticker reactions waiting to come back if the
 	// one that replaced them fails (stickerreact.go).
 	reactHolds reactHolds
+	reactLocks sync.Map  // chat and message → *sync.Mutex, one send at a time (ReactSticker)
 	transfers  transfers // files uploading and downloading (transfer.go)
 	playing    sync.Map  // files being downloaded for OpenMedia and MediaFile, by path
 	albums     sync.Map  // album ID → chan closed once the album message is sent (album.go)

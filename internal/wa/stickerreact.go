@@ -471,18 +471,6 @@ func (b *Backend) ReactSticker(m *model.Message, sticker *model.Message) {
 	ctx, chat := b.ctx, m.ChatID
 	gen := b.reactHolds.generation() // before anything is read: a wipe after it is seen
 	wipes := b.wipes.Load()
-	// Past the most each person keeps, your oldest go.
-	op := b.reactHolds.op()
-	var old []string
-	mine := b.reactHolds.mine(ctx, &b.store, chat, m.ID)
-	for _, o := range mine[:max(len(mine)-(model.StickerReactsMax-1), 0)] {
-		old = append(old, o.sid)
-	}
-	takeBack := func() {
-		for _, sid := range old {
-			b.revokeStickerReact(ctx, cli, jid, sid)
-		}
-	}
 	e, data, ok := b.stickerMessageOf(sticker)
 	if !ok {
 		return
@@ -490,32 +478,49 @@ func (b *Backend) ReactSticker(m *model.Message, sticker *model.Message) {
 	msg := stickerReactMessage(e, cli.BuildMessageKey(jid, b.senderOf(m), m.ID))
 	r := stickerReact{sid: cli.GenerateMessageID(), who: meVoter, ts: b.sendTime().UnixMilli(), lottie: e.GetIsLottie(),
 		payload: marshal(msg)}
-	if err := b.store.putStickerReact(ctx, b.db, chat, m.ID, r); err != nil {
-		b.log.Errorf("store sticker reaction: %v", err)
-		return
-	}
-	// They leave the list at once, but come back if this one doesn't go:
-	// everyone else still has them.
-	var dropped []string
-	for _, sid := range old {
-		if key, ok := b.reactHolds.displace(ctx, &b.store, chat, m.ID, sid, gen, op); ok {
-			dropped = append(dropped, key)
-		}
-	}
-	// The picture is already on disk: the reaction shows it at once.
-	if file, err := os.ReadFile(b.mediaPath(sticker.ChatID, sticker.ID)); err == nil {
-		path := b.mediaPath(chat, r.sid)
-		_ = os.MkdirAll(filepath.Dir(path), 0o700)
-		_ = os.WriteFile(path, file, 0o600)
-	}
-	b.emitMessage(chat, m.ID)
 	go func() {
+		// One send to a message at a time, from choosing what it displaces
+		// to taking that back or putting it back: two at once at the most
+		// you keep each counted the other's and displaced too much, or
+		// put back what the other displaced.
+		mu := b.reactLock(chat, m.ID)
+		mu.Lock()
+		defer mu.Unlock()
+		op := b.reactHolds.op()
+		var old, dropped []string
+		if !b.sameAccount(wipes, func() {
+			// Past the most each person keeps, your oldest go.
+			mine := b.reactHolds.mine(ctx, &b.store, chat, m.ID)
+			for _, o := range mine[:max(len(mine)-(model.StickerReactsMax-1), 0)] {
+				old = append(old, o.sid)
+			}
+			if err := b.store.putStickerReact(ctx, b.db, chat, m.ID, r); err != nil {
+				b.log.Errorf("store sticker reaction: %v", err)
+				old = nil
+				return
+			}
+			// They leave the list at once, but come back if this one
+			// doesn't go: everyone else still has them.
+			for _, sid := range old {
+				if key, ok := b.reactHolds.displace(ctx, &b.store, chat, m.ID, sid, gen, op); ok {
+					dropped = append(dropped, key)
+				}
+			}
+			// The picture is already on disk: the reaction shows it at once.
+			if file, err := os.ReadFile(b.mediaPath(sticker.ChatID, sticker.ID)); err == nil {
+				path := b.mediaPath(chat, r.sid)
+				_ = os.MkdirAll(filepath.Dir(path), 0o700)
+				_ = os.WriteFile(path, file, 0o600)
+			}
+		}) {
+			return // logged out since
+		}
+		b.emitMessage(chat, m.ID)
 		err := error(nil)
 		if data != nil {
 			err = b.uploadSticker(ctx, cli, e, data)
 		}
 		setPayload := func() {
-			// Into its hold instead, if another reaction took it out.
 			b.reactHolds.setPayload(ctx, &b.store, chat, r.sid, marshal(msg))
 		}
 		if err == nil {
@@ -524,8 +529,6 @@ func (b *Backend) ReactSticker(m *model.Message, sticker *model.Message) {
 		}
 		if err != nil {
 			b.log.Warnf("react with a sticker in %s: %v", chat, err)
-			// Never sent: if another reaction took it out meanwhile, it
-			// mustn't come back with that one's.
 			b.reactHolds.drop(ctx, &b.store, chat, r.sid)
 			for _, key := range dropped {
 				b.restoreHeld(ctx, key, chat, m.ID, op)
@@ -539,8 +542,17 @@ func (b *Backend) ReactSticker(m *model.Message, sticker *model.Message) {
 			b.reactHolds.release(ctx, &b.store, key, false, op)
 		}
 		b.sameAccount(wipes, func() { b.recentSticker(marshal(e), time.Now(), chat, r.sid) })
-		takeBack()
+		for _, sid := range old {
+			b.revokeStickerReact(ctx, cli, jid, sid)
+		}
 	}()
+}
+
+// reactLock is the lock of the sticker reactions sent to message parent
+// in chat (ReactSticker).
+func (b *Backend) reactLock(chat, parent string) *sync.Mutex {
+	mu, _ := b.reactLocks.LoadOrStore(chat+"\x00"+parent, new(sync.Mutex))
+	return mu.(*sync.Mutex)
 }
 
 // restoreHeld puts back the sticker reaction held as key, to message
