@@ -44,16 +44,30 @@ func TestKeptSticker(t *testing.T) {
 		write(b.failedPath(m.ChatID, m.ID), nil)
 		return m
 	}
+	known := func(sha []byte) {
+		t.Helper()
+		if err := b.store.putSticker(b.ctx, b.db, hex.EncodeToString(sha), &waE2E.StickerMessage{FileSHA256: sha}, 1, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
 	write(b.mediaPath(stickerChat, hex.EncodeToString(sum[:])), data)
+	known(sum[:])
 	ok := put("ok", sum[:])
 	other := sha256.Sum256([]byte("another sticker"))
 	write(b.mediaPath(stickerChat, hex.EncodeToString(other[:])), []byte("not its file"))
+	known(other[:])
 	bad := put("bad", other[:])
+	// A file left by an account logged out of: no sticker record now.
+	gone := []byte("an old account's sticker")
+	goneSum := sha256.Sum256(gone)
+	write(b.mediaPath(stickerChat, hex.EncodeToString(goneSum[:])), gone)
+	old := put("old", goneSum[:])
 
 	if got := b.MediaData(ok.ChatID, ok.ID); got != nil {
 		t.Fatalf("file at once: %q", got)
 	}
 	b.MediaData(bad.ChatID, bad.ID)
+	b.MediaData(old.ChatID, old.ID)
 	deadline := time.Now().Add(5 * time.Second)
 	for b.MediaData(ok.ChatID, ok.ID) == nil {
 		if time.Now().After(deadline) {
@@ -70,6 +84,9 @@ func TestKeptSticker(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	if got := b.MediaData(bad.ChatID, bad.ID); got != nil {
 		t.Errorf("a file of the wrong hash was used: %q", got)
+	}
+	if got := b.MediaData(old.ChatID, old.ID); got != nil {
+		t.Errorf("a file of a sticker this account doesn't know was used: %q", got)
 	}
 }
 

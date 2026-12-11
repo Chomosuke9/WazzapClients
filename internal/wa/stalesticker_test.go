@@ -331,6 +331,9 @@ func TestRetryAnswerTimeoutThenWorks(t *testing.T) {
 	if err := b.store.putMessage(b.ctx, b.db, storedMsg{Message: m, rawPayload: marshal(&waE2E.Message{StickerMessage: st})}); err != nil {
 		t.Fatal(err)
 	}
+	if err := b.store.putSticker(b.ctx, b.db, hex.EncodeToString(sum[:]), st, 1, 0); err != nil {
+		t.Fatal(err)
+	}
 	kept := b.mediaPath(stickerChat, hex.EncodeToString(sum[:]))
 	_ = os.MkdirAll(filepath.Dir(kept), 0o700)
 	if err := os.WriteFile(kept, data, 0o600); err != nil {
@@ -379,5 +382,33 @@ func TestRetryAnswerTimeoutThenWorks(t *testing.T) {
 	}
 	if got := string(b.MediaData(chat, id)); got != string(data) || queued() {
 		t.Errorf("file %q, queued %v after it worked", got, queued())
+	}
+}
+
+// TestRetryAnswerStoreTimer checks that a link whose store failed is
+// stored again by a timer, not only when its sticker is asked for again.
+func TestRetryAnswerStoreTimer(t *testing.T) {
+	b := testBackend(t)
+	defer func(d time.Duration) { storeRetry = d }(storeRetry)
+	storeRetry = 10 * time.Millisecond
+	b.downloads = newFetcher() // not run: what's queued stays queued
+	const chat, id = "g@g.us", "m1"
+	key := chat + "/" + id
+	b.rmr.answer(key, &reupload{chat: chat, id: id, enc: []byte("e")}, "/v/new")
+	a := b.rmr.answerFor(key)
+	_ = b.db.Close() // every store fails
+	b.storeAnswer(b.ctx, chat, id, key, a, "/v/old")
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		b.downloads.mu.Lock()
+		queued := b.downloads.pending[key]
+		b.downloads.mu.Unlock()
+		if queued {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the store wasn't tried again")
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }

@@ -391,7 +391,13 @@ func (b *Backend) keptSticker(chatID, msgID string, m *waE2E.StickerMessage) boo
 	if len(sha) != 32 {
 		return false
 	}
-	data, err := os.ReadFile(b.mediaPath(stickerChat, hex.EncodeToString(sha)))
+	hash := hex.EncodeToString(sha)
+	// Only a sticker this account knows (synced, or of an added pack):
+	// files outlive a logout, the records don't.
+	if _, err := b.store.stickerBlob(b.ctx, hash); err != nil {
+		return false
+	}
+	data, err := os.ReadFile(b.mediaPath(stickerChat, hash))
 	if err != nil {
 		return false
 	}
@@ -435,7 +441,7 @@ func (b *Backend) download(ctx context.Context, chatID, msgID string) {
 		if _, err := os.Stat(b.mediaPath(chatID, msgID)); err == nil {
 			// Its file came and was saved; storing its link failed. That
 			// needs no connection, nor the link to work still.
-			b.storeAnswer(b.ctx, key, a, failed)
+			b.storeAnswer(b.ctx, chatID, msgID, key, a, failed)
 			return
 		}
 	}
@@ -594,7 +600,7 @@ func (b *Backend) downloaded(ctx context.Context, cli *whatsmeow.Client, chatID,
 	}
 	if answer != nil {
 		b.rmr.downloadedOnly(key, answer, failed)
-		b.storeAnswer(ctx, key, answer, failed)
+		b.storeAnswer(ctx, chatID, msgID, key, answer, failed)
 	}
 	b.emit(model.MediaEvent{ChatID: chatID, MsgID: msgID})
 }
@@ -623,13 +629,24 @@ func writeWhole(path string, data []byte) error {
 	return err
 }
 
-// storeAnswer stores the link of answer a, kept for key, whose file
-// downloaded and was saved, in place of failed. Until that works the
-// answer is kept and stored again in a while, without downloading again.
-func (b *Backend) storeAnswer(ctx context.Context, key string, a *reupload, failed string) {
+// storeRetry is how long storeAnswer waits to store a link again after
+// a write failed (a variable for tests).
+var storeRetry = answerRetry
+
+// storeAnswer stores the link of answer a, kept for key (the download of
+// msgID in chatID), whose file downloaded and was saved, in place of
+// failed. Until that works the answer is kept and stored again in a
+// while, without downloading again: a timer queues it, since the sticker
+// shows meanwhile and may not be asked for again.
+func (b *Backend) storeAnswer(ctx context.Context, chatID, msgID, key string, a *reupload, failed string) {
 	if err := b.keepAnswer(ctx, a, failed); err != nil {
 		b.log.Warnf("media retry: store the new link of %s: %v", a.id, err)
 		b.rmr.retryLater(key, a, b.now().Add(answerRetry))
+		time.AfterFunc(storeRetry, func() {
+			if b.ctx.Err() == nil && b.rmr.answerFor(key) == a {
+				b.queueDownload(chatID, msgID)
+			}
+		})
 		return
 	}
 	b.rmr.dropAnswer(key, a)
