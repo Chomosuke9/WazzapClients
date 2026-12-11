@@ -1648,10 +1648,10 @@ index bd8950f..494fa19 100644
  	}
 diff --git a/gpu/headless/raster_test.go b/gpu/headless/raster_test.go
 new file mode 100644
-index 0000000..c6eefc1
+index 0000000..a2be073
 --- /dev/null
 +++ b/gpu/headless/raster_test.go
-@@ -0,0 +1,202 @@
+@@ -0,0 +1,271 @@
 +// SPDX-License-Identifier: Unlicense OR MIT
 +
 +package headless
@@ -1854,6 +1854,75 @@ index 0000000..c6eefc1
 +		wantColor(t, img, 10, 50, blue)
 +	}
 +}
++
++// TestRasterNoTexture checks that content whose picture gets no texture
++// is still drawn, cut to the clip around it.
++func TestRasterNoTexture(t *testing.T) {
++	w, release := newTestWindow(t)
++	defer release()
++	gpu.FailRasterTextures(true)
++	defer gpu.FailRasterTextures(false)
++	var rec op.Ops
++	m := op.Record(&rec)
++	paint.FillShape(&rec, red, clip.Rect(image.Rect(0, 0, 200, 200)).Op())
++	paint.FillShape(&rec, blue, clip.Rect(image.Rect(20, 20, 40, 40)).Op())
++	c := m.Stop()
++	for range 4 {
++		img := rasterFrames(t, w, 1, func(o *op.Ops, _ int) {
++			st := clip.Rect(image.Rect(0, 0, 100, 100)).Push(o)
++			c.AddRaster(o)
++			st.Pop()
++		})
++		wantColor(t, img, 10, 10, red)
++		wantColor(t, img, 30, 30, blue)
++		wantColor(t, img, 90, 90, red)
++		wantColor(t, img, 150, 150, color.NRGBA{})
++	}
++}
++
++// TestRasterNoTextureCut checks the same for content cut on its top and
++// left: a picture's texture coordinates and a curved path's coverage move
++// with the cut.
++func TestRasterNoTextureCut(t *testing.T) {
++	w, release := newTestWindow(t)
++	defer release()
++	gpu.FailRasterTextures(true)
++	defer gpu.FailRasterTextures(false)
++	// A picture, red on its left half and blue on its right.
++	pic := image.NewRGBA(image.Rect(0, 0, 200, 200))
++	for y := range 200 {
++		for x := range 200 {
++			c := color.RGBA{R: 0xff, A: 0xff}
++			if x >= 100 {
++				c = color.RGBA{B: 0xff, A: 0xff}
++			}
++			pic.SetRGBA(x, y, c)
++		}
++	}
++	var rec op.Ops
++	m := op.Record(&rec)
++	paint.NewImageOp(pic).Add(&rec)
++	paint.PaintOp{}.Add(&rec)
++	// A green disc whose right edge is at x = 300.
++	st := clip.Ellipse(image.Rect(200, 100, 300, 200)).Push(&rec)
++	paint.ColorOp{Color: color.NRGBA{G: 0xff, A: 0xff}}.Add(&rec)
++	paint.PaintOp{}.Add(&rec)
++	st.Pop()
++	c := m.Stop()
++	for range 4 {
++		img := rasterFrames(t, w, 1, func(o *op.Ops, _ int) {
++			st := clip.Rect(image.Rect(150, 120, 400, 400)).Push(o)
++			c.AddRaster(o)
++			st.Pop()
++		})
++		wantColor(t, img, 160, 130, blue)
++		wantColor(t, img, 140, 130, color.NRGBA{})
++		// Near the disc's edge, cut 20 px from its top: inside it, and
++		// outside it below.
++		wantColor(t, img, 230, 123, color.NRGBA{G: 0xff, A: 0xff})
++		wantColor(t, img, 222, 197, color.NRGBA{})
++	}
++}
 diff --git a/gpu/internal/opengl/opengl.go b/gpu/internal/opengl/opengl.go
 index 43f4b5b..6b02fb1 100644
 --- a/gpu/internal/opengl/opengl.go
@@ -1961,10 +2030,10 @@ index 3470263..6e2e07b 100644
  
 diff --git a/gpu/retain.go b/gpu/retain.go
 new file mode 100644
-index 0000000..cd96571
+index 0000000..e2d9887
 --- /dev/null
 +++ b/gpu/retain.go
-@@ -0,0 +1,723 @@
+@@ -0,0 +1,762 @@
 +// SPDX-License-Identifier: Unlicense OR MIT
 +
 +package gpu
@@ -1985,6 +2054,7 @@ index 0000000..cd96571
 +// decoding its ops.
 +
 +import (
++	"errors"
 +	"image"
 +	"image/color"
 +	"math"
@@ -2162,6 +2232,14 @@ index 0000000..cd96571
 +// rasterCaptures and rasterHits count the pictures made and drawn, for
 +// tests (RasterStats).
 +var rasterCaptures, rasterHits atomic.Uint64
++
++// rasterNoTextures makes every new picture's texture fail, for tests
++// (FailRasterTextures).
++var rasterNoTextures atomic.Bool
++
++// FailRasterTextures makes the raster cache's new textures fail while on,
++// as when the device is out of memory (WazzapClients patch, for tests).
++func FailRasterTextures(on bool) { rasterNoTextures.Store(on) }
 +
 +// RasterStats reports how many pictures the raster cache made and how
 +// many times it drew one instead of its content, in every renderer so far
@@ -2539,16 +2617,22 @@ index 0000000..cd96571
 +	for _, j := range s.jobs {
 +		e := j.entry
 +		if e.tex == nil {
-+			tex, err := r.ctx.NewTexture(driver.TextureFormatSRGBA, e.size.X, e.size.Y,
-+				driver.FilterNearest, driver.FilterNearest, driver.BufferBindingTexture|driver.BufferBindingFramebuffer)
++			var tex driver.Texture
++			err := errors.New("raster textures fail (FailRasterTextures)")
++			if !rasterNoTextures.Load() {
++				tex, err = r.ctx.NewTexture(driver.TextureFormatSRGBA, e.size.X, e.size.Y,
++					driver.FilterNearest, driver.FilterNearest, driver.BufferBindingTexture|driver.BufferBindingFramebuffer)
++			}
 +			if err != nil {
-+				// Out of texture memory: this frame draws nothing of it
-+				// (its ops were collected unclipped), and the frames
-+				// after it draw it as usual for a while.
++				// Out of texture memory: its ops draw as they are, cut to
++				// the part that shows (they were collected unclipped), and
++				// the frames after it draw it as usual for a while.
 +				s.bytes -= e.size.X * e.size.Y * 4
 +				delete(s.entries, j.key)
 +				s.later[j.key] = s.frame + rasterRetry
-+				ops[j.start] = imageOp{layerOps: j.end - j.start - 1}
++				for i := j.start; i < j.end; i++ {
++					clipImageOp(&ops[i], j.vis)
++				}
 +				continue
 +			}
 +			e.tex = tex
@@ -2562,6 +2646,30 @@ index 0000000..cd96571
 +		op.layerOps = j.end - j.start - 1
 +		ops[j.start] = op
 +	}
++}
++
++// clipImageOp cuts op to vis. Its material's texture coordinates and its
++// coverage's place are worked out for its clip, so they move with it.
++func clipImageOp(op *imageOp, vis image.Rectangle) {
++	old := op.clip
++	clip := old.Intersect(vis)
++	if clip.Empty() || old.Empty() {
++		op.clip = image.Rectangle{}
++		return
++	}
++	if clip == old {
++		return
++	}
++	d := clip.Min.Sub(old.Min)
++	// The new clip's unit square, in the old one's.
++	sub := f32.AffineId().
++		Scale(f32.Point{}, f32.Pt(float32(clip.Dx())/float32(old.Dx()), float32(clip.Dy())/float32(old.Dy()))).
++		Offset(f32.Pt(float32(d.X)/float32(old.Dx()), float32(d.Y)/float32(old.Dy())))
++	op.material.uvTrans = op.material.uvTrans.Mul(sub)
++	if op.clipType != clipTypeNone {
++		op.place.Pos = op.place.Pos.Add(d)
++	}
++	op.clip = clip
 +}
 +
 +// texture gives e a texture from the pool when one fits, or else room in

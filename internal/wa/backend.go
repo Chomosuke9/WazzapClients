@@ -575,10 +575,17 @@ func (b *Backend) wipeData() {
 	defer b.labelMu.Unlock()
 	b.labelGen++
 	b.labels = nil // member tags (labels.go)
+	// Sticker reactions held for a send under way don't come back into
+	// the wiped store (stickerreact.go).
+	b.reactHolds.dropAll()
+	// Under prefMu with the preferences kept in memory, so no read
+	// between the wipe and forgetting them keeps a wiped one.
+	b.prefMu.Lock()
 	if err := b.store.wipe(b.ctx, keep...); err != nil {
 		b.log.Errorf("wipe message store: %v", err)
 	}
-	b.forgetPrefs()
+	clear(b.prefs)
+	b.prefMu.Unlock()
 	b.cleanSnippetMedia()
 	_ = os.RemoveAll(b.themeDir())
 }

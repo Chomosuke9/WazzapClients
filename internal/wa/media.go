@@ -441,6 +441,7 @@ func (b *Backend) download(ctx context.Context, chatID, msgID string) {
 	var get func() ([]byte, error)
 	var sticker *waE2E.StickerMessage
 	var answer *reupload // a media retry's new path, being tried
+	var failed string    // the link it stands in for
 	switch media {
 	case model.MediaImage:
 		m := &waE2E.ImageMessage{}
@@ -450,6 +451,7 @@ func (b *Backend) download(ctx context.Context, chatID, msgID string) {
 		sticker = &waE2E.StickerMessage{}
 		err = proto.Unmarshal(blob, sticker)
 		if a := b.rmr.answerFor(key); err == nil && a != nil {
+			failed = sticker.GetDirectPath()
 			switch {
 			case bytes.Equal(sticker.GetFileEncSHA256(), a.enc):
 				// The phone uploaded it again (onMediaRetry): try its new path.
@@ -550,7 +552,7 @@ func (b *Backend) download(ctx context.Context, chatID, msgID string) {
 	}
 	if answer != nil {
 		b.rmr.dropAnswer(key, answer)
-		b.keepAnswer(ctx, answer)
+		b.keepAnswer(ctx, answer, failed)
 	}
 	b.emit(model.MediaEvent{ChatID: chatID, MsgID: msgID})
 }

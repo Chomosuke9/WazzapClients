@@ -111,7 +111,7 @@ func TestRetryAnswerKept(t *testing.T) {
 	if b.rmr.answerFor(key) != nil {
 		t.Fatal("the answer was kept after a download worked with it")
 	}
-	b.keepAnswer(b.ctx, a)
+	b.keepAnswer(b.ctx, a, "/v/old")
 	if got := path(); got != "/v/new" {
 		t.Fatalf("path after a download worked = %q", got)
 	}
@@ -130,7 +130,7 @@ func TestRetryAnswerCopyKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.keepAnswer(b.ctx, &reupload{chat: "g@g.us", id: "m1", key: []byte("copy-key"), enc: []byte("copy-enc"),
-		sticker: hash, path: "/v/new"})
+		sticker: hash, path: "/v/new"}, "/v/old")
 	blob, err := b.store.stickerBlob(b.ctx, hash)
 	var s waE2E.StickerMessage
 	if err != nil || proto.Unmarshal(blob, &s) != nil {
@@ -158,14 +158,25 @@ func TestRetryAnswerKeepsNewerLink(t *testing.T) {
 	if err := b.store.putSticker(b.ctx, b.db, hash, newer, 1, 0); err != nil {
 		t.Fatal(err)
 	}
-	b.keepAnswer(b.ctx, &reupload{chat: "g@g.us", id: "m1", key: []byte("copy-key"), enc: []byte("copy-enc"),
-		sticker: hash, path: link(14 * 24 * time.Hour)})
-	blob, err := b.store.stickerBlob(b.ctx, hash)
-	var s waE2E.StickerMessage
-	if err != nil || proto.Unmarshal(blob, &s) != nil {
-		t.Fatal(err)
+	answer := &reupload{chat: "g@g.us", id: "m1", key: []byte("copy-key"), enc: []byte("copy-enc"),
+		sticker: hash, path: link(14 * 24 * time.Hour)}
+	stored := func() *waE2E.StickerMessage {
+		t.Helper()
+		blob, err := b.store.stickerBlob(b.ctx, hash)
+		var s waE2E.StickerMessage
+		if err != nil || proto.Unmarshal(blob, &s) != nil {
+			t.Fatal(err)
+		}
+		return &s
 	}
-	if s.GetDirectPath() != link(30*24*time.Hour) || string(s.GetMediaKey()) != "synced-key" {
-		t.Fatalf("the newer link was replaced: %v", &s)
+	b.keepAnswer(b.ctx, answer, link(time.Hour)) // the link that failed was another
+	if s := stored(); s.GetDirectPath() != link(30*24*time.Hour) || string(s.GetMediaKey()) != "synced-key" {
+		t.Fatalf("the newer link was replaced: %v", s)
+	}
+	// The link that failed (a 404) is replaced, however long it would
+	// have lasted.
+	b.keepAnswer(b.ctx, answer, link(30*24*time.Hour))
+	if s := stored(); s.GetDirectPath() != link(14*24*time.Hour) || string(s.GetMediaKey()) != "copy-key" {
+		t.Fatalf("the failed link stayed: %v", s)
 	}
 }

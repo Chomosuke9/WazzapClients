@@ -40,9 +40,11 @@ What `gio.patch` does (marked `WazzapClients patch`):
   in. So is content that wouldn't fit in 32 MB once the pictures not
   drawn this frame go, for 30 frames before it's tried again. Textures are
   made and released only once the frame has begun, after the backend
-  saved a shared context's state. Pictures go after 120 frames unused;
+  saved a shared context's state; content whose texture can't be made then
+  draws as it is that frame, each draw cut to what shows. Pictures go after 120 frames unused;
   recordings that can't be pictures are forgotten the same way.
-  `gpu.RasterStats` counts the pictures made and drawn, for tests. Content a capture lets go of (that, or
+  `gpu.RasterStats` counts the pictures made and drawn, and
+  `gpu.FailRasterTextures` makes new textures fail, for tests. Content a capture lets go of (that, or
   content that doesn't show) takes the path cache entries its paths made
   with it (`dropPaths`, `opCache.forget` in `gpu/caches.go`): the next path
   with the same key (an avatar's circle, a label's text) otherwise drew its

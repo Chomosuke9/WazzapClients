@@ -1417,16 +1417,23 @@ func (b *Backend) forgetPrefs() {
 	b.prefMu.Unlock()
 }
 
-func (b *Backend) SetPref(key, value string) {
+// storePref writes a preference and the copy kept in memory together,
+// under prefMu, so no read in between sees the old value kept. After a
+// failed write what's in the database stands: the next read reads it.
+func (b *Backend) storePref(ctx context.Context, key, value string) error {
 	b.prefMu.Lock()
-	err := b.store.setMetaValue(b.ctx, "pref:"+key, value)
+	defer b.prefMu.Unlock()
+	err := b.store.setMetaValue(ctx, "pref:"+key, value)
 	if err != nil {
-		// What's in the database stands: the next read reads it again.
 		delete(b.prefs, key)
 	} else if b.prefs != nil {
 		b.prefs[key] = value
 	}
-	b.prefMu.Unlock()
+	return err
+}
+
+func (b *Backend) SetPref(key, value string) {
+	err := b.storePref(b.ctx, key, value)
 	if err != nil {
 		b.log.Warnf("save pref %s: %v", key, err)
 		b.emit(model.NoticeEvent{Text: "Couldn't save the setting."})

@@ -269,8 +269,9 @@ func (b *Backend) onMediaRetry(e *events.MediaRetry) {
 
 // keepAnswer stores the new direct path of answer a, whose file just
 // downloaded with it: in its chat message's payload and, for a synced
-// sticker, in wz_stickers.
-func (b *Backend) keepAnswer(ctx context.Context, a *reupload) {
+// sticker, in wz_stickers, in place of failed, the link whose download
+// failed.
+func (b *Backend) keepAnswer(ctx context.Context, a *reupload, failed string) {
 	var raw []byte
 	if b.db.QueryRowContext(ctx, `SELECT raw_payload FROM wz_messages WHERE chat = ? AND id = ?`, a.chat, a.id).Scan(&raw) == nil {
 		var pm waE2E.Message
@@ -284,12 +285,13 @@ func (b *Backend) keepAnswer(ctx context.Context, a *reupload) {
 		if blob, err := b.store.stickerBlob(ctx, a.sticker); err == nil {
 			var s waE2E.StickerMessage
 			// A send or sync may have given it a link that works and lasts
-			// longer while the download ran: that one stays.
+			// longer while the download ran: that one stays. The failed
+			// link never does, however long it would have lasted.
 			cur := int64(0)
 			if proto.Unmarshal(blob, &s) == nil {
 				cur = linkExpiry(s.GetDirectPath())
 			}
-			newer := cur > linkExpiry(a.path) && cur > b.now().Unix()
+			newer := s.GetDirectPath() != failed && cur > linkExpiry(a.path) && cur > b.now().Unix()
 			if len(a.enc) > 0 && len(blob) > 0 && !newer && proto.Unmarshal(blob, &s) == nil {
 				if !bytes.Equal(s.GetFileEncSHA256(), a.enc) {
 					// The chat copy asked about has the same file under

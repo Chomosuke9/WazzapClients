@@ -143,39 +143,80 @@ func (s *msgStore) setStickerReactPayload(ctx context.Context, chat, sid string,
 }
 
 // reactHolds are sticker reactions of yours taken out to make room for
-// one still being sent. They come back if it fails, unless they were taken
-// back meanwhile (deleted for everyone from another device) or were never
-// sent themselves.
+// one still being sent. They come back if it fails, as they were last (a
+// held one being sent itself gets its payload once it's sent), unless
+// they were taken back meanwhile (deleted for everyone from another
+// device), were never sent themselves, or the account was wiped.
 type reactHolds struct {
-	mu   sync.Mutex
-	gone map[string]bool // by chat/sid: held, and whether it was taken back since
+	mu sync.Mutex
+	m  map[string]*heldReact // by chat/sid
 }
 
+type heldReact struct {
+	r    stickerReact
+	ok   bool // r was taken out
+	gone bool // taken back since
+}
+
+// hold holds key from now on: hold it before taking it out, so a revoke
+// that comes meanwhile finds the hold.
 func (h *reactHolds) hold(key string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.gone == nil {
-		h.gone = map[string]bool{}
+	if h.m == nil {
+		h.m = map[string]*heldReact{}
 	}
-	h.gone[key] = false
+	h.m[key] = &heldReact{}
+}
+
+// took gives key's hold the reaction taken out.
+func (h *reactHolds) took(key string, r stickerReact) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if x := h.m[key]; x != nil {
+		x.r, x.ok = r, true
+	}
 }
 
 // takenBack notes that key went for good, if it's held.
 func (h *reactHolds) takenBack(key string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if _, ok := h.gone[key]; ok {
-		h.gone[key] = true
+	if x := h.m[key]; x != nil {
+		x.gone = true
 	}
 }
 
-// release ends key's hold and reports whether it may come back.
-func (h *reactHolds) release(key string) bool {
+// payload gives key, if it's held, the payload it was sent with.
+func (h *reactHolds) payload(key string, p []byte) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	gone, ok := h.gone[key]
-	delete(h.gone, key)
-	return ok && !gone
+	if x := h.m[key]; x != nil {
+		x.r.payload = p
+	}
+}
+
+// release ends key's hold, and puts it back with put if it may come back.
+// put runs under the holds' lock, so a wipe (dropAll) comes before or
+// after it whole.
+func (h *reactHolds) release(key string, put func(stickerReact)) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	x := h.m[key]
+	delete(h.m, key)
+	if x != nil && x.ok && !x.gone && put != nil {
+		put(x.r)
+	}
+}
+
+// dropAll notes that every held reaction went: the account's data is
+// being wiped.
+func (h *reactHolds) dropAll() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, x := range h.m {
+		x.gone = true
+	}
 }
 
 // takeStickerReact removes the sticker reaction sid and returns it, to be
@@ -349,11 +390,15 @@ func (b *Backend) ReactSticker(m *model.Message, sticker *model.Message) {
 	}
 	// They leave the list at once, but come back if this one doesn't go:
 	// everyone else still has them.
-	var dropped []stickerReact
+	var dropped []string
 	for _, sid := range old {
+		key := chat + "/" + sid
+		b.reactHolds.hold(key)
 		if r, ok := b.store.takeStickerReact(ctx, chat, sid); ok {
-			b.reactHolds.hold(chat + "/" + sid)
-			dropped = append(dropped, r)
+			b.reactHolds.took(key, r)
+			dropped = append(dropped, key)
+		} else {
+			b.reactHolds.release(key, nil)
 		}
 	}
 	// The picture is already on disk: the reaction shows it at once.
@@ -368,8 +413,13 @@ func (b *Backend) ReactSticker(m *model.Message, sticker *model.Message) {
 		if data != nil {
 			err = b.uploadSticker(ctx, cli, e, data)
 		}
+		setPayload := func() {
+			p := marshal(msg)
+			b.store.setStickerReactPayload(ctx, chat, r.sid, p)
+			b.reactHolds.payload(chat+"/"+r.sid, p) // if another holds it
+		}
 		if err == nil {
-			b.store.setStickerReactPayload(ctx, chat, r.sid, marshal(msg))
+			setPayload()
 			_, err = b.sendMessage(ctx, cli, jid, msg, whatsmeow.SendRequestExtra{ID: r.sid})
 		}
 		if err != nil {
@@ -378,18 +428,18 @@ func (b *Backend) ReactSticker(m *model.Message, sticker *model.Message) {
 			// Never sent: if another reaction took it out meanwhile, it
 			// mustn't come back with that one's.
 			b.reactHolds.takenBack(chat + "/" + r.sid)
-			for _, o := range dropped {
-				if b.reactHolds.release(chat + "/" + o.sid) {
+			for _, key := range dropped {
+				b.reactHolds.release(key, func(o stickerReact) {
 					_ = b.store.putStickerReact(ctx, b.db, chat, m.ID, o)
-				}
+				})
 			}
 			b.emitMessage(chat, m.ID)
 			b.emit(model.NoticeEvent{Text: "Couldn't send the reaction."})
 			return
 		}
-		b.store.setStickerReactPayload(ctx, chat, r.sid, marshal(msg)) // sending may add to it
-		for _, o := range dropped {
-			b.reactHolds.release(chat + "/" + o.sid)
+		setPayload() // sending may add to it
+		for _, key := range dropped {
+			b.reactHolds.release(key, nil)
 		}
 		b.recentSticker(marshal(e), time.Now(), chat, r.sid)
 		takeBack()
