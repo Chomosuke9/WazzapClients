@@ -1,6 +1,9 @@
 package wa
 
 import (
+	"fmt"
+	"runtime"
+	"sync"
 	"testing"
 	"time"
 
@@ -133,5 +136,48 @@ func TestReactHolds(t *testing.T) {
 	h.release(b.ctx, s, take(p, r.sid, gen), true)
 	if payload(r.sid) != "<none>" {
 		t.Error("a reaction taken out by a send begun before a wipe came back")
+	}
+}
+
+// TestReactHoldsConcurrent races a delete for everyone against a send
+// taking the reaction out and its failure putting it back. Whichever
+// comes first, at whatever step, the deleted reaction must end up gone.
+func TestReactHoldsConcurrent(t *testing.T) {
+	b := testBackend(t)
+	h, s := &b.reactHolds, &b.store
+	const chat, parent = "g@g.us", "m1"
+	m := &model.Message{ID: parent, ChatID: chat, Kind: model.KindText, Text: "hi", Time: time.Unix(1_800_000_000, 0)}
+	if err := s.putMessage(b.ctx, b.db, storedMsg{Message: m, rawPayload: marshal(&waE2E.Message{Conversation: proto.String("hi")})}); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 200 {
+		sid := fmt.Sprintf("s%d", i)
+		if err := s.putStickerReact(b.ctx, b.db, chat, parent, stickerReact{sid: sid, who: meVoter, ts: 1, payload: []byte("p")}); err != nil {
+			t.Fatal(err)
+		}
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() { // a send that takes it out, then fails
+			defer wg.Done()
+			<-start
+			if key, ok := h.take(b.ctx, s, chat, parent, sid, h.generation()); ok {
+				runtime.Gosched()
+				h.release(b.ctx, s, key, true)
+			}
+		}()
+		go func() { // the delete for everyone
+			defer wg.Done()
+			<-start
+			if i%2 == 1 {
+				runtime.Gosched()
+			}
+			b.revoke(b.ctx, chat, parsed{target: sid, msg: storedMsg{Message: &model.Message{ChatID: chat, ID: "rv" + sid, Time: time.Unix(1_800_000_000, 0)}}})
+		}()
+		close(start)
+		wg.Wait()
+		if _, err := s.stickerReactPayload(b.ctx, chat, sid); err == nil {
+			t.Fatalf("round %d: the deleted reaction came back", i)
+		}
 	}
 }
