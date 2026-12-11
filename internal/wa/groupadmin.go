@@ -265,14 +265,21 @@ func (b *Backend) SendNewSticker(chatID string, webp []byte, sound *model.Sticke
 	return b.sendStickerData(chatID, jid, cli, webp, sound, e, reply, wipes)
 }
 
+// sendStickerHook, set by tests, runs after sendStickerData's first check
+// of the account, where a wipe may come.
+var sendStickerHook func()
+
 // sendStickerData uploads a sticker's file and sends it, e saying what it
 // is (its type and size); the upload fills in where it is. sound is the
-// sound it plays, or nil; a channel's sticker has none.
-// wipes is the count of wipes from before the file was read: after one,
-// nothing of it is stored or sent.
+// sound it plays, or nil; a channel's sticker has none. wipes is the count
+// of wipes from before the file was read: after one, nothing of it is
+// stored or sent.
 func (b *Backend) sendStickerData(chatID string, jid types.JID, cli *whatsmeow.Client, webp []byte, sound *model.StickerSound, e *waE2E.StickerMessage, reply *model.Message, wipes uint64) *model.Message {
 	if b.wipes.Load() != wipes {
 		return nil
+	}
+	if sendStickerHook != nil {
+		sendStickerHook() // tests: a wipe from here on
 	}
 	if isChannel(jid) {
 		sound = nil
@@ -288,18 +295,23 @@ func (b *Backend) sendStickerData(chatID string, jid types.JID, cli *whatsmeow.C
 	}
 	msg := wrapSound(&waE2E.Message{StickerMessage: e})
 	sm := storedMsg{Message: m, rawPayload: marshal(msg)}
-	// Keep the picture, so it shows at once and without a download.
-	up := upload{data: webp, w: 512, h: 512}
-	up.keep(b.mediaPath(chatID, m.ID))
-	if sound != nil {
-		keepSound(sound.Ogg, b.soundPath(chatID, m.ID))
-	}
 	ctx := b.ctx
-	if err := b.store.ensureChat(ctx, b.db, chatID, jid.Server == types.GroupServer, ""); err != nil {
-		b.log.Errorf("store chat %s: %v", chatID, err)
-	}
-	if err := b.store.putMessage(ctx, b.db, sm); err != nil {
-		b.log.Errorf("store outgoing sticker: %v", err)
+	// Written whole before a wipe, or not at all after one.
+	if !b.sameAccount(wipes, func() {
+		// Keep the picture, so it shows at once and without a download.
+		up := upload{data: webp, w: 512, h: 512}
+		up.keep(b.mediaPath(chatID, m.ID))
+		if sound != nil {
+			keepSound(sound.Ogg, b.soundPath(chatID, m.ID))
+		}
+		if err := b.store.ensureChat(ctx, b.db, chatID, jid.Server == types.GroupServer, ""); err != nil {
+			b.log.Errorf("store chat %s: %v", chatID, err)
+		}
+		if err := b.store.putMessage(ctx, b.db, sm); err != nil {
+			b.log.Errorf("store outgoing sticker: %v", err)
+		}
+	}) {
+		return nil
 	}
 	b.emitChat(chatID)
 	go func() {

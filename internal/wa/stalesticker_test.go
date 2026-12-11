@@ -12,6 +12,7 @@ import (
 
 	"github.com/polymorfa/hypermeow"
 	"github.com/polymorfa/hypermeow/proto/waE2E"
+	"github.com/polymorfa/hypermeow/types"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/chomosuke9/wazzapclients/internal/model"
@@ -493,5 +494,27 @@ func TestRetryAnswerKeepsLinkSetMeanwhile(t *testing.T) {
 	}
 	if s.GetDirectPath() != link(30*24*time.Hour) {
 		t.Errorf("the link set meanwhile was replaced: %q", s.GetDirectPath())
+	}
+}
+
+// TestSendStickerWipedMidway checks that a wipe coming right after
+// sendStickerData's first check of the account leaves nothing of the
+// sticker: no file, no pending message. Without it the send goes on.
+func TestSendStickerWipedMidway(t *testing.T) {
+	b := testBackend(t)
+	defer func() { sendStickerHook = nil }()
+	sendStickerHook = b.wipeData
+	const chat = "g@g.us"
+	jid, _ := types.ParseJID(chat)
+	e := &waE2E.StickerMessage{Mimetype: proto.String("image/webp")}
+	if m := b.sendStickerData(chat, jid, nil, []byte("the old account's sticker"), nil, e, nil, b.wipes.Load()); m != nil {
+		t.Fatalf("a send wiped midway went on: %+v", m)
+	}
+	var n int
+	if err := b.db.QueryRow(`SELECT COUNT(*) FROM wz_messages WHERE chat = ?`, chat).Scan(&n); err != nil || n != 0 {
+		t.Errorf("%d pending messages left (err %v)", n, err)
+	}
+	if _, err := os.Stat(filepath.Join(b.dataDir, "media")); err == nil {
+		t.Error("the wiped media folder was made again")
 	}
 }
