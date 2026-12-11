@@ -1,6 +1,7 @@
 package wa
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -243,5 +244,75 @@ func TestRetryAnswerStoreFails(t *testing.T) {
 	_ = b.db.Close()
 	if err := b.keepAnswer(b.ctx, a, "/v/old"); err == nil {
 		t.Error("a store that failed reported nothing")
+	}
+}
+
+// TestRetryAnswerTimeoutThenWorks follows a chat sticker through a media
+// retry answer whose download times out, the same sticker's file kept
+// here showing meanwhile, and a later download of the answer that works
+// and stores its link.
+func TestRetryAnswerTimeoutThenWorks(t *testing.T) {
+	b := testBackend(t)
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	b.clock = func() time.Time { return now }
+	b.downloads = newFetcher() // not run: what's queued stays queued
+	const chat, id = "g@g.us", "m1"
+	key := chat + "/" + id
+	data := []byte("the sticker's file")
+	sum := sha256.Sum256(data)
+	enc := []byte("enc")
+	st := &waE2E.StickerMessage{FileSHA256: sum[:], FileEncSHA256: enc, MediaKey: []byte("k"), DirectPath: proto.String("/v/old")}
+	m := &model.Message{ID: id, ChatID: chat, Kind: model.KindSticker, Media: model.MediaSticker}
+	if err := b.store.putMessage(b.ctx, b.db, storedMsg{Message: m, rawPayload: marshal(&waE2E.Message{StickerMessage: st})}); err != nil {
+		t.Fatal(err)
+	}
+	kept := b.mediaPath(stickerChat, hex.EncodeToString(sum[:]))
+	_ = os.MkdirAll(filepath.Dir(kept), 0o700)
+	if err := os.WriteFile(kept, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	queued := func() bool {
+		b.downloads.mu.Lock()
+		defer b.downloads.mu.Unlock()
+		return b.downloads.pending[key]
+	}
+	storedPath := func() string {
+		_, blob, err := b.store.mediaBlob(b.ctx, chat, id)
+		var s waE2E.StickerMessage
+		if err != nil || proto.Unmarshal(blob, &s) != nil {
+			t.Fatal(err)
+		}
+		return s.GetDirectPath()
+	}
+
+	// The phone answers; the download of its link times out.
+	b.rmr.answer(key, &reupload{chat: chat, id: id, key: []byte("k"), enc: enc}, "/v/new")
+	a := b.rmr.answerFor(key)
+	tried := proto.Clone(st).(*waE2E.StickerMessage)
+	tried.DirectPath = proto.String(a.path)
+	b.downloaded(b.ctx, nil, chat, id, key, tried, a, "/v/old", nil, context.DeadlineExceeded)
+	if got := string(b.MediaData(chat, id)); got != string(data) {
+		t.Fatalf("the kept file doesn't show: %q", got)
+	}
+	if queued() || storedPath() != "/v/old" || b.rmr.answerFor(key) != a {
+		t.Fatalf("queued %v, link %q, answer kept %v", queued(), storedPath(), b.rmr.answerFor(key) == a)
+	}
+
+	// A minute on, showing it tries the answer again; this time it works.
+	now = now.Add(answerRetry)
+	b.MediaData(chat, id)
+	if !queued() {
+		t.Fatal("the answer isn't tried again")
+	}
+	b.downloads.drop(key)
+	b.downloaded(b.ctx, nil, chat, id, key, tried, a, "/v/old", data, nil)
+	if got := storedPath(); got != "/v/new" {
+		t.Errorf("the working link isn't stored: %q", got)
+	}
+	if b.rmr.answerFor(key) != nil {
+		t.Error("the answer is kept after it was stored")
+	}
+	if got := string(b.MediaData(chat, id)); got != string(data) || queued() {
+		t.Errorf("file %q, queued %v after it worked", got, queued())
 	}
 }

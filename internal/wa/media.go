@@ -501,9 +501,17 @@ func (b *Backend) download(ctx context.Context, chatID, msgID string) {
 	if err != nil {
 		return
 	}
+	data, err := get()
+	b.downloaded(ctx, cli, chatID, msgID, key, sticker, answer, failed, data, err)
+}
+
+// downloaded handles what a download got: data, or the error err. sticker
+// is the sticker downloaded, if it is one, and answer the media retry
+// answer tried, in place of the link failed.
+func (b *Backend) downloaded(ctx context.Context, cli *whatsmeow.Client, chatID, msgID, key string,
+	sticker *waE2E.StickerMessage, answer *reupload, failed string, data []byte, err error) {
 	path := b.mediaPath(chatID, msgID)
 	_ = os.MkdirAll(filepath.Dir(path), 0o700)
-	data, err := get()
 	if errors.Is(err, whatsmeow.ErrInvalidMediaSHA256) && chatID == stickerChat && len(data) > 0 {
 		// A synced sticker's plaintext hash comes from its app state index,
 		// which may be missing or a different hash. The file passed its MAC
