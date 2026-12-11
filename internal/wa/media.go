@@ -639,7 +639,11 @@ var storeRetry = answerRetry
 // while, without downloading again: a timer queues it, since the sticker
 // shows meanwhile and may not be asked for again.
 func (b *Backend) storeAnswer(ctx context.Context, chatID, msgID, key string, a *reupload, failed string) {
-	if err := b.keepAnswer(ctx, a, failed); err != nil {
+	var err error
+	if !b.sameAccount(a.wipes, func() { err = b.keepAnswer(ctx, a, failed) }) {
+		return // an answer to an account logged out of since
+	}
+	if err != nil {
 		b.log.Warnf("media retry: store the new link of %s: %v", a.id, err)
 		b.rmr.retryLater(key, a, b.now().Add(answerRetry))
 		time.AfterFunc(storeRetry, func() {

@@ -471,12 +471,13 @@ func (b *Backend) sendAsyncPrep(chatID string, jid types.JID, id string, msg *wa
 // sendAsyncExtra is sendAsyncPrep for a channel's post of a file uploaded
 // under mediaHandle.
 func (b *Backend) sendAsyncExtra(chatID string, jid types.JID, id string, msg *waE2E.Message, fallbacks []*waE2E.Message, prep func(context.Context), mediaHandle string) {
-	b.sendAsyncThen(chatID, jid, id, msg, fallbacks, prep, mediaHandle, nil)
+	b.sendAsyncThen(b.client(), chatID, jid, id, msg, fallbacks, prep, mediaHandle, nil)
 }
 
-// sendAsyncThen is sendAsyncExtra that calls sent once the message went.
-func (b *Backend) sendAsyncThen(chatID string, jid types.JID, id string, msg *waE2E.Message, fallbacks []*waE2E.Message, prep func(context.Context), mediaHandle string, sent func()) {
-	cli := b.client()
+// sendAsyncThen is sendAsyncExtra through cli, the client the work began
+// with (another account may be linked by now), that calls sent once the
+// message went.
+func (b *Backend) sendAsyncThen(cli *whatsmeow.Client, chatID string, jid types.JID, id string, msg *waE2E.Message, fallbacks []*waE2E.Message, prep func(context.Context), mediaHandle string, sent func()) {
 	go func() {
 		if prep != nil {
 			prep(b.ctx)

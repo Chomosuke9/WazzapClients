@@ -100,8 +100,11 @@ type Backend struct {
 	// labelGen counts wipes (under labelMu): a tag sent before one isn't kept.
 	labelGen uint64
 	// wipes counts wipes of the account's data, for work begun before one
-	// that ends after it (a sticker's upload): it goes no further.
-	wipes atomic.Uint64
+	// that ends after it (a sticker's upload): it goes no further. A wipe
+	// holds acctMu; such work's last writes hold it shared (sameAccount),
+	// so they come wholly before a wipe or are dropped after it.
+	wipes  atomic.Uint64
+	acctMu sync.RWMutex
 
 	infoMu      sync.Mutex
 	infoFetched map[string]bool // info panels refreshed this session
@@ -563,7 +566,22 @@ func (b *Backend) resetSession() {
 // choice, which the login screen still shows, nor the app's preferences
 // (KeepPrefs), which aren't the account's to lose: the theme went back
 // to the default when an account was logged out.
+// sameAccount runs fn, the end of work begun at the wipes count wipes,
+// unless the account's data was wiped since, and reports whether it ran.
+// No wipe runs meanwhile.
+func (b *Backend) sameAccount(wipes uint64, fn func()) bool {
+	b.acctMu.RLock()
+	defer b.acctMu.RUnlock()
+	if b.wipes.Load() != wipes {
+		return false
+	}
+	fn()
+	return true
+}
+
 func (b *Backend) wipeData() {
+	b.acctMu.Lock()
+	defer b.acctMu.Unlock()
 	b.wipes.Add(1)
 	keep := []string{"pref:" + model.PrefHistorySync}
 	if app := b.keepPrefs.Load(); app != nil {

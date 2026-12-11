@@ -57,6 +57,9 @@ type reupload struct {
 	// timeout) is tried again, while its sticker shows from a file kept
 	// here meanwhile (MediaData).
 	retryAt time.Time
+	// wipes is the count of wipes when it was asked: an answer to an
+	// account logged out of since is no answer.
+	wipes uint64
 	// saved is set once its file downloaded and was saved but storing
 	// its link failed: the next try stores it without downloading again
 	// (the link may be gone by then), in place of failed.
@@ -282,7 +285,8 @@ func (b *Backend) askReupload(ctx context.Context, cli *whatsmeow.Client, chat, 
 	r.mu.Lock()
 	r.init()
 	r.tries[key]++
-	r.pending[id] = &reupload{chat: chat, id: id, key: m.GetMediaKey(), enc: m.GetFileEncSHA256(), sticker: sticker, at: b.now()}
+	r.pending[id] = &reupload{chat: chat, id: id, key: m.GetMediaKey(), enc: m.GetFileEncSHA256(), sticker: sticker, at: b.now(),
+		wipes: b.wipes.Load()}
 	r.mu.Unlock()
 	if err := cli.SendMediaRetryReceipt(ctx, info, m.GetMediaKey()); err != nil {
 		b.log.Infof("media retry %s in %s: %v", id, chat, err)
@@ -318,8 +322,8 @@ func (b *Backend) onMediaRetry(e *events.MediaRetry) {
 	n, err := whatsmeow.DecryptMediaRetryNotification(e, p.key)
 	if err != nil || n.GetResult() != waMmsRetry.MediaRetryNotification_SUCCESS || n.GetDirectPath() == "" {
 		b.log.Infof("media retry %s in %s: %v (result %v)", p.id, p.chat, err, n.GetResult())
-	} else {
-		r.answer(key, p, n.GetDirectPath())
+	} else if !b.sameAccount(p.wipes, func() { r.answer(key, p, n.GetDirectPath()) }) {
+		return // asked by an account logged out of since
 	}
 	// Downloads again: with the new path, or else the next copy or the
 	// failure marker.

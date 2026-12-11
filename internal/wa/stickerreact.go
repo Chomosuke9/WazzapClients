@@ -461,9 +461,7 @@ func (b *Backend) ReactSticker(m *model.Message, sticker *model.Message) {
 		for _, key := range dropped {
 			b.reactHolds.release(ctx, &b.store, key, false)
 		}
-		if b.wipes.Load() == wipes {
-			b.recentSticker(marshal(e), time.Now(), chat, r.sid)
-		}
+		b.sameAccount(wipes, func() { b.recentSticker(marshal(e), time.Now(), chat, r.sid) })
 		takeBack()
 	}()
 }

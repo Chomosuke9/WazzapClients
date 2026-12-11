@@ -559,7 +559,15 @@ func (b *Backend) stickerUpload(sticker *model.Message) (e *waE2E.StickerMessage
 	if oe == 0 || time.Unix(oe, 0).After(b.now().Add(staleMargin)) || len(s.GetFileSHA256()) != 32 {
 		return nil, nil, false
 	}
-	for _, path := range []string{b.mediaPath(sticker.ChatID, sticker.ID), b.mediaPath(stickerChat, hex.EncodeToString(s.GetFileSHA256()))} {
+	paths := []string{b.mediaPath(sticker.ChatID, sticker.ID)}
+	if hash := hex.EncodeToString(s.GetFileSHA256()); sticker.ChatID == stickerChat {
+		paths = append(paths, b.mediaPath(stickerChat, hash))
+	} else if _, err := b.store.stickerBlob(b.ctx, hash); err == nil {
+		// The same sticker's file, if this account knows it: files
+		// outlive a logout, the records don't (keptSticker).
+		paths = append(paths, b.mediaPath(stickerChat, hash))
+	}
+	for _, path := range paths {
 		if d, err := os.ReadFile(path); err == nil {
 			if sum := sha256.Sum256(d); bytes.Equal(sum[:], s.GetFileSHA256()) {
 				b.log.Infof("sticker %s: its link expired, uploading it again", sticker.ID)

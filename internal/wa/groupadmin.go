@@ -329,8 +329,8 @@ func (b *Backend) sendStickerData(chatID string, jid types.JID, cli *whatsmeow.C
 			return
 		}
 		if b.wipes.Load() != wipes {
-			// The account logged out meanwhile: what's linked now (another
-			// account, maybe) sends nothing of the old one's.
+			// The account logged out meanwhile: nothing of it goes on (the
+			// send below is through the client it began with, besides).
 			return
 		}
 		if err != nil {
@@ -339,11 +339,11 @@ func (b *Backend) sendStickerData(chatID string, jid types.JID, cli *whatsmeow.C
 			return
 		}
 		blob := marshal(e) // before sending, which may add to it
-		b.sendAsyncThen(chatID, jid, m.ID, msg, nil, nil, res.Handle, func() {
+		b.sendAsyncThen(cli, chatID, jid, m.ID, msg, nil, nil, res.Handle, func() {
 			// A recent sticker once it went, and only for the account
 			// that sent it.
-			if !channel && b.wipes.Load() == wipes { // a channel's copy has no key a chat could send it with
-				b.recentSticker(blob, time.Now(), chatID, m.ID)
+			if !channel { // a channel's copy has no key a chat could send it with
+				b.sameAccount(wipes, func() { b.recentSticker(blob, time.Now(), chatID, m.ID) })
 			}
 		})
 	}()
