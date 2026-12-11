@@ -355,20 +355,22 @@ func (b *Backend) MediaData(chatID, msgID string) []byte {
 	return nil
 }
 
-// queueKeptSticker looks, once a run, for the file of a chat message whose
+// queueKeptSticker looks for the file of a chat message whose
 // download failed among the stickers kept here (keptSticker): it may be a
-// sticker whose own file can't be read.
+// sticker whose own file can't be read. It looks once until another
+// synced or pack sticker's file comes (keptGen).
 func (b *Backend) queueKeptSticker(chatID, msgID string) {
 	key := chatID + "/" + msgID
+	gen := b.keptGen.Load() + 1
 	b.keptMu.Lock()
 	if b.keptTried == nil {
-		b.keptTried = make(map[string]bool)
+		b.keptTried = make(map[string]uint64)
 	}
-	tried := b.keptTried[key]
-	b.keptTried[key] = true
+	tried := b.keptTried[key] == gen
+	b.keptTried[key] = gen
 	b.keptMu.Unlock()
 	if tried {
-		return
+		return // looked for since the last sticker's file came
 	}
 	b.downloads.add(key+"#kept", func() {
 		media, blob, err := b.store.mediaBlob(b.ctx, chatID, msgID)

@@ -214,15 +214,20 @@ func (h *reactHolds) drop(ctx context.Context, s *msgStore, chat, sid string) (p
 
 // release ends key's hold, and puts its reaction back if restore is set
 // and it may come back: not deleted, no wipe since its send began, and
-// its message still there and not deleted.
-func (h *reactHolds) release(ctx context.Context, s *msgStore, key string, restore bool) {
+// its message still there and not deleted. A put back that fails keeps
+// the hold and returns its error: releasing it again tries again, the
+// guards checked anew.
+func (h *reactHolds) release(ctx context.Context, s *msgStore, key string, restore bool) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	x := h.m[key]
-	delete(h.m, key)
 	if restore && x != nil && !x.gone && x.gen == h.gen {
-		s.restoreStickerReact(ctx, x.chat, x.parent, x.r)
+		if err := s.restoreStickerReact(ctx, x.chat, x.parent, x.r); err != nil {
+			return err
+		}
 	}
+	delete(h.m, key)
+	return nil
 }
 
 // wipe runs the wipe of the account's data, after which no held reaction
@@ -239,11 +244,12 @@ func (h *reactHolds) wipe(fn func()) {
 
 // restoreStickerReact puts back a sticker reaction taken out, if its
 // message is still there and not deleted.
-func (s *msgStore) restoreStickerReact(ctx context.Context, chat, parent string, r stickerReact) {
-	_, _ = s.db.ExecContext(ctx, `INSERT INTO wz_sticker_reacts (rchat, parent, sid, who, rts, lottie, payload)
+func (s *msgStore) restoreStickerReact(ctx context.Context, chat, parent string, r stickerReact) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO wz_sticker_reacts (rchat, parent, sid, who, rts, lottie, payload)
 		SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM wz_messages WHERE chat = ? AND id = ? AND kind != ?)
 		ON CONFLICT (rchat, sid) DO NOTHING`,
 		chat, parent, r.sid, r.who, r.ts, boolInt(r.lottie), r.payload, chat, parent, int(model.KindDeleted))
+	return err
 }
 
 // takeStickerReact removes the sticker reaction sid and returns it, to be
@@ -451,7 +457,7 @@ func (b *Backend) ReactSticker(m *model.Message, sticker *model.Message) {
 			// mustn't come back with that one's.
 			b.reactHolds.drop(ctx, &b.store, chat, r.sid)
 			for _, key := range dropped {
-				b.reactHolds.release(ctx, &b.store, key, true)
+				b.restoreHeld(ctx, key, chat, m.ID)
 			}
 			b.emitMessage(chat, m.ID)
 			b.emit(model.NoticeEvent{Text: "Couldn't send the reaction."})
@@ -465,6 +471,31 @@ func (b *Backend) ReactSticker(m *model.Message, sticker *model.Message) {
 		takeBack()
 	}()
 }
+
+// restoreHeld puts back the sticker reaction held as key, to message
+// parent in chat, trying again a few times a few seconds apart while
+// that fails (a busy or full database).
+func (b *Backend) restoreHeld(ctx context.Context, key, chat, parent string) {
+	for try := 0; ; try++ {
+		err := b.reactHolds.release(ctx, &b.store, key, true)
+		if err == nil {
+			b.emitMessage(chat, parent)
+			return
+		}
+		if try == 4 || ctx.Err() != nil {
+			b.log.Warnf("put back a sticker reaction in %s: %v", chat, err)
+			b.reactHolds.release(ctx, &b.store, key, false)
+			return
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(restoreRetry):
+		}
+	}
+}
+
+// restoreRetry is how long restoreHeld waits between tries.
+var restoreRetry = 3 * time.Second
 
 // TakeBackSticker implements model.Backend.
 func (b *Backend) TakeBackSticker(m *model.Message, id string) {

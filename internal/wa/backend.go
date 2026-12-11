@@ -84,7 +84,10 @@ type Backend struct {
 	// keptTried are the chat messages whose failed media was looked for
 	// among the stickers kept here this run (queueKeptSticker).
 	keptMu    sync.Mutex
-	keptTried map[string]bool
+	keptTried map[string]uint64 // the keptGen each was looked for at, plus one
+	// keptGen counts the synced and pack stickers' files that arrived: a
+	// chat sticker looked for among them before is looked for again.
+	keptGen atomic.Uint64
 	// reactHolds are your sticker reactions waiting to come back if the
 	// one that replaced them fails (stickerreact.go).
 	reactHolds reactHolds
@@ -245,6 +248,9 @@ func (b *Backend) client() *whatsmeow.Client {
 }
 
 func (b *Backend) emit(e model.Event) {
+	if me, ok := e.(model.MediaEvent); ok && me.ChatID == stickerChat {
+		b.keptGen.Add(1) // a sticker's file kept here came (queueKeptSticker)
+	}
 	b.mu.Lock()
 	b.events = append(b.events, e)
 	notify := b.notify
@@ -612,6 +618,14 @@ func (b *Backend) wipeData() {
 	})
 	b.cleanSnippetMedia()
 	_ = os.RemoveAll(b.themeDir())
+	// The account's media files go with its messages and stickers: a
+	// file kept under a sticker's hash was found again by the next
+	// account linked here, which never had it (keptSticker,
+	// stickerUpload).
+	_ = os.RemoveAll(filepath.Join(b.dataDir, "media"))
+	b.keptMu.Lock()
+	b.keptTried = nil
+	b.keptMu.Unlock()
 }
 
 func (b *Backend) Chats() []*model.Chat {

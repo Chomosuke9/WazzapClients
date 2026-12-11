@@ -88,6 +88,18 @@ func TestKeptSticker(t *testing.T) {
 	if got := b.MediaData(old.ChatID, old.ID); got != nil {
 		t.Errorf("a file of a sticker this account doesn't know was used: %q", got)
 	}
+
+	// A pack with it added later: once a sticker's file comes, it's
+	// looked for again.
+	known(goneSum[:])
+	b.emit(model.MediaEvent{ChatID: stickerChat, MsgID: hex.EncodeToString(goneSum[:])})
+	deadline = time.Now().Add(5 * time.Second)
+	for b.MediaData(old.ChatID, old.ID) == nil {
+		if time.Now().After(deadline) {
+			t.Fatal("a sticker added after the first look wasn't looked for again")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 func pstr(s string) *string { return &s }

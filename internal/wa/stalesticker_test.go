@@ -187,9 +187,17 @@ func TestRetryAnswerKeepsNewerLink(t *testing.T) {
 func TestRetryAnswersWiped(t *testing.T) {
 	b := testBackend(t)
 	b.rmr.answer("hash", &reupload{chat: "g@g.us", id: "m1", key: []byte("k"), enc: []byte("e")}, "/v/new")
+	kept := b.mediaPath(stickerChat, "hash")
+	_ = os.MkdirAll(filepath.Dir(kept), 0o700)
+	if err := os.WriteFile(kept, []byte("a sticker"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	b.wipeData()
 	if b.rmr.answerFor("hash") != nil {
 		t.Error("an answer outlived the wipe of its account")
+	}
+	if _, err := os.Stat(kept); err == nil {
+		t.Error("the account's media files outlived its wipe")
 	}
 }
 

@@ -199,8 +199,12 @@ Gotchas already found in the pinned version (v0.10.x):
   file under other keys than the message's, which nothing can read; phones
   show them from the pack they have. A chat sticker is given the file kept
   here under its SHA-256 (an added pack's, a synced one) instead of being
-  downloaded, and one marked failed looks there once a run (`keptSticker`,
-  `internal/wa/media.go`). A media retry's new path is tried by the next
+  downloaded, and one marked failed looks there again whenever such a file
+  comes (`keptSticker`, `keptGen`, `internal/wa/media.go`), only for a
+  sticker this account knows; a wipe of the account's data (logging out)
+  removes its media files, which the next account linked here never had.
+  Work that began before a wipe and ends after it (a send's recent
+  sticker, a media retry's answer) writes through `sameAccount`. A media retry's new path is tried by the next
   download and stored only once it works (`keepAnswer`): stored with a key
   that couldn't open its file, it went on to whoever the sticker was sent
   to. It stays in memory until a download works with it or shows its file

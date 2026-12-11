@@ -181,3 +181,37 @@ func TestReactHoldsConcurrent(t *testing.T) {
 		}
 	}
 }
+
+// TestReactHoldsRestoreFails checks that a sticker reaction whose put back
+// fails stays held, and is put back by a later try.
+func TestReactHoldsRestoreFails(t *testing.T) {
+	b := testBackend(t)
+	h, s := &b.reactHolds, &b.store
+	const chat, parent = "g@g.us", "m1"
+	m := &model.Message{ID: parent, ChatID: chat, Kind: model.KindText, Text: "hi", Time: time.Unix(1_800_000_000, 0)}
+	if err := s.putMessage(b.ctx, b.db, storedMsg{Message: m, rawPayload: marshal(&waE2E.Message{Conversation: proto.String("hi")})}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.putStickerReact(b.ctx, b.db, chat, parent, stickerReact{sid: "s1", who: meVoter, ts: 1, payload: []byte("p")}); err != nil {
+		t.Fatal(err)
+	}
+	key, ok := h.take(b.ctx, s, chat, parent, "s1", h.generation())
+	if !ok {
+		t.Fatal("not taken out")
+	}
+	if _, err := b.db.Exec(`CREATE TRIGGER no_reacts BEFORE INSERT ON wz_sticker_reacts BEGIN SELECT RAISE(ABORT, 'no'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.release(b.ctx, s, key, true); err == nil {
+		t.Fatal("a put back that failed reported nothing")
+	}
+	if _, err := b.db.Exec(`DROP TRIGGER no_reacts`); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.release(b.ctx, s, key, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.stickerReactPayload(b.ctx, chat, "s1"); err != nil {
+		t.Error("the reaction wasn't put back by the later try")
+	}
+}
