@@ -200,31 +200,23 @@ func (h *reactHolds) mine(ctx context.Context, s *msgStore, chat, parent string)
 	return rs
 }
 
-// adopt makes the send op the owner of the held reaction key, which it
-// displaces: it comes back only if op's send fails too.
-func (h *reactHolds) adopt(key string, op uint64) bool {
+// displace takes your sticker reaction sid out to make room for the send
+// op, which began at the wipes count gen, and holds it: from the store,
+// or, while an earlier send's put back of it is still trying, from that
+// send (op owns it from then on, and it comes back only if op fails
+// too). In one step under the holds' lock, so a put back can't come
+// between finding it held and taking it over.
+func (h *reactHolds) displace(ctx context.Context, s *msgStore, chat, parent, sid string, gen, op uint64) (key string, ok bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	x := h.m[key]
-	if x == nil || x.gone {
-		return false
+	key = chat + "/" + sid
+	if x := h.m[key]; x != nil {
+		if x.gone {
+			return "", false
+		}
+		x.owner = op
+		return key, true
 	}
-	x.owner = op
-	return true
-}
-
-// generation returns the count of wipes, for take.
-func (h *reactHolds) generation() uint64 {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.gen
-}
-
-// take takes the sticker reaction sid out of the store and holds it,
-// for a send that began at the wipes count gen.
-func (h *reactHolds) take(ctx context.Context, s *msgStore, chat, parent, sid string, gen, op uint64) (key string, ok bool) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
 	r, ok := s.takeStickerReact(ctx, chat, sid)
 	if !ok {
 		return "", false
@@ -232,9 +224,15 @@ func (h *reactHolds) take(ctx context.Context, s *msgStore, chat, parent, sid st
 	if h.m == nil {
 		h.m = map[string]*heldReact{}
 	}
-	key = chat + "/" + sid
 	h.m[key] = &heldReact{chat: chat, parent: parent, r: r, gen: gen, owner: op}
 	return key, true
+}
+
+// generation returns the count of wipes, for take.
+func (h *reactHolds) generation() uint64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.gen
 }
 
 // setPayload gives the sticker reaction sid the payload it was sent with,
@@ -500,10 +498,7 @@ func (b *Backend) ReactSticker(m *model.Message, sticker *model.Message) {
 	// everyone else still has them.
 	var dropped []string
 	for _, sid := range old {
-		if key, ok := b.reactHolds.take(ctx, &b.store, chat, m.ID, sid, gen, op); ok {
-			dropped = append(dropped, key)
-		} else if key := chat + "/" + sid; b.reactHolds.adopt(key, op) {
-			// Held by an earlier send whose put back is still trying.
+		if key, ok := b.reactHolds.displace(ctx, &b.store, chat, m.ID, sid, gen, op); ok {
 			dropped = append(dropped, key)
 		}
 	}

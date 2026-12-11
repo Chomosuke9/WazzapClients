@@ -45,7 +45,7 @@ func TestReactHolds(t *testing.T) {
 	}
 	take := func(parent, sid string, gen uint64) string {
 		t.Helper()
-		key, ok := h.take(b.ctx, s, chat, parent, sid, gen, 0)
+		key, ok := h.displace(b.ctx, s, chat, parent, sid, gen, 0)
 		if !ok {
 			t.Fatal("not taken out")
 		}
@@ -93,7 +93,7 @@ func TestReactHolds(t *testing.T) {
 	// to put back.
 	p, r = setup()
 	revoke(r.sid)
-	if _, ok := h.take(b.ctx, s, chat, p, r.sid, h.generation(), 0); ok {
+	if _, ok := h.displace(b.ctx, s, chat, p, r.sid, h.generation(), 0); ok {
 		t.Error("a reaction deleted before it was taken out was taken")
 	}
 	h.release(b.ctx, s, chat+"/"+r.sid, true, 0)
@@ -161,7 +161,7 @@ func TestReactHoldsConcurrent(t *testing.T) {
 		go func() { // a send that takes it out, then fails
 			defer wg.Done()
 			<-start
-			if key, ok := h.take(b.ctx, s, chat, parent, sid, h.generation(), 0); ok {
+			if key, ok := h.displace(b.ctx, s, chat, parent, sid, h.generation(), 0); ok {
 				runtime.Gosched()
 				h.release(b.ctx, s, key, true, 0)
 			}
@@ -195,7 +195,7 @@ func TestReactHoldsRestoreFails(t *testing.T) {
 	if err := s.putStickerReact(b.ctx, b.db, chat, parent, stickerReact{sid: "s1", who: meVoter, ts: 1, payload: []byte("p")}); err != nil {
 		t.Fatal(err)
 	}
-	key, ok := h.take(b.ctx, s, chat, parent, "s1", h.generation(), 0)
+	key, ok := h.displace(b.ctx, s, chat, parent, "s1", h.generation(), 0)
 	if !ok {
 		t.Fatal("not taken out")
 	}
@@ -238,7 +238,7 @@ func TestReactHoldsAdopt(t *testing.T) {
 			t.Fatal(err)
 		}
 		n, mm := h.op(), h.op()
-		key, ok := h.take(b.ctx, s, chat, parent, sid, h.generation(), n)
+		key, ok := h.displace(b.ctx, s, chat, parent, sid, h.generation(), n)
 		if !ok {
 			t.Fatal("not taken out")
 		}
@@ -249,7 +249,7 @@ func TestReactHoldsAdopt(t *testing.T) {
 		if !found {
 			t.Fatal("a held reaction doesn't count as yours")
 		}
-		if !h.adopt(key, mm) {
+		if k, ok := h.displace(b.ctx, s, chat, parent, sid, h.generation(), mm); !ok || k != key {
 			t.Fatal("the newer send couldn't displace it")
 		}
 		if err := h.release(b.ctx, s, key, true, n); err != nil || present(sid) {
@@ -258,6 +258,58 @@ func TestReactHoldsAdopt(t *testing.T) {
 		_ = h.release(b.ctx, s, key, newer, mm)
 		if present(sid) != newer {
 			t.Errorf("newer send failed %v: reaction back %v", newer, present(sid))
+		}
+	}
+}
+
+// TestReactHoldsDisplaceRace races a newer send displacing a held
+// reaction against the earlier send's put back of it. Whichever comes
+// first, once the newer send went (and so took it back), the reaction
+// must be gone.
+func TestReactHoldsDisplaceRace(t *testing.T) {
+	b := testBackend(t)
+	h, s := &b.reactHolds, &b.store
+	const chat, parent = "g@g.us", "m1"
+	m := &model.Message{ID: parent, ChatID: chat, Kind: model.KindText, Text: "hi", Time: time.Unix(1_800_000_000, 0)}
+	if err := s.putMessage(b.ctx, b.db, storedMsg{Message: m, rawPayload: marshal(&waE2E.Message{Conversation: proto.String("hi")})}); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 200 {
+		sid := fmt.Sprintf("o%d", i)
+		if err := s.putStickerReact(b.ctx, b.db, chat, parent, stickerReact{sid: sid, who: meVoter, ts: 1, payload: []byte("p")}); err != nil {
+			t.Fatal(err)
+		}
+		n, mm := h.op(), h.op()
+		key, ok := h.displace(b.ctx, s, chat, parent, sid, h.generation(), n) // N's send failed: its put back retries
+		if !ok {
+			t.Fatal("not taken out")
+		}
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		var mKey string
+		var mOK bool
+		wg.Add(2)
+		go func() { // N's put back
+			defer wg.Done()
+			<-start
+			if i%2 == 1 {
+				runtime.Gosched()
+			}
+			_ = h.release(b.ctx, s, key, true, n)
+		}()
+		go func() { // M displaces it
+			defer wg.Done()
+			<-start
+			mKey, mOK = h.displace(b.ctx, s, chat, parent, sid, h.generation(), mm)
+		}()
+		close(start)
+		wg.Wait()
+		if !mOK {
+			t.Fatalf("round %d: M found nothing to displace", i)
+		}
+		_ = h.release(b.ctx, s, mKey, false, mm) // M went
+		if _, err := s.stickerReactPayload(b.ctx, chat, sid); err == nil {
+			t.Fatalf("round %d: a reaction M displaced stayed", i)
 		}
 	}
 }
