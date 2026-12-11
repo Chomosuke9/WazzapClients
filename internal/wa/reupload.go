@@ -95,6 +95,14 @@ func (r *reuploads) dropAnswer(key string, a *reupload) {
 	}
 }
 
+// reset forgets every request and answer: the account's data is being
+// wiped, and an answer's path and keys are the old account's.
+func (r *reuploads) reset() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.pending, r.tries, r.answered = nil, nil, nil
+}
+
 func (r *reuploads) init() {
 	if r.pending == nil {
 		r.pending, r.tries = map[string]*reupload{}, map[string]int{}

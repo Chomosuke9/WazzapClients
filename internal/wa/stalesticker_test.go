@@ -180,3 +180,14 @@ func TestRetryAnswerKeepsNewerLink(t *testing.T) {
 		t.Fatalf("the failed link stayed: %v", s)
 	}
 }
+
+// TestRetryAnswersWiped checks that the phone's answers about an
+// account's media go with the account's data.
+func TestRetryAnswersWiped(t *testing.T) {
+	b := testBackend(t)
+	b.rmr.answer("hash", &reupload{chat: "g@g.us", id: "m1", key: []byte("k"), enc: []byte("e")}, "/v/new")
+	b.wipeData()
+	if b.rmr.answerFor("hash") != nil {
+		t.Error("an answer outlived the wipe of its account")
+	}
+}

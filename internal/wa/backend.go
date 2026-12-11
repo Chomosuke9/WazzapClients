@@ -579,6 +579,7 @@ func (b *Backend) wipeData() {
 	// don't come back into the wiped store (stickerreact.go); under
 	// prefMu with the preferences kept in memory, so no read between the
 	// wipe and forgetting them keeps a wiped one.
+	b.rmr.reset() // the phone's answers about the old account's media
 	b.reactHolds.wipe(func() {
 		b.prefMu.Lock()
 		defer b.prefMu.Unlock()

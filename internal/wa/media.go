@@ -526,6 +526,12 @@ func (b *Backend) download(ctx context.Context, chatID, msgID string) {
 		// anything else (a timeout) the next download tries it again.
 		b.rmr.dropAnswer(key, answer)
 	}
+	if err != nil && answer != nil && chatID != stickerChat && b.keptSticker(chatID, msgID, sticker) {
+		// The answer was tried first; the same sticker's file kept here
+		// shows meanwhile. An answer still kept is tried by the next
+		// download that asks (none will, with the file here).
+		return
+	}
 	if dead && sticker != nil {
 		if chatID == stickerChat {
 			if b.askStickerReupload(ctx, cli, msgID, sticker.GetFileSHA256()) {
