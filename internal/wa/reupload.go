@@ -51,7 +51,15 @@ type reupload struct {
 	sticker  string // the synced sticker (its key in wz_stickers) it is for, or ""
 	at       time.Time
 	path     string // the new direct path, once answered
+	// retryAt is when an answer whose download failed for a while (a
+	// timeout) is tried again, while its sticker shows from a file kept
+	// here meanwhile (MediaData).
+	retryAt time.Time
 }
+
+// answerRetry is how long an answer whose download failed for a while
+// waits before it's tried again.
+const answerRetry = time.Minute
 
 // reuploads are the media retry requests of a backend.
 type reuploads struct {
@@ -92,6 +100,25 @@ func (r *reuploads) dropAnswer(key string, a *reupload) {
 	defer r.mu.Unlock()
 	if r.answered[key] == a {
 		delete(r.answered, key)
+	}
+}
+
+// due reports whether an answer is kept for the download of key and may
+// be tried again at now.
+func (r *reuploads) due(key string, now time.Time) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	a := r.answered[key]
+	return a != nil && !now.Before(a.retryAt)
+}
+
+// retryLater has a, the answer kept for key, wait until at before it's
+// tried again.
+func (r *reuploads) retryLater(key string, a *reupload, at time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.answered[key] == a {
+		a.retryAt = at
 	}
 }
 

@@ -191,3 +191,43 @@ func TestRetryAnswersWiped(t *testing.T) {
 		t.Error("an answer outlived the wipe of its account")
 	}
 }
+
+// TestRetryAnswerAgain checks that an answer whose download failed for a
+// while (a timeout) is tried again, in a while, while its sticker shows
+// from a file kept here.
+func TestRetryAnswerAgain(t *testing.T) {
+	b := testBackend(t)
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	b.clock = func() time.Time { return now }
+	b.downloads = newFetcher() // not run: what's queued stays queued
+	const chat, id = "g@g.us", "m1"
+	key := chat + "/" + id
+	path := b.mediaPath(chat, id)
+	_ = os.MkdirAll(filepath.Dir(path), 0o700)
+	if err := os.WriteFile(path, []byte("kept"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	queued := func() bool {
+		b.downloads.mu.Lock()
+		defer b.downloads.mu.Unlock()
+		return b.downloads.pending[key]
+	}
+
+	b.rmr.answer(key, &reupload{chat: chat, id: id, enc: []byte("e")}, "/v/new")
+	a := b.rmr.answerFor(key)
+	b.rmr.retryLater(key, a, now.Add(answerRetry)) // its download timed out
+	if got := string(b.MediaData(chat, id)); got != "kept" || queued() {
+		t.Fatalf("file %q, queued %v: tried again at once", got, queued())
+	}
+	now = now.Add(answerRetry)
+	if got := string(b.MediaData(chat, id)); got != "kept" || !queued() {
+		t.Fatalf("file %q, queued %v: not tried again", got, queued())
+	}
+	// Once it worked (or showed its file unreadable) it's not tried again.
+	b.downloads.drop(key)
+	b.rmr.dropAnswer(key, a)
+	b.MediaData(chat, id)
+	if queued() {
+		t.Error("tried again after it was dropped")
+	}
+}

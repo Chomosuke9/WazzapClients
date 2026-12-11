@@ -325,14 +325,20 @@ func (b *Backend) MediaData(chatID, msgID string) []byte {
 		return b.store.packTray(b.ctx, msgID)
 	}
 	path := b.mediaPath(chatID, msgID)
+	key := msgID
+	if chatID != stickerChat {
+		key = chatID + "/" + msgID
+	}
 	if data, err := os.ReadFile(path); err == nil {
+		if b.rmr.due(key, b.now()) {
+			// A kept sticker's file shows while the phone's new link,
+			// whose download failed for a while, is tried again: only
+			// once it works is the link stored, for sending it on.
+			b.queueDownload(chatID, msgID)
+		}
 		return data
 	}
 	if _, err := os.Stat(b.failedPath(chatID, msgID)); err == nil {
-		key := msgID
-		if chatID != stickerChat {
-			key = chatID + "/" + msgID
-		}
 		switch {
 		case b.rmr.answerFor(key) != nil:
 			// The phone's new path came after the marker, and a download
@@ -522,15 +528,18 @@ func (b *Backend) download(ctx context.Context, chatID, msgID string) {
 		b.log.Infof("download media %s in %s: %v", msgID, chatID, err)
 	}
 	if answer != nil && dead {
-		// Its file can't be read: trying it again won't help. After
-		// anything else (a timeout) the next download tries it again.
+		// Its file can't be read: trying it again won't help.
 		b.rmr.dropAnswer(key, answer)
+	} else if answer != nil && err != nil {
+		// After anything else (a timeout) it's tried again, in a while.
+		b.rmr.retryLater(key, answer, b.now().Add(answerRetry))
 	}
-	if err != nil && answer != nil && chatID != stickerChat && b.keptSticker(chatID, msgID, sticker) {
+	if err != nil && answer != nil && chatID != stickerChat {
 		// The answer was tried first; the same sticker's file kept here
-		// shows meanwhile. An answer still kept is tried by the next
-		// download that asks (none will, with the file here).
-		return
+		// shows meanwhile, unless it's there already (a retry).
+		if _, serr := os.Stat(path); serr == nil || b.keptSticker(chatID, msgID, sticker) {
+			return
+		}
 	}
 	if dead && sticker != nil {
 		if chatID == stickerChat {
