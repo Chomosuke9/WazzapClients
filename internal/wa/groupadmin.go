@@ -297,6 +297,7 @@ func (b *Backend) sendStickerData(chatID string, jid types.JID, cli *whatsmeow.C
 		b.log.Errorf("store outgoing sticker: %v", err)
 	}
 	b.emitChat(chatID)
+	wipes := b.wipes.Load()
 	go func() {
 		// An upload the user can stop, as sendCopy's is.
 		t := b.beginTransfer(chatID, m.ID, true)
@@ -327,16 +328,24 @@ func (b *Backend) sendStickerData(chatID string, jid types.JID, cli *whatsmeow.C
 			b.takeBack(chatID, m.ID)
 			return
 		}
+		if b.wipes.Load() != wipes {
+			// The account logged out meanwhile: what's linked now (another
+			// account, maybe) sends nothing of the old one's.
+			return
+		}
 		if err != nil {
 			b.log.Errorf("upload sticker to %s: %v", chatID, err)
 			b.sendFailed(chatID, m.ID, "Couldn't send the sticker.")
 			return
 		}
 		blob := marshal(e) // before sending, which may add to it
-		b.sendAsyncExtra(chatID, jid, m.ID, msg, nil, nil, res.Handle)
-		if !channel { // a channel's copy has no key a chat could send it with
-			b.recentSticker(blob, time.Now(), chatID, m.ID)
-		}
+		b.sendAsyncThen(chatID, jid, m.ID, msg, nil, nil, res.Handle, func() {
+			// A recent sticker once it went, and only for the account
+			// that sent it.
+			if !channel && b.wipes.Load() == wipes { // a channel's copy has no key a chat could send it with
+				b.recentSticker(blob, time.Now(), chatID, m.ID)
+			}
+		})
 	}()
 	if r, ok := b.store.message(ctx, chatID, m.ID); ok {
 		return b.resolve(ctx, r, jid.Server == types.GroupServer)

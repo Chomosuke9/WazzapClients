@@ -397,6 +397,7 @@ func (b *Backend) ReactSticker(m *model.Message, sticker *model.Message) {
 	}
 	ctx, chat := b.ctx, m.ChatID
 	gen := b.reactHolds.generation() // before anything is read: a wipe after it is seen
+	wipes := b.wipes.Load()
 	// Past the most each person keeps, your oldest go.
 	old := b.store.myStickerReacts(ctx, chat, m.ID)
 	old = old[:max(len(old)-(model.StickerReactsMax-1), 0)]
@@ -460,7 +461,9 @@ func (b *Backend) ReactSticker(m *model.Message, sticker *model.Message) {
 		for _, key := range dropped {
 			b.reactHolds.release(ctx, &b.store, key, false)
 		}
-		b.recentSticker(marshal(e), time.Now(), chat, r.sid)
+		if b.wipes.Load() == wipes {
+			b.recentSticker(marshal(e), time.Now(), chat, r.sid)
+		}
 		takeBack()
 	}()
 }

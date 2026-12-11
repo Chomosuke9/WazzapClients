@@ -471,6 +471,11 @@ func (b *Backend) sendAsyncPrep(chatID string, jid types.JID, id string, msg *wa
 // sendAsyncExtra is sendAsyncPrep for a channel's post of a file uploaded
 // under mediaHandle.
 func (b *Backend) sendAsyncExtra(chatID string, jid types.JID, id string, msg *waE2E.Message, fallbacks []*waE2E.Message, prep func(context.Context), mediaHandle string) {
+	b.sendAsyncThen(chatID, jid, id, msg, fallbacks, prep, mediaHandle, nil)
+}
+
+// sendAsyncThen is sendAsyncExtra that calls sent once the message went.
+func (b *Backend) sendAsyncThen(chatID string, jid types.JID, id string, msg *waE2E.Message, fallbacks []*waE2E.Message, prep func(context.Context), mediaHandle string, sent func()) {
 	cli := b.client()
 	go func() {
 		if prep != nil {
@@ -509,6 +514,9 @@ func (b *Backend) sendAsyncExtra(chatID string, jid types.JID, id string, msg *w
 		_ = b.store.setReceipt(b.ctx, chatID, []string{id}, r)
 		b.emit(model.ReceiptEvent{ChatID: chatID, IDs: []string{id}, Receipt: r})
 		b.serverTime(chatID, id, resp.Timestamp)
+		if sent != nil {
+			sent()
+		}
 	}()
 }
 

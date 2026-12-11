@@ -99,6 +99,9 @@ type Backend struct {
 	labels  map[string]map[string]memberLabel // group JID → member → label (labels.go)
 	// labelGen counts wipes (under labelMu): a tag sent before one isn't kept.
 	labelGen uint64
+	// wipes counts wipes of the account's data, for work begun before one
+	// that ends after it (a sticker's upload): it goes no further.
+	wipes atomic.Uint64
 
 	infoMu      sync.Mutex
 	infoFetched map[string]bool // info panels refreshed this session
@@ -561,6 +564,7 @@ func (b *Backend) resetSession() {
 // (KeepPrefs), which aren't the account's to lose: the theme went back
 // to the default when an account was logged out.
 func (b *Backend) wipeData() {
+	b.wipes.Add(1)
 	keep := []string{"pref:" + model.PrefHistorySync}
 	if app := b.keepPrefs.Load(); app != nil {
 		for _, k := range *app {
