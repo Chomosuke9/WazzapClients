@@ -45,7 +45,7 @@ func TestReactHolds(t *testing.T) {
 	}
 	take := func(parent, sid string, gen uint64) string {
 		t.Helper()
-		key, ok := h.take(b.ctx, s, chat, parent, sid, gen)
+		key, ok := h.take(b.ctx, s, chat, parent, sid, gen, 0)
 		if !ok {
 			t.Fatal("not taken out")
 		}
@@ -62,13 +62,13 @@ func TestReactHolds(t *testing.T) {
 	p, r := setup()
 	key := take(p, r.sid, h.generation())
 	h.setPayload(b.ctx, s, chat, r.sid, []byte("sent"))
-	h.release(b.ctx, s, key, true)
+	h.release(b.ctx, s, key, true, 0)
 	if got := payload(r.sid); got != "sent" {
 		t.Errorf("put back with payload %q", got)
 	}
 	// Released without restoring (the send went): it stays out.
 	p, r = setup()
-	h.release(b.ctx, s, take(p, r.sid, h.generation()), false)
+	h.release(b.ctx, s, take(p, r.sid, h.generation()), false, 0)
 	if payload(r.sid) != "<none>" {
 		t.Error("put back after the send went")
 	}
@@ -77,13 +77,13 @@ func TestReactHolds(t *testing.T) {
 	p, r = setup()
 	key = take(p, r.sid, h.generation())
 	revoke(r.sid)
-	h.release(b.ctx, s, key, true)
+	h.release(b.ctx, s, key, true, 0)
 	if payload(r.sid) != "<none>" {
 		t.Error("a reaction deleted while it was held came back")
 	}
 	// Deleted right after it's back: it goes.
 	p, r = setup()
-	h.release(b.ctx, s, take(p, r.sid, h.generation()), true)
+	h.release(b.ctx, s, take(p, r.sid, h.generation()), true, 0)
 	revoke(r.sid)
 	if payload(r.sid) != "<none>" {
 		t.Error("a reaction deleted after it came back stayed")
@@ -93,10 +93,10 @@ func TestReactHolds(t *testing.T) {
 	// to put back.
 	p, r = setup()
 	revoke(r.sid)
-	if _, ok := h.take(b.ctx, s, chat, p, r.sid, h.generation()); ok {
+	if _, ok := h.take(b.ctx, s, chat, p, r.sid, h.generation(), 0); ok {
 		t.Error("a reaction deleted before it was taken out was taken")
 	}
-	h.release(b.ctx, s, chat+"/"+r.sid, true)
+	h.release(b.ctx, s, chat+"/"+r.sid, true, 0)
 	if payload(r.sid) != "<none>" {
 		t.Error("a reaction deleted before it was taken out came back")
 	}
@@ -107,7 +107,7 @@ func TestReactHolds(t *testing.T) {
 	if err := s.deleteMessage(b.ctx, chat, p); err != nil {
 		t.Fatal(err)
 	}
-	h.release(b.ctx, s, key, true)
+	h.release(b.ctx, s, key, true, 0)
 	if payload(r.sid) != "<none>" {
 		t.Error("a reaction to a message deleted for you came back")
 	}
@@ -116,7 +116,7 @@ func TestReactHolds(t *testing.T) {
 	if err := s.markDeleted(b.ctx, chat, p, ""); err != nil {
 		t.Fatal(err)
 	}
-	h.release(b.ctx, s, key, true)
+	h.release(b.ctx, s, key, true, 0)
 	if payload(r.sid) != "<none>" {
 		t.Error("a reaction to a message deleted for everyone came back")
 	}
@@ -126,14 +126,14 @@ func TestReactHolds(t *testing.T) {
 	p, r = setup()
 	key = take(p, r.sid, h.generation())
 	h.wipe(func() {})
-	h.release(b.ctx, s, key, true)
+	h.release(b.ctx, s, key, true, 0)
 	if payload(r.sid) != "<none>" {
 		t.Error("a reaction held across a wipe came back")
 	}
 	p, r = setup()
 	gen := h.generation()
 	h.wipe(func() {})
-	h.release(b.ctx, s, take(p, r.sid, gen), true)
+	h.release(b.ctx, s, take(p, r.sid, gen), true, 0)
 	if payload(r.sid) != "<none>" {
 		t.Error("a reaction taken out by a send begun before a wipe came back")
 	}
@@ -161,9 +161,9 @@ func TestReactHoldsConcurrent(t *testing.T) {
 		go func() { // a send that takes it out, then fails
 			defer wg.Done()
 			<-start
-			if key, ok := h.take(b.ctx, s, chat, parent, sid, h.generation()); ok {
+			if key, ok := h.take(b.ctx, s, chat, parent, sid, h.generation(), 0); ok {
 				runtime.Gosched()
-				h.release(b.ctx, s, key, true)
+				h.release(b.ctx, s, key, true, 0)
 			}
 		}()
 		go func() { // the delete for everyone
@@ -195,23 +195,69 @@ func TestReactHoldsRestoreFails(t *testing.T) {
 	if err := s.putStickerReact(b.ctx, b.db, chat, parent, stickerReact{sid: "s1", who: meVoter, ts: 1, payload: []byte("p")}); err != nil {
 		t.Fatal(err)
 	}
-	key, ok := h.take(b.ctx, s, chat, parent, "s1", h.generation())
+	key, ok := h.take(b.ctx, s, chat, parent, "s1", h.generation(), 0)
 	if !ok {
 		t.Fatal("not taken out")
 	}
 	if _, err := b.db.Exec(`CREATE TRIGGER no_reacts BEFORE INSERT ON wz_sticker_reacts BEGIN SELECT RAISE(ABORT, 'no'); END`); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.release(b.ctx, s, key, true); err == nil {
+	if err := h.release(b.ctx, s, key, true, 0); err == nil {
 		t.Fatal("a put back that failed reported nothing")
 	}
 	if _, err := b.db.Exec(`DROP TRIGGER no_reacts`); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.release(b.ctx, s, key, true); err != nil {
+	if err := h.release(b.ctx, s, key, true, 0); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.stickerReactPayload(b.ctx, chat, "s1"); err != nil {
 		t.Error("the reaction wasn't put back by the later try")
+	}
+}
+
+// TestReactHoldsAdopt checks that a held reaction (its put back still
+// trying) counts as yours, and that a newer send that displaces it owns
+// it: the earlier send's put back no longer brings it back, and it comes
+// back only if the newer send fails too.
+func TestReactHoldsAdopt(t *testing.T) {
+	b := testBackend(t)
+	h, s := &b.reactHolds, &b.store
+	const chat, parent = "g@g.us", "m1"
+	m := &model.Message{ID: parent, ChatID: chat, Kind: model.KindText, Text: "hi", Time: time.Unix(1_800_000_000, 0)}
+	if err := s.putMessage(b.ctx, b.db, storedMsg{Message: m, rawPayload: marshal(&waE2E.Message{Conversation: proto.String("hi")})}); err != nil {
+		t.Fatal(err)
+	}
+	present := func(sid string) bool {
+		_, err := s.stickerReactPayload(b.ctx, chat, sid)
+		return err == nil
+	}
+	for _, newer := range []bool{true, false} { // the newer send fails, or goes
+		sid := fmt.Sprintf("o-%v", newer)
+		if err := s.putStickerReact(b.ctx, b.db, chat, parent, stickerReact{sid: sid, who: meVoter, ts: 1, payload: []byte("p")}); err != nil {
+			t.Fatal(err)
+		}
+		n, mm := h.op(), h.op()
+		key, ok := h.take(b.ctx, s, chat, parent, sid, h.generation(), n)
+		if !ok {
+			t.Fatal("not taken out")
+		}
+		found := false
+		for _, r := range h.mine(b.ctx, s, chat, parent) {
+			found = found || r.sid == sid
+		}
+		if !found {
+			t.Fatal("a held reaction doesn't count as yours")
+		}
+		if !h.adopt(key, mm) {
+			t.Fatal("the newer send couldn't displace it")
+		}
+		if err := h.release(b.ctx, s, key, true, n); err != nil || present(sid) {
+			t.Fatalf("the earlier send's put back brought it back (err %v)", err)
+		}
+		_ = h.release(b.ctx, s, key, newer, mm)
+		if present(sid) != newer {
+			t.Errorf("newer send failed %v: reaction back %v", newer, present(sid))
+		}
 	}
 }

@@ -399,6 +399,14 @@ func (b *Backend) keptChanged() {
 // with a link to a file encrypted under other keys than the message's
 // (Chomp and Flump's, December 2026), which no download can read.
 func (b *Backend) keptSticker(chatID, msgID string, m *waE2E.StickerMessage) bool {
+	// Read and written whole before a wipe, or after it (when there's
+	// nothing to read).
+	var ok bool
+	b.sameAccount(b.wipes.Load(), func() { ok = b.keptStickerLocked(chatID, msgID, m) })
+	return ok
+}
+
+func (b *Backend) keptStickerLocked(chatID, msgID string, m *waE2E.StickerMessage) bool {
 	sha := m.GetFileSHA256()
 	if len(sha) != 32 {
 		return false
@@ -527,17 +535,22 @@ func (b *Backend) download(ctx context.Context, chatID, msgID string) {
 	if err != nil {
 		return
 	}
+	wipes := b.wipes.Load()
 	data, err := get()
-	b.downloaded(ctx, cli, chatID, msgID, key, sticker, answer, failed, data, err)
+	b.downloaded(ctx, cli, chatID, msgID, key, sticker, answer, failed, data, err, wipes)
 }
 
 // downloaded handles what a download got: data, or the error err. sticker
 // is the sticker downloaded, if it is one, and answer the media retry
-// answer tried, in place of the link failed.
+// answer tried, in place of the link failed. wipes is the count of wipes
+// when the download began: one since drops what it got, which was the
+// old account's.
 func (b *Backend) downloaded(ctx context.Context, cli *whatsmeow.Client, chatID, msgID, key string,
-	sticker *waE2E.StickerMessage, answer *reupload, failed string, data []byte, err error) {
+	sticker *waE2E.StickerMessage, answer *reupload, failed string, data []byte, err error, wipes uint64) {
+	if b.wipes.Load() != wipes {
+		return
+	}
 	path := b.mediaPath(chatID, msgID)
-	_ = os.MkdirAll(filepath.Dir(path), 0o700)
 	if errors.Is(err, whatsmeow.ErrInvalidMediaSHA256) && chatID == stickerChat && len(data) > 0 {
 		// A synced sticker's plaintext hash comes from its app state index,
 		// which may be missing or a different hash. The file passed its MAC
@@ -545,7 +558,7 @@ func (b *Backend) downloaded(ctx context.Context, cli *whatsmeow.Client, chatID,
 		if answer != nil {
 			b.rmr.dropAnswer(key, answer)
 		}
-		b.rehashSticker(msgID, data)
+		b.sameAccount(wipes, func() { b.rehashSticker(msgID, data) })
 		return
 	}
 	// A sticker's expired link (403) is as dead as a missing file: only
@@ -556,7 +569,7 @@ func (b *Backend) downloaded(ctx context.Context, cli *whatsmeow.Client, chatID,
 			// (reupload.go): downloading it again won't help.
 			errors.Is(err, whatsmeow.ErrInvalidMediaEncSHA256) || errors.Is(err, whatsmeow.ErrInvalidMediaHMAC))
 	if err != nil {
-		b.log.Infof("download media %s in %s: %v", msgID, chatID, err)
+		b.log.Infof("download media %s: %v", msgID, err)
 	}
 	// An answer's failure is noted before anything else shows the
 	// sticker, or what shows it would ask for the answer again at once.
@@ -597,13 +610,22 @@ func (b *Backend) downloaded(ctx context.Context, cli *whatsmeow.Client, chatID,
 			if sticker != nil && chatID == stickerChat {
 				mark = []byte(sticker.GetDirectPath())
 			}
+			_ = os.MkdirAll(filepath.Dir(path), 0o700)
 			_ = os.WriteFile(b.failedPath(chatID, msgID), mark, 0o600)
 			b.emit(model.MediaEvent{ChatID: chatID, MsgID: msgID})
 		}
 		return
 	}
-	// Whole or not at all: a retry may write over a file that shows.
-	if err := writeWhole(path, data); err != nil {
+	// Whole or not at all: a retry may write over a file that shows. And
+	// only while the account is the one that began the download.
+	var werr error
+	if !b.sameAccount(wipes, func() {
+		_ = os.MkdirAll(filepath.Dir(path), 0o700)
+		werr = writeWhole(path, data)
+	}) {
+		return
+	}
+	if err := werr; err != nil {
 		b.log.Warnf("save media: %v", err)
 		if answer != nil {
 			b.rmr.retryLater(key, answer, b.now().Add(answerRetry))

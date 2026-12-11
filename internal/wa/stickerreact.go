@@ -1,6 +1,7 @@
 package wa
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"os"
@@ -154,6 +155,7 @@ func (s *msgStore) setStickerReactPayload(ctx context.Context, chat, sid string,
 // goroutines, leaves a hold and its row disagreeing.
 type reactHolds struct {
 	mu  sync.Mutex
+	ops uint64                // sends counted (op)
 	gen uint64                // wipes of the account's data
 	m   map[string]*heldReact // by chat/sid
 }
@@ -163,6 +165,52 @@ type heldReact struct {
 	r            stickerReact
 	gen          uint64 // the wipes when what took it out began
 	gone         bool   // deleted since
+	// owner is the send holding it: the one that took it out, or a newer
+	// one that displaced it while it waited to come back (adopt). Only
+	// its owner releases it.
+	owner uint64
+}
+
+// op returns a number for a send of a sticker reaction, its holds' owner.
+func (h *reactHolds) op() uint64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.ops++
+	return h.ops
+}
+
+// mine lists your sticker reactions to parent in chat, the oldest first:
+// those in the store and those held, which count as much towards the most
+// you keep (one held waits to come back).
+func (h *reactHolds) mine(ctx context.Context, s *msgStore, chat, parent string) []stickerReact {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	rs := s.myStickerReactTimes(ctx, chat, parent)
+	for _, x := range h.m {
+		if !x.gone && x.chat == chat && x.parent == parent {
+			rs = append(rs, x.r)
+		}
+	}
+	slices.SortFunc(rs, func(a, b stickerReact) int {
+		if a.ts != b.ts {
+			return cmp.Compare(a.ts, b.ts)
+		}
+		return strings.Compare(a.sid, b.sid)
+	})
+	return rs
+}
+
+// adopt makes the send op the owner of the held reaction key, which it
+// displaces: it comes back only if op's send fails too.
+func (h *reactHolds) adopt(key string, op uint64) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	x := h.m[key]
+	if x == nil || x.gone {
+		return false
+	}
+	x.owner = op
+	return true
 }
 
 // generation returns the count of wipes, for take.
@@ -174,7 +222,7 @@ func (h *reactHolds) generation() uint64 {
 
 // take takes the sticker reaction sid out of the store and holds it,
 // for a send that began at the wipes count gen.
-func (h *reactHolds) take(ctx context.Context, s *msgStore, chat, parent, sid string, gen uint64) (key string, ok bool) {
+func (h *reactHolds) take(ctx context.Context, s *msgStore, chat, parent, sid string, gen, op uint64) (key string, ok bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	r, ok := s.takeStickerReact(ctx, chat, sid)
@@ -185,7 +233,7 @@ func (h *reactHolds) take(ctx context.Context, s *msgStore, chat, parent, sid st
 		h.m = map[string]*heldReact{}
 	}
 	key = chat + "/" + sid
-	h.m[key] = &heldReact{chat: chat, parent: parent, r: r, gen: gen}
+	h.m[key] = &heldReact{chat: chat, parent: parent, r: r, gen: gen, owner: op}
 	return key, true
 }
 
@@ -217,10 +265,13 @@ func (h *reactHolds) drop(ctx context.Context, s *msgStore, chat, sid string) (p
 // its message still there and not deleted. A put back that fails keeps
 // the hold and returns its error: releasing it again tries again, the
 // guards checked anew.
-func (h *reactHolds) release(ctx context.Context, s *msgStore, key string, restore bool) error {
+func (h *reactHolds) release(ctx context.Context, s *msgStore, key string, restore bool, op uint64) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	x := h.m[key]
+	if x != nil && x.owner != op {
+		return nil // a newer send displaced it: it's that one's now
+	}
 	if restore && x != nil && !x.gone && x.gen == h.gen {
 		if err := s.restoreStickerReact(ctx, x.chat, x.parent, x.r); err != nil {
 			return err
@@ -260,6 +311,24 @@ func (s *msgStore) takeStickerReact(ctx context.Context, chat, sid string) (r st
 		RETURNING sid, who, rts, lottie, payload`, chat, sid).Scan(&r.sid, &r.who, &r.ts, &lottie, &r.payload)
 	r.lottie = lottie != 0
 	return r, err == nil
+}
+
+// myStickerReactTimes lists your sticker reactions to parent, with their
+// times.
+func (s *msgStore) myStickerReactTimes(ctx context.Context, chat, parent string) (rs []stickerReact) {
+	rows, err := s.db.QueryContext(ctx, `SELECT sid, rts FROM wz_sticker_reacts WHERE rchat = ? AND parent = ? AND who = ?`,
+		chat, parent, meVoter)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	for rows.Next() {
+		r := stickerReact{who: meVoter}
+		if rows.Scan(&r.sid, &r.ts) == nil {
+			rs = append(rs, r)
+		}
+	}
+	return rs
 }
 
 // myStickerReacts lists the sticker messages you reacted to a message
@@ -405,8 +474,12 @@ func (b *Backend) ReactSticker(m *model.Message, sticker *model.Message) {
 	gen := b.reactHolds.generation() // before anything is read: a wipe after it is seen
 	wipes := b.wipes.Load()
 	// Past the most each person keeps, your oldest go.
-	old := b.store.myStickerReacts(ctx, chat, m.ID)
-	old = old[:max(len(old)-(model.StickerReactsMax-1), 0)]
+	op := b.reactHolds.op()
+	var old []string
+	mine := b.reactHolds.mine(ctx, &b.store, chat, m.ID)
+	for _, o := range mine[:max(len(mine)-(model.StickerReactsMax-1), 0)] {
+		old = append(old, o.sid)
+	}
 	takeBack := func() {
 		for _, sid := range old {
 			b.revokeStickerReact(ctx, cli, jid, sid)
@@ -427,7 +500,10 @@ func (b *Backend) ReactSticker(m *model.Message, sticker *model.Message) {
 	// everyone else still has them.
 	var dropped []string
 	for _, sid := range old {
-		if key, ok := b.reactHolds.take(ctx, &b.store, chat, m.ID, sid, gen); ok {
+		if key, ok := b.reactHolds.take(ctx, &b.store, chat, m.ID, sid, gen, op); ok {
+			dropped = append(dropped, key)
+		} else if key := chat + "/" + sid; b.reactHolds.adopt(key, op) {
+			// Held by an earlier send whose put back is still trying.
 			dropped = append(dropped, key)
 		}
 	}
@@ -457,7 +533,7 @@ func (b *Backend) ReactSticker(m *model.Message, sticker *model.Message) {
 			// mustn't come back with that one's.
 			b.reactHolds.drop(ctx, &b.store, chat, r.sid)
 			for _, key := range dropped {
-				b.restoreHeld(ctx, key, chat, m.ID)
+				b.restoreHeld(ctx, key, chat, m.ID, op)
 			}
 			b.emitMessage(chat, m.ID)
 			b.emit(model.NoticeEvent{Text: "Couldn't send the reaction."})
@@ -465,7 +541,7 @@ func (b *Backend) ReactSticker(m *model.Message, sticker *model.Message) {
 		}
 		setPayload() // sending may add to it
 		for _, key := range dropped {
-			b.reactHolds.release(ctx, &b.store, key, false)
+			b.reactHolds.release(ctx, &b.store, key, false, op)
 		}
 		b.sameAccount(wipes, func() { b.recentSticker(marshal(e), time.Now(), chat, r.sid) })
 		takeBack()
@@ -475,16 +551,16 @@ func (b *Backend) ReactSticker(m *model.Message, sticker *model.Message) {
 // restoreHeld puts back the sticker reaction held as key, to message
 // parent in chat, trying again a few times a few seconds apart while
 // that fails (a busy or full database).
-func (b *Backend) restoreHeld(ctx context.Context, key, chat, parent string) {
+func (b *Backend) restoreHeld(ctx context.Context, key, chat, parent string, op uint64) {
 	for try := 0; ; try++ {
-		err := b.reactHolds.release(ctx, &b.store, key, true)
+		err := b.reactHolds.release(ctx, &b.store, key, true, op)
 		if err == nil {
 			b.emitMessage(chat, parent)
 			return
 		}
 		if try == 4 || ctx.Err() != nil {
 			b.log.Warnf("put back a sticker reaction in %s: %v", chat, err)
-			b.reactHolds.release(ctx, &b.store, key, false)
+			b.reactHolds.release(ctx, &b.store, key, false, op)
 			return
 		}
 		select {

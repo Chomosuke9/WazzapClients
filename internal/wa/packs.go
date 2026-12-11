@@ -331,6 +331,7 @@ func (b *Backend) unzipPack(ctx context.Context, spm *waE2E.StickerPackMessage) 
 	if cli == nil || !cli.IsConnected() {
 		return nil, errors.New("offline")
 	}
+	wipes := b.wipes.Load()
 	data, err := cli.Download(ctx, spm)
 	if errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith403) || errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith404) ||
 		errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith410) {
@@ -339,7 +340,12 @@ func (b *Backend) unzipPack(ctx context.Context, spm *waE2E.StickerPackMessage) 
 	if err != nil {
 		return nil, err
 	}
-	return b.savePackZip(ctx, spm, data)
+	// Stored whole before a wipe, or not at all after one.
+	var sp *model.StickerPack
+	if !b.sameAccount(wipes, func() { sp, err = b.savePackZip(ctx, spm, data) }) {
+		return nil, errors.New("logged out")
+	}
+	return sp, err
 }
 
 // savePackZip stores the pack spm's zip, data: its stickers' files and

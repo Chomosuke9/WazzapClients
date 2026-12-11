@@ -274,7 +274,7 @@ func TestRetryAnswerStoreFails(t *testing.T) {
 	b.Poll()
 	b.rmr.answer(hash, &reupload{chat: chat, id: id, key: []byte("k"), enc: enc, sticker: hash}, "/v/new")
 	a := b.rmr.answerFor(hash)
-	b.downloaded(b.ctx, nil, stickerChat, hash, hash, st, a, "/v/old", data, nil)
+	b.downloaded(b.ctx, nil, stickerChat, hash, hash, st, a, "/v/old", data, nil, b.wipes.Load())
 
 	chatPath := func() string {
 		_, blob, err := b.store.mediaBlob(b.ctx, chat, id)
@@ -366,7 +366,7 @@ func TestRetryAnswerTimeoutThenWorks(t *testing.T) {
 	a := b.rmr.answerFor(key)
 	tried := proto.Clone(st).(*waE2E.StickerMessage)
 	tried.DirectPath = proto.String(a.path)
-	b.downloaded(b.ctx, nil, chat, id, key, tried, a, "/v/old", nil, context.DeadlineExceeded)
+	b.downloaded(b.ctx, nil, chat, id, key, tried, a, "/v/old", nil, context.DeadlineExceeded, b.wipes.Load())
 	if got := string(b.MediaData(chat, id)); got != string(data) {
 		t.Fatalf("the kept file doesn't show: %q", got)
 	}
@@ -381,7 +381,7 @@ func TestRetryAnswerTimeoutThenWorks(t *testing.T) {
 		t.Fatal("the answer isn't tried again")
 	}
 	b.downloads.drop(key)
-	b.downloaded(b.ctx, nil, chat, id, key, tried, a, "/v/old", data, nil)
+	b.downloaded(b.ctx, nil, chat, id, key, tried, a, "/v/old", data, nil, b.wipes.Load())
 	if got := storedPath(); got != "/v/new" {
 		t.Errorf("the working link isn't stored: %q", got)
 	}
@@ -418,5 +418,18 @@ func TestRetryAnswerStoreTimer(t *testing.T) {
 			t.Fatal("the store wasn't tried again")
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// TestDownloadedAfterWipe checks that a download that ends after the
+// account's data was wiped (logged out) writes nothing of what it got.
+func TestDownloadedAfterWipe(t *testing.T) {
+	b := testBackend(t)
+	const chat, id = "g@g.us", "m1"
+	wipes := b.wipes.Load()
+	b.wipeData()
+	b.downloaded(b.ctx, nil, chat, id, chat+"/"+id, nil, nil, "", []byte("the old account's file"), nil, wipes)
+	if _, err := os.Stat(b.mediaPath(chat, id)); err == nil {
+		t.Error("a download that ended after the wipe wrote its file")
 	}
 }

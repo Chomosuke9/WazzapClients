@@ -622,10 +622,30 @@ func (b *Backend) wipeData() {
 	// file kept under a sticker's hash was found again by the next
 	// account linked here, which never had it (keptSticker,
 	// stickerUpload).
-	_ = os.RemoveAll(filepath.Join(b.dataDir, "media"))
+	b.removeMedia()
 	b.keptMu.Lock()
 	b.keptTried = nil
 	b.keptMu.Unlock()
+}
+
+// removeMedia removes the account's media files. When that fails it
+// moves the folder out of the way first, so nothing looks there again,
+// and removes it from there.
+func (b *Backend) removeMedia() {
+	dir := filepath.Join(b.dataDir, "media")
+	err := os.RemoveAll(dir)
+	if err == nil {
+		return
+	}
+	b.log.Warnf("remove the account's media: %v", err)
+	aside := fmt.Sprintf("%s.old-%d", dir, b.now().UnixNano())
+	if err := os.Rename(dir, aside); err != nil {
+		b.log.Errorf("move the account's media aside: %v", err)
+		return
+	}
+	if err := os.RemoveAll(aside); err != nil {
+		b.log.Warnf("remove the account's old media: %v", err)
+	}
 }
 
 func (b *Backend) Chats() []*model.Chat {
