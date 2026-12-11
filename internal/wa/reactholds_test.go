@@ -3,6 +3,7 @@ package wa
 import (
 	"fmt"
 	"runtime"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -311,5 +312,35 @@ func TestReactHoldsDisplaceRace(t *testing.T) {
 		if _, err := s.stickerReactPayload(b.ctx, chat, sid); err == nil {
 			t.Fatalf("round %d: a reaction M displaced stayed", i)
 		}
+	}
+}
+
+// TestTakeBackHeld checks that taking back a sticker reaction a send has
+// displaced meanwhile (held) works, and keeps it from coming back when
+// that send fails.
+func TestTakeBackHeld(t *testing.T) {
+	b := testBackend(t)
+	h, s := &b.reactHolds, &b.store
+	const chat, parent = "g@g.us", "m1"
+	m := &model.Message{ID: parent, ChatID: chat, Kind: model.KindText, Text: "hi", Time: time.Unix(1_800_000_000, 0)}
+	if err := s.putMessage(b.ctx, b.db, storedMsg{Message: m, rawPayload: marshal(&waE2E.Message{Conversation: proto.String("hi")})}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.putStickerReact(b.ctx, b.db, chat, parent, stickerReact{sid: "s1", who: meVoter, ts: 1, payload: []byte("p")}); err != nil {
+		t.Fatal(err)
+	}
+	op := h.op()
+	key, ok := h.displace(b.ctx, s, chat, parent, "s1", h.generation(), op)
+	if !ok {
+		t.Fatal("not taken out")
+	}
+	found := slices.ContainsFunc(h.mine(b.ctx, s, chat, parent), func(r stickerReact) bool { return r.sid == "s1" })
+	if !found {
+		t.Fatal("a held reaction isn't yours to take back")
+	}
+	h.drop(b.ctx, s, chat, "s1") // what TakeBackSticker does
+	_ = h.release(b.ctx, s, key, true, op)
+	if _, err := s.stickerReactPayload(b.ctx, chat, "s1"); err == nil {
+		t.Error("a reaction taken back while held came back")
 	}
 }

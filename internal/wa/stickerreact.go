@@ -476,8 +476,7 @@ func (b *Backend) ReactSticker(m *model.Message, sticker *model.Message) {
 		return
 	}
 	msg := stickerReactMessage(e, cli.BuildMessageKey(jid, b.senderOf(m), m.ID))
-	r := stickerReact{sid: cli.GenerateMessageID(), who: meVoter, ts: b.sendTime().UnixMilli(), lottie: e.GetIsLottie(),
-		payload: marshal(msg)}
+	r := stickerReact{sid: cli.GenerateMessageID(), who: meVoter, lottie: e.GetIsLottie(), payload: marshal(msg)}
 	go func() {
 		// One send to a message at a time, from choosing what it displaces
 		// to taking that back or putting it back: two at once at the most
@@ -487,7 +486,11 @@ func (b *Backend) ReactSticker(m *model.Message, sticker *model.Message) {
 		mu.Lock()
 		defer mu.Unlock()
 		op := b.reactHolds.op()
+		// Its time is taken in turn, so the newest you keep are the last
+		// sent, whatever order the sends began in.
+		r.ts = b.sendTime().UnixMilli()
 		var old, dropped []string
+		stored := false
 		if !b.sameAccount(wipes, func() {
 			// Past the most each person keeps, your oldest go.
 			mine := b.reactHolds.mine(ctx, &b.store, chat, m.ID)
@@ -496,9 +499,9 @@ func (b *Backend) ReactSticker(m *model.Message, sticker *model.Message) {
 			}
 			if err := b.store.putStickerReact(ctx, b.db, chat, m.ID, r); err != nil {
 				b.log.Errorf("store sticker reaction: %v", err)
-				old = nil
 				return
 			}
+			stored = true
 			// They leave the list at once, but come back if this one
 			// doesn't go: everyone else still has them.
 			for _, sid := range old {
@@ -514,6 +517,11 @@ func (b *Backend) ReactSticker(m *model.Message, sticker *model.Message) {
 			}
 		}) {
 			return // logged out since
+		}
+		if !stored {
+			// Not sent without its row: nothing here could take it back.
+			b.emit(model.NoticeEvent{Text: "Couldn't send the reaction."})
+			return
 		}
 		b.emitMessage(chat, m.ID)
 		err := error(nil)
@@ -584,10 +592,17 @@ var restoreRetry = 3 * time.Second
 func (b *Backend) TakeBackSticker(m *model.Message, id string) {
 	cli := b.connected()
 	jid, err := types.ParseJID(m.ChatID)
-	if cli == nil || err != nil || isChannel(jid) || !slices.Contains(b.store.myStickerReacts(b.ctx, m.ChatID, m.ID), id) {
+	if cli == nil || err != nil || isChannel(jid) {
 		return
 	}
-	b.store.dropStickerReact(b.ctx, m.ChatID, id)
+	// Yours, stored or held (displaced by a send under way).
+	mine := slices.ContainsFunc(b.reactHolds.mine(b.ctx, &b.store, m.ChatID, m.ID), func(r stickerReact) bool { return r.sid == id })
+	if !mine {
+		return
+	}
+	// Through the holds, so one a send displaced meanwhile doesn't come
+	// back if that send fails.
+	b.reactHolds.drop(b.ctx, &b.store, m.ChatID, id)
 	b.emitMessage(m.ChatID, m.ID)
 	go b.revokeStickerReact(b.ctx, cli, jid, id)
 }
