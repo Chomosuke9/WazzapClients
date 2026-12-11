@@ -91,6 +91,9 @@ type Backend struct {
 	// reactHolds are your sticker reactions waiting to come back if the
 	// one that replaced them fails (stickerreact.go).
 	reactHolds reactHolds
+	// packFetch, set by tests, downloads a sticker pack's zip in place of
+	// the client (unzipPack).
+	packFetch  func(context.Context, *waE2E.StickerPackMessage) ([]byte, error)
 	reactLocks sync.Map  // chat and message → *sync.Mutex, one send at a time (ReactSticker)
 	transfers  transfers // files uploading and downloading (transfer.go)
 	playing    sync.Map  // files being downloaded for OpenMedia and MediaFile, by path

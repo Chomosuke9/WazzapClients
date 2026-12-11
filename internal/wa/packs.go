@@ -330,11 +330,17 @@ func (b *Backend) loadPack(ctx context.Context, ref model.StickerPack, chat, id 
 // for the account as it was at the wipes count wipes, taken before spm
 // was read.
 func (b *Backend) unzipPack(ctx context.Context, spm *waE2E.StickerPackMessage, wipes uint64) (*model.StickerPack, error) {
-	cli := b.client()
-	if cli == nil || !cli.IsConnected() {
-		return nil, errors.New("offline")
+	var data []byte
+	var err error
+	if b.packFetch != nil {
+		data, err = b.packFetch(ctx, spm)
+	} else {
+		cli := b.client()
+		if cli == nil || !cli.IsConnected() {
+			return nil, errors.New("offline")
+		}
+		data, err = cli.Download(ctx, spm)
 	}
-	data, err := cli.Download(ctx, spm)
 	if errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith403) || errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith404) ||
 		errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith410) {
 		return nil, fmt.Errorf("%w: %v", errPackGone, err)

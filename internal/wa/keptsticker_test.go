@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -187,5 +188,40 @@ func TestPackWipedBeforeDownload(t *testing.T) {
 	b.refetchPackSticker(b.ctx, hash, wipes) // offline here: it would mark the sticker failed
 	if _, err := os.Stat(b.failedPath(stickerChat, hash)); err == nil {
 		t.Error("a failure marker was written after the wipe")
+	}
+}
+
+// TestLoadPackWipedMidway runs loadPack, the production path, with a wipe
+// between its read of the pack's message and the zip's download: nothing
+// of the old account's is stored. Without the wipe the pack is stored.
+func TestLoadPackWipedMidway(t *testing.T) {
+	for _, wipe := range []bool{true, false} {
+		b := testBackend(t)
+		data := []byte(fmt.Sprintf("a pack's sticker, wiped %v", wipe))
+		sum := sha256.Sum256(data)
+		hash := hex.EncodeToString(sum[:])
+		spm := packWith(t, "a.webp", data)
+		spm.DirectPath = pstr("/v/t62.15575-24/pack.enc")
+		const chat, id = "g@g.us", "pm1"
+		m := &model.Message{ID: id, ChatID: chat, Kind: model.KindText, Time: time.Unix(1_800_000_000, 0)}
+		if err := b.store.putMessage(b.ctx, b.db, storedMsg{Message: m, rawPayload: marshal(&waE2E.Message{StickerPackMessage: spm})}); err != nil {
+			t.Fatal(err)
+		}
+		zipData := packZip(t, "a.webp", data)
+		b.packFetch = func(context.Context, *waE2E.StickerPackMessage) ([]byte, error) {
+			if wipe {
+				b.wipeData() // after the message was read, before the zip came
+			}
+			return zipData, nil
+		}
+		_, err := b.loadPack(b.ctx, model.StickerPack{}, chat, id)
+		_, ferr := os.Stat(b.mediaPath(stickerChat, hash))
+		_, rerr := b.store.stickerBlob(b.ctx, hash)
+		if wipe && (err == nil || ferr == nil || rerr == nil) {
+			t.Errorf("wiped midway: err %v, file written %v, record written %v", err, ferr == nil, rerr == nil)
+		}
+		if !wipe && (err != nil || ferr != nil || rerr != nil) {
+			t.Errorf("not wiped: err %v, file %v, record %v", err, ferr, rerr)
+		}
 	}
 }
