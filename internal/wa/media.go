@@ -361,25 +361,35 @@ func (b *Backend) MediaData(chatID, msgID string) []byte {
 // synced or pack sticker's file comes (keptGen).
 func (b *Backend) queueKeptSticker(chatID, msgID string) {
 	key := chatID + "/" + msgID
-	gen := b.keptGen.Load() + 1
 	b.keptMu.Lock()
-	if b.keptTried == nil {
-		b.keptTried = make(map[string]uint64)
-	}
-	tried := b.keptTried[key] == gen
-	b.keptTried[key] = gen
+	tried := b.keptTried[key] == b.keptGen.Load()+1
 	b.keptMu.Unlock()
 	if tried {
 		return // looked for since the last sticker's file came
 	}
+	// A look already queued or under way is left to note what it saw.
 	b.downloads.add(key+"#kept", func() {
+		// The count of files come when this look began: one that comes
+		// during it makes the next ask look again.
+		gen := b.keptGen.Load() + 1
 		media, blob, err := b.store.mediaBlob(b.ctx, chatID, msgID)
 		m := &waE2E.StickerMessage{}
-		if err != nil || media != model.MediaSticker || proto.Unmarshal(blob, m) != nil {
+		if err == nil && media == model.MediaSticker && proto.Unmarshal(blob, m) == nil && b.keptSticker(chatID, msgID, m) {
 			return
 		}
-		b.keptSticker(chatID, msgID, m)
+		b.keptMu.Lock()
+		if b.keptTried == nil {
+			b.keptTried = make(map[string]uint64)
+		}
+		b.keptTried[key] = gen
+		b.keptMu.Unlock()
 	})
+}
+
+// keptChanged notes that synced or pack stickers' files or records came:
+// chat stickers that found none of theirs look again (queueKeptSticker).
+func (b *Backend) keptChanged() {
+	b.keptGen.Add(1)
 }
 
 // keptSticker gives a chat message's sticker the file of the same sticker

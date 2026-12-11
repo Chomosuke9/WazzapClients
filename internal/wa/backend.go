@@ -249,7 +249,7 @@ func (b *Backend) client() *whatsmeow.Client {
 
 func (b *Backend) emit(e model.Event) {
 	if me, ok := e.(model.MediaEvent); ok && me.ChatID == stickerChat {
-		b.keptGen.Add(1) // a sticker's file kept here came (queueKeptSticker)
+		b.keptChanged() // a sticker's file kept here came
 	}
 	b.mu.Lock()
 	b.events = append(b.events, e)

@@ -339,6 +339,12 @@ func (b *Backend) unzipPack(ctx context.Context, spm *waE2E.StickerPackMessage) 
 	if err != nil {
 		return nil, err
 	}
+	return b.savePackZip(ctx, spm, data)
+}
+
+// savePackZip stores the pack spm's zip, data: its stickers' files and
+// records.
+func (b *Backend) savePackZip(ctx context.Context, spm *waE2E.StickerPackMessage, data []byte) (*model.StickerPack, error) {
 	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
 		return nil, err
@@ -419,6 +425,7 @@ func (b *Backend) unzipPack(ctx context.Context, spm *waE2E.StickerPackMessage) 
 	if err := b.store.putPack(ctx, p, marshal(src), read(spm.GetTrayIconFileName()), stickers, b.now()); err != nil {
 		return nil, err
 	}
+	b.keptChanged() // its files and records are here: chat stickers may take them
 	sp, _, err := b.store.pack(ctx, p.ID)
 	return sp, err
 }

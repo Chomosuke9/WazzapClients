@@ -1,6 +1,8 @@
 package wa
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -89,17 +91,76 @@ func TestKeptSticker(t *testing.T) {
 		t.Errorf("a file of a sticker this account doesn't know was used: %q", got)
 	}
 
-	// A pack with it added later: once a sticker's file comes, it's
-	// looked for again.
-	known(goneSum[:])
-	b.emit(model.MediaEvent{ChatID: stickerChat, MsgID: hex.EncodeToString(goneSum[:])})
+	// A pack with it, added after the first look: the sticker is looked
+	// for again.
+	if _, err := b.savePackZip(b.ctx, packWith(t, "a.webp", gone), packZip(t, "a.webp", gone)); err != nil {
+		t.Fatal(err)
+	}
 	deadline = time.Now().Add(5 * time.Second)
 	for b.MediaData(old.ChatID, old.ID) == nil {
 		if time.Now().After(deadline) {
-			t.Fatal("a sticker added after the first look wasn't looked for again")
+			t.Fatal("a sticker of a pack added after the first look wasn't looked for again")
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+// TestKeptStickerPendingLook checks that a pack added while a chat
+// sticker's look is queued, not yet run, is seen by that look.
+func TestKeptStickerPendingLook(t *testing.T) {
+	b := testBackend(t)
+	b.downloads = newFetcher() // run below, after the pack comes
+	data := []byte("a pack's sticker")
+	sum := sha256.Sum256(data)
+	m := &model.Message{ID: "m1", ChatID: "g@g.us", Kind: model.KindSticker, Media: model.MediaSticker}
+	st := &waE2E.StickerMessage{FileSHA256: sum[:], DirectPath: pstr("/v/t62.15575-24/x.enc?oe=6B000000")}
+	if err := b.store.putMessage(b.ctx, b.db, storedMsg{Message: m, rawPayload: marshal(&waE2E.Message{StickerMessage: st})}); err != nil {
+		t.Fatal(err)
+	}
+	marker := b.failedPath(m.ChatID, m.ID)
+	_ = os.MkdirAll(filepath.Dir(marker), 0o700)
+	if err := os.WriteFile(marker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b.MediaData(m.ChatID, m.ID) // queues the look
+	if _, err := b.savePackZip(b.ctx, packWith(t, "s.webp", data), packZip(t, "s.webp", data)); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(b.ctx)
+	defer cancel()
+	go b.downloads.run(ctx, 0)
+	deadline := time.Now().Add(5 * time.Second)
+	for b.MediaData(m.ChatID, m.ID) == nil {
+		if time.Now().After(deadline) {
+			t.Fatal("the queued look missed the pack added meanwhile")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// packWith is a sticker pack message of one sticker, the file name.
+func packWith(t *testing.T, name string, data []byte) *waE2E.StickerPackMessage {
+	t.Helper()
+	return &waE2E.StickerPackMessage{StickerPackID: pstr("pack-" + name), Name: pstr("A pack"),
+		Stickers: []*waE2E.StickerPackMessage_Sticker{{FileName: pstr(name)}}}
+}
+
+// packZip is a pack's zip holding data as name.
+func packZip(t *testing.T, name string, data []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	w, err := zw.Create(name)
+	if err == nil {
+		_, err = w.Write(data)
+	}
+	if err == nil {
+		err = zw.Close()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
 }
 
 func pstr(s string) *string { return &s }
