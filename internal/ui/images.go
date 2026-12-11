@@ -505,18 +505,16 @@ func (c *imageCache) loaded() uint64 {
 }
 
 // loadedSince reports whether a picture of keys finished loading after
-// the count since.
+// the count since, or is no longer in the cache: evicted, its record of
+// finishing went with it, and a row that drew it loading must ask again.
 func (c *imageCache) loadedSince(keys []string, since uint64) bool {
 	if len(keys) == 0 {
 		return false
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.seq == since {
-		return false
-	}
 	for _, k := range keys {
-		if c.doneAt[k] > since {
+		if c.m[k] == nil || c.seq != since && c.doneAt[k] > since {
 			return true
 		}
 	}

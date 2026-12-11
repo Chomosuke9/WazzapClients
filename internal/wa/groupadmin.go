@@ -298,7 +298,9 @@ func (b *Backend) sendStickerData(chatID string, jid types.JID, cli *whatsmeow.C
 	}
 	b.emitChat(chatID)
 	go func() {
-		ctx, cancel := context.WithTimeout(b.ctx, 5*time.Minute)
+		// An upload the user can stop, as sendCopy's is.
+		t := b.beginTransfer(chatID, m.ID, true)
+		ctx, cancel := context.WithTimeout(t.context(b.ctx), 5*time.Minute)
 		defer cancel()
 		channel := isChannel(jid)
 		var res whatsmeow.UploadResponse
@@ -320,6 +322,10 @@ func (b *Backend) sendStickerData(chatID string, jid types.JID, cli *whatsmeow.C
 					uploaded(audio, res)
 				}
 			}
+		}
+		if t.end() {
+			b.takeBack(chatID, m.ID)
+			return
 		}
 		if err != nil {
 			b.log.Errorf("upload sticker to %s: %v", chatID, err)

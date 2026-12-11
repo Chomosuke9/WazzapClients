@@ -227,7 +227,13 @@ func (u *UI) layoutListRow(gtx C, i, first int, chats []*model.Chat) D {
 	dy, a, moving := o.at(c.ID)
 	if !moving {
 		sel := max(u.sidebar.openSel.of(c.ID), u.sidebar.menuSel.of(c.ID))
-		k := u.listRows.key(gtx, u, rowKey{id: c.ID, band: [2]int{int(sel * 1e4)}})
+		// Select chats moves the avatar over and shows a checkbox, and
+		// starts while the list may be scrolling.
+		pick := int(u.sidebar.pick.anim.v*1e4) * 2
+		if u.sidebar.pick.on {
+			pick++
+		}
+		k := u.listRows.key(gtx, u, rowKey{id: c.ID, band: [2]int{int(sel * 1e4), pick}})
 		d := u.listRows.row(gtx, u, k, func(gtx C) D { return u.layoutChatRow(gtx, c) })
 		o.measured(c.ID, d.Size.Y)
 		return d

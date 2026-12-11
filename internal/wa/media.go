@@ -442,10 +442,23 @@ func (b *Backend) download(ctx context.Context, chatID, msgID string) {
 	case model.MediaSticker:
 		sticker = &waE2E.StickerMessage{}
 		err = proto.Unmarshal(blob, sticker)
-		if a := b.rmr.takeAnswer(key); err == nil && a != nil && bytes.Equal(sticker.GetFileEncSHA256(), a.enc) {
-			// The phone uploaded it again (onMediaRetry): try its new path.
-			sticker.DirectPath, sticker.URL = proto.String(a.path), nil
-			answer = a
+		if a := b.rmr.answerFor(key); err == nil && a != nil {
+			switch {
+			case bytes.Equal(sticker.GetFileEncSHA256(), a.enc):
+				// The phone uploaded it again (onMediaRetry): try its new path.
+				sticker.DirectPath, sticker.URL = proto.String(a.path), nil
+				answer = a
+			case chatID == stickerChat && len(a.key) > 0:
+				// A synced sticker asks through a chat copy of its file
+				// (stickerCopies), which may be under other keys: the
+				// copy's open the phone's upload.
+				sticker = proto.Clone(sticker).(*waE2E.StickerMessage)
+				sticker.MediaKey, sticker.FileEncSHA256 = a.key, a.enc
+				sticker.DirectPath, sticker.URL = proto.String(a.path), nil
+				answer = a
+			default:
+				b.rmr.dropAnswer(key, a)
+			}
 		}
 		if err == nil && sticker.GetDirectPath() == "" && chatID == stickerChat {
 			// A sticker of a pack, which came in its zip (packs.go).
@@ -478,6 +491,9 @@ func (b *Backend) download(ctx context.Context, chatID, msgID string) {
 		// A synced sticker's plaintext hash comes from its app state index,
 		// which may be missing or a different hash. The file passed its MAC
 		// check, so file it under the hash it really has.
+		if answer != nil {
+			b.rmr.dropAnswer(key, answer)
+		}
 		b.rehashSticker(msgID, data)
 		return
 	}
@@ -493,6 +509,11 @@ func (b *Backend) download(ctx context.Context, chatID, msgID string) {
 			errors.Is(err, whatsmeow.ErrInvalidMediaEncSHA256) || errors.Is(err, whatsmeow.ErrInvalidMediaHMAC))
 	if err != nil {
 		b.log.Infof("download media %s in %s: %v", msgID, chatID, err)
+	}
+	if answer != nil && dead {
+		// Its file can't be read: trying it again won't help. After
+		// anything else (a timeout) the next download tries it again.
+		b.rmr.dropAnswer(key, answer)
 	}
 	if dead && sticker != nil {
 		if chatID == stickerChat {
@@ -521,6 +542,7 @@ func (b *Backend) download(ctx context.Context, chatID, msgID string) {
 		return
 	}
 	if answer != nil {
+		b.rmr.dropAnswer(key, answer)
 		b.keepAnswer(ctx, answer)
 	}
 	b.emit(model.MediaEvent{ChatID: chatID, MsgID: msgID})

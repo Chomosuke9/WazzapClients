@@ -30,10 +30,6 @@ import (
 // It times frames by the real clock, not gtx.Now, which moves by whole
 // refresh intervals while frames follow each other (frameClock).
 
-// fpsIdle is the longest gap between frames that still counts as one
-// frame after another: longer, the app was idle, not slow.
-const fpsIdle = 250 * time.Millisecond
-
 type fpsMeter struct {
 	on bool
 	// start is when the frame being drawn started.
@@ -54,6 +50,14 @@ type fpsMeter struct {
 
 const fpsGaps = 3000
 
+// pause notes that the window stopped drawing for a reason of its own
+// (it lost focus, was minimized or hidden): the gap until the next frame
+// isn't the app's. While the counter is on the window draws continuously,
+// so any other gap, however long, is a stall and counts in the lows.
+func (m *fpsMeter) pause() {
+	m.start = time.Time{}
+}
+
 // begin notes that a frame starts.
 func (m *fpsMeter) begin() {
 	if !m.on {
@@ -61,15 +65,13 @@ func (m *fpsMeter) begin() {
 	}
 	now := time.Now()
 	if !m.start.IsZero() {
-		if gap := now.Sub(m.start); gap <= fpsIdle {
-			ms := float64(gap) / float64(time.Millisecond)
-			if len(m.gaps) < fpsGaps {
-				m.gaps = append(m.gaps, ms)
-			} else {
-				m.gaps[m.next] = ms
-			}
-			m.next = (m.next + 1) % fpsGaps
+		ms := float64(now.Sub(m.start)) / float64(time.Millisecond)
+		if len(m.gaps) < fpsGaps {
+			m.gaps = append(m.gaps, ms)
+		} else {
+			m.gaps[m.next] = ms
 		}
+		m.next = (m.next + 1) % fpsGaps
 	}
 	m.start = now
 	cut := 0

@@ -99,12 +99,44 @@ func TestRetryAnswerKept(t *testing.T) {
 	if path() != "/v/old" {
 		t.Fatal("the answer was stored before a download tried it")
 	}
-	a := b.rmr.takeAnswer(key)
-	if a == nil || a.path != "/v/new" || b.rmr.takeAnswer(key) != nil {
-		t.Fatalf("answer = %+v, or kept for a second download", a)
+	a := b.rmr.answerFor(key)
+	if a == nil || a.path != "/v/new" {
+		t.Fatalf("answer = %+v", a)
+	}
+	// A download that timed out leaves it for the next one.
+	if b.rmr.answerFor(key) != a {
+		t.Fatal("the answer was lost before a download worked with it")
+	}
+	b.rmr.dropAnswer(key, a)
+	if b.rmr.answerFor(key) != nil {
+		t.Fatal("the answer was kept after a download worked with it")
 	}
 	b.keepAnswer(b.ctx, a)
 	if got := path(); got != "/v/new" {
 		t.Fatalf("path after a download worked = %q", got)
+	}
+}
+
+// TestRetryAnswerCopyKeys checks that a synced sticker asking through a
+// chat copy of its file under other keys takes on that copy's keys once
+// the phone's upload opened with them.
+func TestRetryAnswerCopyKeys(t *testing.T) {
+	b := testBackend(t)
+	sum := sha256.Sum256([]byte("a sticker"))
+	hash := hex.EncodeToString(sum[:])
+	own := &waE2E.StickerMessage{FileSHA256: sum[:], FileEncSHA256: []byte("synced-enc"), MediaKey: []byte("synced-key"),
+		DirectPath: proto.String("/v/old")}
+	if err := b.store.putSticker(b.ctx, b.db, hash, own, 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	b.keepAnswer(b.ctx, &reupload{chat: "g@g.us", id: "m1", key: []byte("copy-key"), enc: []byte("copy-enc"),
+		sticker: hash, path: "/v/new"})
+	blob, err := b.store.stickerBlob(b.ctx, hash)
+	var s waE2E.StickerMessage
+	if err != nil || proto.Unmarshal(blob, &s) != nil {
+		t.Fatal(err)
+	}
+	if s.GetDirectPath() != "/v/new" || string(s.GetMediaKey()) != "copy-key" || string(s.GetFileEncSHA256()) != "copy-enc" {
+		t.Fatalf("sticker = %v", &s)
 	}
 }

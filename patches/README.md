@@ -31,9 +31,16 @@ What `gio.patch` does (marked `WazzapClients patch`):
   `TypeRaster`) from a texture: on the second frame that replays the same
   recording (an `op.Ops` not reset since) its content is rendered into a
   texture, and from then on drawn as one quad at any whole-pixel offset,
-  without decoding its ops (`ops.Reader.SkipNextCall`). Content holding
-  opacity layers or deferred ops is drawn as usual. Pictures go after 120
-  frames unused, or past 32 MB. Content a capture lets go of (that, or
+  without decoding its ops (`ops.Reader.SkipNextCall`). A picture is of
+  one call's range of its `op.Ops`, and is drawn only under the paint it
+  was captured with (content may paint with the caller's color). Content
+  holding opacity layers or deferred ops, that leaves the transform
+  changed for the ops after it, or that is bigger than the device's
+  textures (or 4096 px) is drawn as usual, from the state it was called
+  in. So is content whose texture can't be made, or wouldn't fit in 32 MB
+  once the pictures not drawn this frame go: textures are made while the
+  frame is collected. Pictures go after 120 frames unused; recordings that
+  can't be pictures are forgotten the same way. Content a capture lets go of (that, or
   content that doesn't show) takes the path cache entries its paths made
   with it (`dropPaths`, `opCache.forget` in `gpu/caches.go`): the next path
   with the same key (an avatar's circle, a label's text) otherwise drew its
@@ -52,8 +59,10 @@ What `gio.patch` does (marked `WazzapClients patch`):
   interval is now set in `wlContext.Lock`: 1 as before, 0 while uncapped.
 - `io/input/router.go`: `input.Invalidations` counts the redraws asked
   for and `input.Inputs` the events other than the pointer moving or
-  scrolling; `op.Defers` counts `op.Defer`'s calls. The app's row reuse
-  (`internal/ui/rowcache.go`) reads them.
+  scrolling; `op.Defers` counts `op.Defer`'s calls (atomically: Routers
+  and Ops may be used on goroutines of their own). The app's row reuse
+  (`internal/ui/rowcache.go`) reads them. `gpu/headless/raster_test.go`
+  checks the raster cache.
 
 - `gpu/gpu.go`: the renderer clears its list of the frame's image draws
   before reusing it. Truncated, the list kept pointing past its new length

@@ -76,14 +76,23 @@ func (r *reuploads) answer(key string, p *reupload, path string) {
 	r.answered[key] = &cp
 }
 
-// takeAnswer returns and forgets the answer kept for the download of
-// key, or nil.
-func (r *reuploads) takeAnswer(key string) *reupload {
+// answerFor returns the answer kept for the download of key, or nil.
+// It stays kept until dropAnswer: a download that fails for a while (a
+// timeout, a full disk) tries it again the next time.
+func (r *reuploads) answerFor(key string) *reupload {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	p := r.answered[key]
-	delete(r.answered, key)
-	return p
+	return r.answered[key]
+}
+
+// dropAnswer forgets a, the answer kept for the download of key, once a
+// download worked with it or showed that its file can't be read.
+func (r *reuploads) dropAnswer(key string, a *reupload) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.answered[key] == a {
+		delete(r.answered, key)
+	}
 }
 
 func (r *reuploads) init() {
@@ -274,7 +283,13 @@ func (b *Backend) keepAnswer(ctx context.Context, a *reupload) {
 	if a.sticker != "" {
 		if blob, err := b.store.stickerBlob(ctx, a.sticker); err == nil {
 			var s waE2E.StickerMessage
-			if proto.Unmarshal(blob, &s) == nil && bytes.Equal(s.GetFileEncSHA256(), a.enc) {
+			if proto.Unmarshal(blob, &s) == nil && len(a.enc) > 0 {
+				if !bytes.Equal(s.GetFileEncSHA256(), a.enc) {
+					// The chat copy asked about has the same file under
+					// keys of its own (stickerCopies), which opened the
+					// phone's upload: the sticker takes them on.
+					s.MediaKey, s.FileEncSHA256 = a.key, a.enc
+				}
 				s.DirectPath, s.URL = proto.String(a.path), nil
 				if blob, err := proto.Marshal(&s); err == nil {
 					_, _ = b.db.ExecContext(ctx, `UPDATE wz_stickers SET blob = ? WHERE hash = ?`, blob, a.sticker)

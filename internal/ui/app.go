@@ -792,6 +792,7 @@ func (u *UI) markSeen() bool {
 		return false
 	}
 	c.Unread = 0
+	u.rowGen++ // its row's badge goes: not a reused row (rowcache.go)
 	u.backend.Open(c.ID)
 	u.chatRead(c.ID)
 	return true
@@ -817,6 +818,10 @@ const (
 // Layout draws one frame: custom title bar, then either the login screen or
 // nav rail | chat list | conversation.
 func (u *UI) Layout(gtx C) D {
+	if u.away {
+		// An unfocused window may be hidden, and drawn only now and then.
+		u.fps.pause()
+	}
 	u.fps.begin()
 	defer u.fps.end()
 	u.trackTrap(gtx)

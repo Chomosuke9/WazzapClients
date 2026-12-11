@@ -1397,7 +1397,11 @@ func (b *Backend) Pref(key string) string {
 	if v, ok := b.prefs[key]; ok {
 		return v
 	}
-	v := b.store.meta(b.ctx, "pref:"+key)
+	v, err := b.store.metaErr(b.ctx, "pref:"+key)
+	if err != nil {
+		// Not kept: the next read tries the database again.
+		return v
+	}
 	if b.prefs == nil {
 		b.prefs = make(map[string]string)
 	}
@@ -1415,11 +1419,19 @@ func (b *Backend) forgetPrefs() {
 
 func (b *Backend) SetPref(key, value string) {
 	b.prefMu.Lock()
-	_ = b.store.setMetaValue(b.ctx, "pref:"+key, value)
-	if b.prefs != nil {
+	err := b.store.setMetaValue(b.ctx, "pref:"+key, value)
+	if err != nil {
+		// What's in the database stands: the next read reads it again.
+		delete(b.prefs, key)
+	} else if b.prefs != nil {
 		b.prefs[key] = value
 	}
 	b.prefMu.Unlock()
+	if err != nil {
+		b.log.Warnf("save pref %s: %v", key, err)
+		b.emit(model.NoticeEvent{Text: "Couldn't save the setting."})
+		return
+	}
 	if key == model.PrefStatusSharing {
 		// Set here, it stands until your phone posts a newer update.
 		_ = b.store.setMetaValue(b.ctx, metaStatusSharingTS, strconv.FormatInt(time.Now().Unix(), 10))

@@ -347,9 +347,19 @@ func (s *msgStore) wipe(ctx context.Context, keep ...string) error {
 }
 
 func (s *msgStore) meta(ctx context.Context, key string) string {
-	var v string
-	_ = s.db.QueryRowContext(ctx, `SELECT value FROM wz_meta WHERE key = ?`, key).Scan(&v)
+	v, _ := s.metaErr(ctx, key)
 	return v
+}
+
+// metaErr is meta that tells a failed read from a key that isn't there
+// (which reads as "" without an error).
+func (s *msgStore) metaErr(ctx context.Context, key string) (string, error) {
+	var v string
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM wz_meta WHERE key = ?`, key).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return v, err
 }
 
 func (s *msgStore) setMetaValue(ctx context.Context, key, value string) error {

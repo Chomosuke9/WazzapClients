@@ -203,7 +203,10 @@ Gotchas already found in the pinned version (v0.10.x):
   `internal/wa/media.go`). A media retry's new path is tried by the next
   download and stored only once it works (`keepAnswer`): stored with a key
   that couldn't open its file, it went on to whoever the sticker was sent
-  to. A sticker whose link expires within a day (`staleMargin`) is
+  to. It stays in memory until a download works with it or shows its file
+  unreadable (a timeout tries it again), and a synced sticker that asked
+  through a chat copy under other keys opens it, and keeps it, with the
+  copy's keys. A sticker whose link expires within a day (`staleMargin`) is
   uploaded again from its file as it's sent (`stickerUpload`).
 - A sticker app's pack is a `stickerPackMessage`: a zip ("WhatsApp Sticker Pack Keys",
   mms type `sticker-pack`) of its stickers, named in the message, and the tray icon,

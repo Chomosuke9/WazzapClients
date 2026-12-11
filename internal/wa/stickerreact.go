@@ -135,6 +135,16 @@ func (s *msgStore) dropStickerReact(ctx context.Context, chat, sid string) (pare
 	return parent
 }
 
+// takeStickerReact removes the sticker reaction sid and returns it, to be
+// put back with putStickerReact.
+func (s *msgStore) takeStickerReact(ctx context.Context, chat, sid string) (r stickerReact, ok bool) {
+	var lottie int
+	err := s.db.QueryRowContext(ctx, `DELETE FROM wz_sticker_reacts WHERE rchat = ? AND sid = ?
+		RETURNING sid, who, rts, lottie, payload`, chat, sid).Scan(&r.sid, &r.who, &r.ts, &lottie, &r.payload)
+	r.lottie = lottie != 0
+	return r, err == nil
+}
+
 // myStickerReacts lists the sticker messages you reacted to a message
 // with, the oldest first.
 func (s *msgStore) myStickerReacts(ctx context.Context, chat, parent string) (sids []string) {
@@ -294,8 +304,13 @@ func (b *Backend) ReactSticker(m *model.Message, sticker *model.Message) {
 		b.log.Errorf("store sticker reaction: %v", err)
 		return
 	}
+	// They leave the list at once, but come back if this one doesn't go:
+	// everyone else still has them.
+	var dropped []stickerReact
 	for _, sid := range old {
-		b.store.dropStickerReact(ctx, chat, sid)
+		if r, ok := b.store.takeStickerReact(ctx, chat, sid); ok {
+			dropped = append(dropped, r)
+		}
 	}
 	// The picture is already on disk: the reaction shows it at once.
 	if file, err := os.ReadFile(b.mediaPath(sticker.ChatID, sticker.ID)); err == nil {
@@ -317,6 +332,9 @@ func (b *Backend) ReactSticker(m *model.Message, sticker *model.Message) {
 		if err != nil {
 			b.log.Warnf("react with a sticker in %s: %v", chat, err)
 			b.store.dropStickerReact(ctx, chat, r.sid)
+			for _, o := range dropped {
+				_ = b.store.putStickerReact(ctx, b.db, chat, m.ID, o)
+			}
 			b.emitMessage(chat, m.ID)
 			b.emit(model.NoticeEvent{Text: "Couldn't send the reaction."})
 			return

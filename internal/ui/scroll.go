@@ -132,10 +132,12 @@ func (w *wheelScroll) retarget(t time.Time, d, pxPerDp float32) {
 		return
 	}
 	// The curve's slope at its start is y1/x1 times the average speed.
-	// Faster than the curve can start, shorten it rather than overshoot.
+	// Faster than the curve can start, shorten it rather than overshoot:
+	// either way, since a notch that turns the list around starts it
+	// still moving the old way (a negative slope).
 	slope := vel * w.dur / float64(w.dist)
-	if slope*wheelX1 > 1 {
-		w.dur = max(0.05, float64(w.dist)/(vel*wheelX1))
+	if math.Abs(slope*wheelX1) > 1 {
+		w.dur = max(0.05, math.Abs(float64(w.dist)/(vel*wheelX1)))
 		slope = vel * w.dur / float64(w.dist)
 	}
 	w.y1 = min(1, max(-1, slope*wheelX1))
