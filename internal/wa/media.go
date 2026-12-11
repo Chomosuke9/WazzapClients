@@ -514,7 +514,7 @@ func (b *Backend) download(ctx context.Context, chatID, msgID string) {
 		}
 		if err == nil && sticker.GetDirectPath() == "" && chatID == stickerChat {
 			// A sticker of a pack, which came in its zip (packs.go).
-			b.refetchPackSticker(ctx, msgID)
+			b.refetchPackSticker(ctx, msgID, wipes)
 			return
 		}
 		// A retry answer is tried first, even with the file here: only

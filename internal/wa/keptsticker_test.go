@@ -164,3 +164,28 @@ func packZip(t *testing.T, name string, data []byte) []byte {
 }
 
 func pstr(s string) *string { return &s }
+
+// TestPackWipedBeforeDownload checks that a pack read before a wipe and
+// downloaded after it stores nothing of the old account's: neither its
+// stickers' files nor its records, nor a failure marker.
+func TestPackWipedBeforeDownload(t *testing.T) {
+	b := testBackend(t)
+	data := []byte("the old account's pack sticker")
+	sum := sha256.Sum256(data)
+	hash := hex.EncodeToString(sum[:])
+	wipes := b.wipes.Load() // the pack's message read here
+	b.wipeData()
+	if _, err := b.storePackZip(b.ctx, packWith(t, "a.webp", data), packZip(t, "a.webp", data), wipes); err == nil {
+		t.Error("a pack downloaded after a wipe was stored")
+	}
+	if _, err := os.Stat(b.mediaPath(stickerChat, hash)); err == nil {
+		t.Error("its sticker's file was written")
+	}
+	if _, err := b.store.stickerBlob(b.ctx, hash); err == nil {
+		t.Error("its sticker's record was written")
+	}
+	b.refetchPackSticker(b.ctx, hash, wipes) // offline here: it would mark the sticker failed
+	if _, err := os.Stat(b.failedPath(stickerChat, hash)); err == nil {
+		t.Error("a failure marker was written after the wipe")
+	}
+}

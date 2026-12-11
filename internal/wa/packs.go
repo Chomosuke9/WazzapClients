@@ -308,6 +308,7 @@ var errPackGone = errors.New("sticker pack gone")
 // is used as it is, but the store's are fetched again for fresh links
 // once they are older than storeRefresh.
 func (b *Backend) loadPack(ctx context.Context, ref model.StickerPack, chat, id string) (*model.StickerPack, error) {
+	wipes := b.wipes.Load() // before anything of the account is read
 	if p, loaded, err := b.store.pack(ctx, ref.ID); err == nil && ref.ID != "" &&
 		(!p.FirstParty || b.now().Sub(loaded) < storeRefresh) {
 		return p, nil
@@ -318,20 +319,21 @@ func (b *Backend) loadPack(ctx context.Context, ref model.StickerPack, chat, id 
 	}
 	switch {
 	case spm != nil && spm.GetDirectPath() != "":
-		return b.unzipPack(ctx, spm)
+		return b.unzipPack(ctx, spm, wipes)
 	case ref.FirstParty:
 		return b.fetchStorePack(ctx, ref.ID)
 	}
 	return nil, fmt.Errorf("no sticker pack in %s", id)
 }
 
-// unzipPack downloads a stickerPackMessage's zip and stores its stickers.
-func (b *Backend) unzipPack(ctx context.Context, spm *waE2E.StickerPackMessage) (*model.StickerPack, error) {
+// unzipPack downloads a stickerPackMessage's zip and stores its stickers,
+// for the account as it was at the wipes count wipes, taken before spm
+// was read.
+func (b *Backend) unzipPack(ctx context.Context, spm *waE2E.StickerPackMessage, wipes uint64) (*model.StickerPack, error) {
 	cli := b.client()
 	if cli == nil || !cli.IsConnected() {
 		return nil, errors.New("offline")
 	}
-	wipes := b.wipes.Load()
 	data, err := cli.Download(ctx, spm)
 	if errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith403) || errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith404) ||
 		errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith410) {
@@ -340,8 +342,14 @@ func (b *Backend) unzipPack(ctx context.Context, spm *waE2E.StickerPackMessage) 
 	if err != nil {
 		return nil, err
 	}
-	// Stored whole before a wipe, or not at all after one.
+	return b.storePackZip(ctx, spm, data, wipes)
+}
+
+// storePackZip stores a pack's zip (savePackZip) whole, before a wipe, or
+// not at all after one: the account is the one at the wipes count wipes.
+func (b *Backend) storePackZip(ctx context.Context, spm *waE2E.StickerPackMessage, data []byte, wipes uint64) (*model.StickerPack, error) {
 	var sp *model.StickerPack
+	var err error
 	if !b.sameAccount(wipes, func() { sp, err = b.savePackZip(ctx, spm, data) }) {
 		return nil, errors.New("logged out")
 	}
@@ -523,13 +531,15 @@ func (b *Backend) fetchStorePack(ctx context.Context, id string) (*model.Sticker
 // refetchPackSticker brings back a zip sticker whose file is gone from
 // disk by downloading its pack's zip again. One no pack has a zip for is
 // marked failed.
-func (b *Backend) refetchPackSticker(ctx context.Context, hash string) {
+// It's for the account at the wipes count wipes, taken before anything of
+// it was read.
+func (b *Backend) refetchPackSticker(ctx context.Context, hash string, wipes uint64) {
 	var src []byte
 	err := b.db.QueryRowContext(ctx, `SELECT p.source FROM wz_pack_stickers s JOIN wz_sticker_packs p ON p.id = s.pack
 		WHERE s.hash = ? AND p.source IS NOT NULL LIMIT 1`, hash).Scan(&src)
 	var spm waE2E.StickerPackMessage
 	if err == nil && proto.Unmarshal(src, &spm) == nil {
-		if _, err = b.unzipPack(ctx, &spm); err == nil {
+		if _, err = b.unzipPack(ctx, &spm, wipes); err == nil {
 			if _, err := os.Stat(b.mediaPath(stickerChat, hash)); err == nil {
 				b.emit(model.MediaEvent{ChatID: stickerChat, MsgID: hash})
 				return
@@ -539,8 +549,12 @@ func (b *Backend) refetchPackSticker(ctx context.Context, hash string) {
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		b.log.Infof("sticker %s: its pack: %v", hash, err)
 	}
-	_ = os.WriteFile(b.failedPath(stickerChat, hash), nil, 0o600)
-	b.emit(model.MediaEvent{ChatID: stickerChat, MsgID: hash})
+	if b.sameAccount(wipes, func() {
+		_ = os.MkdirAll(filepath.Dir(b.failedPath(stickerChat, hash)), 0o700)
+		_ = os.WriteFile(b.failedPath(stickerChat, hash), nil, 0o600)
+	}) {
+		b.emit(model.MediaEvent{ChatID: stickerChat, MsgID: hash})
+	}
 }
 
 // staleMargin is how long a sticker's link must still work for it to be
