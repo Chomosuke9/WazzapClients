@@ -1,6 +1,7 @@
 package wa
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -324,17 +325,114 @@ func (b *Backend) MediaData(chatID, msgID string) []byte {
 		return b.store.packTray(b.ctx, msgID)
 	}
 	path := b.mediaPath(chatID, msgID)
+	key := msgID
+	if chatID != stickerChat {
+		key = chatID + "/" + msgID
+	}
 	if data, err := os.ReadFile(path); err == nil {
+		if b.rmr.due(key, b.now()) {
+			// A kept sticker's file shows while the phone's new link,
+			// whose download failed for a while, is tried again: only
+			// once it works is the link stored, for sending it on.
+			b.queueDownload(chatID, msgID)
+		}
 		return data
 	}
 	if _, err := os.Stat(b.failedPath(chatID, msgID)); err == nil {
-		if chatID != stickerChat || !b.stickerLinkChanged(msgID) {
+		switch {
+		case b.rmr.answerFor(key) != nil:
+			// The phone's new path came after the marker, and a download
+			// of it hasn't worked or failed for good yet: try it.
+		case chatID != stickerChat:
+			b.queueKeptSticker(chatID, msgID)
+			return nil
+		case !b.stickerLinkChanged(msgID):
 			return nil
 		}
 		_ = os.Remove(b.failedPath(chatID, msgID))
 	}
 	b.queueDownload(chatID, msgID)
 	return nil
+}
+
+// queueKeptSticker looks for the file of a chat message whose
+// download failed among the stickers kept here (keptSticker): it may be a
+// sticker whose own file can't be read. It looks once until another
+// synced or pack sticker's file comes (keptGen).
+func (b *Backend) queueKeptSticker(chatID, msgID string) {
+	key := chatID + "/" + msgID
+	b.keptMu.Lock()
+	tried := b.keptTried[key] == b.keptGen.Load()+1
+	b.keptMu.Unlock()
+	if tried {
+		return // looked for since the last sticker's file came
+	}
+	// A look already queued or under way is left to note what it saw.
+	b.downloads.add(key+"#kept", func() {
+		// The count of files come when this look began: one that comes
+		// during it makes the next ask look again.
+		gen := b.keptGen.Load() + 1
+		media, blob, err := b.store.mediaBlob(b.ctx, chatID, msgID)
+		m := &waE2E.StickerMessage{}
+		if err == nil && media == model.MediaSticker && proto.Unmarshal(blob, m) == nil && b.keptSticker(chatID, msgID, m) {
+			return
+		}
+		b.keptMu.Lock()
+		if b.keptTried == nil {
+			b.keptTried = make(map[string]uint64)
+		}
+		b.keptTried[key] = gen
+		b.keptMu.Unlock()
+	})
+}
+
+// keptChanged notes that synced or pack stickers' files or records came:
+// chat stickers that found none of theirs look again (queueKeptSticker).
+func (b *Backend) keptChanged() {
+	b.keptGen.Add(1)
+}
+
+// keptSticker gives a chat message's sticker the file of the same sticker
+// kept here (an added pack's, a synced or a recent one, under its SHA-256),
+// checked against the hash the message names, and reports whether it did.
+// Phones show a sticker from WhatsApp's own packs the same way: some come
+// with a link to a file encrypted under other keys than the message's
+// (Chomp and Flump's, December 2026), which no download can read.
+func (b *Backend) keptSticker(chatID, msgID string, m *waE2E.StickerMessage) bool {
+	// Read and written whole before a wipe, or after it (when there's
+	// nothing to read).
+	var ok bool
+	b.sameAccount(b.wipes.Load(), func() { ok = b.keptStickerLocked(chatID, msgID, m) })
+	return ok
+}
+
+func (b *Backend) keptStickerLocked(chatID, msgID string, m *waE2E.StickerMessage) bool {
+	sha := m.GetFileSHA256()
+	if len(sha) != 32 {
+		return false
+	}
+	hash := hex.EncodeToString(sha)
+	// Only a sticker this account knows (synced, or of an added pack):
+	// files outlive a logout, the records don't.
+	if _, err := b.store.stickerBlob(b.ctx, hash); err != nil {
+		return false
+	}
+	data, err := os.ReadFile(b.mediaPath(stickerChat, hash))
+	if err != nil {
+		return false
+	}
+	if sum := sha256.Sum256(data); string(sum[:]) != string(sha) {
+		return false
+	}
+	path := b.mediaPath(chatID, msgID)
+	_ = os.MkdirAll(filepath.Dir(path), 0o700)
+	if err := writeWhole(path, data); err != nil {
+		b.log.Warnf("save media: %v", err)
+		return false
+	}
+	_ = os.Remove(b.failedPath(chatID, msgID))
+	b.emit(model.MediaEvent{ChatID: chatID, MsgID: msgID})
+	return true
 }
 
 // queueDownload downloads a message's picture or sticker in the
@@ -355,13 +453,24 @@ func (b *Backend) queueDownload(chatID, msgID string) {
 }
 
 func (b *Backend) download(ctx context.Context, chatID, msgID string) {
-	cli := b.client()
-	if cli == nil || !cli.IsConnected() {
-		return
-	}
+	// Before anything of the account is read: a wipe after it drops what
+	// the download gets.
+	wipes := b.wipes.Load()
 	key := msgID
 	if chatID != stickerChat {
 		key = chatID + "/" + msgID
+	}
+	if a, failed := b.rmr.toStore(key); a != nil {
+		if _, err := os.Stat(b.mediaPath(chatID, msgID)); err == nil {
+			// Its file came and was saved; storing its link failed. That
+			// needs no connection, nor the link to work still.
+			b.storeAnswer(b.ctx, chatID, msgID, key, a, failed)
+			return
+		}
+	}
+	cli := b.client()
+	if cli == nil || !cli.IsConnected() {
+		return
 	}
 	if b.rmr.waiting(key, b.now()) {
 		return // the phone is uploading it again (reupload.go)
@@ -374,6 +483,8 @@ func (b *Backend) download(ctx context.Context, chatID, msgID string) {
 	}
 	var get func() ([]byte, error)
 	var sticker *waE2E.StickerMessage
+	var answer *reupload // a media retry's new path, being tried
+	var failed string    // the link it stands in for
 	switch media {
 	case model.MediaImage:
 		m := &waE2E.ImageMessage{}
@@ -382,10 +493,34 @@ func (b *Backend) download(ctx context.Context, chatID, msgID string) {
 	case model.MediaSticker:
 		sticker = &waE2E.StickerMessage{}
 		err = proto.Unmarshal(blob, sticker)
+		if a := b.rmr.answerFor(key); err == nil && a != nil {
+			failed = sticker.GetDirectPath()
+			switch {
+			case bytes.Equal(sticker.GetFileEncSHA256(), a.enc):
+				// The phone uploaded it again (onMediaRetry): try its new path.
+				sticker.DirectPath, sticker.URL = proto.String(a.path), nil
+				answer = a
+			case chatID == stickerChat && len(a.key) > 0:
+				// A synced sticker asks through a chat copy of its file
+				// (stickerCopies), which may be under other keys: the
+				// copy's open the phone's upload.
+				sticker = proto.Clone(sticker).(*waE2E.StickerMessage)
+				sticker.MediaKey, sticker.FileEncSHA256 = a.key, a.enc
+				sticker.DirectPath, sticker.URL = proto.String(a.path), nil
+				answer = a
+			default:
+				b.rmr.dropAnswer(key, a)
+			}
+		}
 		if err == nil && sticker.GetDirectPath() == "" && chatID == stickerChat {
 			// A sticker of a pack, which came in its zip (packs.go).
-			b.refetchPackSticker(ctx, msgID)
+			b.refetchPackSticker(ctx, msgID, wipes)
 			return
+		}
+		// A retry answer is tried first, even with the file here: only
+		// its download shows that its link works, to be stored.
+		if err == nil && chatID != stickerChat && answer == nil && b.keptSticker(chatID, msgID, sticker) {
+			return // the same sticker is here already: no download
 		}
 		get = func() ([]byte, error) { return cli.Download(ctx, sticker) }
 	case model.MediaStickerPack:
@@ -403,17 +538,36 @@ func (b *Backend) download(ctx context.Context, chatID, msgID string) {
 	if err != nil {
 		return
 	}
-	path := b.mediaPath(chatID, msgID)
-	_ = os.MkdirAll(filepath.Dir(path), 0o700)
 	data, err := get()
+	b.downloaded(ctx, cli, chatID, msgID, key, sticker, answer, failed, data, err, wipes)
+}
+
+// downloadedHook, set by tests, runs in downloaded after its first check
+// of the account, where a wipe may come.
+var downloadedHook func()
+
+// downloaded handles what a download got: data, or the error err. sticker
+// is the sticker downloaded, if it is one, and answer the media retry
+// answer tried, in place of the link failed. wipes is the count of wipes
+// when the download began: one since drops what it got, which was the
+// old account's.
+func (b *Backend) downloaded(ctx context.Context, cli *whatsmeow.Client, chatID, msgID, key string,
+	sticker *waE2E.StickerMessage, answer *reupload, failed string, data []byte, err error, wipes uint64) {
+	if b.wipes.Load() != wipes {
+		return
+	}
+	if downloadedHook != nil {
+		downloadedHook() // tests: a wipe from here on
+	}
+	path := b.mediaPath(chatID, msgID)
 	if errors.Is(err, whatsmeow.ErrInvalidMediaSHA256) && chatID == stickerChat && len(data) > 0 {
 		// A synced sticker's plaintext hash comes from its app state index,
 		// which may be missing or a different hash. The file passed its MAC
 		// check, so file it under the hash it really has.
-		b.rehashSticker(msgID, data)
-		return
-	}
-	if err != nil && chatID == stickerChat && b.stickerFromChats(ctx, cli, msgID) {
+		if answer != nil {
+			b.rmr.dropAnswer(key, answer)
+		}
+		b.sameAccount(wipes, func() { b.rehashSticker(msgID, data) })
 		return
 	}
 	// A sticker's expired link (403) is as dead as a missing file: only
@@ -423,6 +577,31 @@ func (b *Backend) download(ctx context.Context, chatID, msgID string) {
 			// A file the phone uploaded again under a key we don't have
 			// (reupload.go): downloading it again won't help.
 			errors.Is(err, whatsmeow.ErrInvalidMediaEncSHA256) || errors.Is(err, whatsmeow.ErrInvalidMediaHMAC))
+	if err != nil {
+		b.log.Infof("download media %s: %v", msgID, err)
+	}
+	// An answer's failure is noted before anything else shows the
+	// sticker, or what shows it would ask for the answer again at once.
+	if answer != nil && dead {
+		// Its file can't be read: trying it again won't help.
+		b.rmr.dropAnswer(key, answer)
+	} else if answer != nil && err != nil {
+		// After anything else (a timeout) it's tried again, in a while.
+		b.rmr.retryLater(key, answer, b.now().Add(answerRetry))
+	}
+	if err != nil && answer != nil {
+		if _, serr := os.Stat(path); serr == nil {
+			return // a retry while a file shows: it stays as it is
+		}
+	}
+	if err != nil && chatID == stickerChat && b.stickerFromChats(ctx, cli, msgID) {
+		return
+	}
+	if err != nil && answer != nil && chatID != stickerChat && b.keptSticker(chatID, msgID, sticker) {
+		// The answer was tried first; the same sticker's file kept here
+		// shows meanwhile.
+		return
+	}
 	if dead && sticker != nil {
 		if chatID == stickerChat {
 			if b.askStickerReupload(ctx, cli, msgID, sticker.GetFileSHA256()) {
@@ -433,7 +612,6 @@ func (b *Backend) download(ctx context.Context, chatID, msgID string) {
 		}
 	}
 	if err != nil {
-		b.log.Infof("download media %s: %v", msgID, err)
 		if dead {
 			// A synced sticker's marker names the dead link: the sticker
 			// downloads again once it has another (stickerLinkChanged).
@@ -441,14 +619,85 @@ func (b *Backend) download(ctx context.Context, chatID, msgID string) {
 			if sticker != nil && chatID == stickerChat {
 				mark = []byte(sticker.GetDirectPath())
 			}
-			_ = os.WriteFile(b.failedPath(chatID, msgID), mark, 0o600)
-			b.emit(model.MediaEvent{ChatID: chatID, MsgID: msgID})
+			if b.sameAccount(wipes, func() {
+				_ = os.MkdirAll(filepath.Dir(path), 0o700)
+				_ = os.WriteFile(b.failedPath(chatID, msgID), mark, 0o600)
+			}) {
+				b.emit(model.MediaEvent{ChatID: chatID, MsgID: msgID})
+			}
 		}
 		return
 	}
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		b.log.Warnf("save media: %v", err)
+	// Whole or not at all: a retry may write over a file that shows. And
+	// only while the account is the one that began the download.
+	var werr error
+	if !b.sameAccount(wipes, func() {
+		_ = os.MkdirAll(filepath.Dir(path), 0o700)
+		werr = writeWhole(path, data)
+	}) {
 		return
 	}
+	if err := werr; err != nil {
+		b.log.Warnf("save media: %v", err)
+		if answer != nil {
+			b.rmr.retryLater(key, answer, b.now().Add(answerRetry))
+		}
+		return
+	}
+	if answer != nil {
+		b.rmr.downloadedOnly(key, answer, failed)
+		b.storeAnswer(ctx, chatID, msgID, key, answer, failed)
+	}
 	b.emit(model.MediaEvent{ChatID: chatID, MsgID: msgID})
+}
+
+// writeWhole writes data to path through a temporary file renamed over it,
+// so a write that fails part way (a full disk) leaves nothing at path:
+// MediaData shows any file it finds there.
+func writeWhole(path string, data []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Chmod(f.Name(), 0o600)
+	}
+	if err == nil {
+		err = os.Rename(f.Name(), path)
+	}
+	if err != nil {
+		_ = os.Remove(f.Name())
+	}
+	return err
+}
+
+// storeRetry is how long storeAnswer waits to store a link again after
+// a write failed (a variable for tests).
+var storeRetry = answerRetry
+
+// storeAnswer stores the link of answer a, kept for key (the download of
+// msgID in chatID), whose file downloaded and was saved, in place of
+// failed. Until that works the answer is kept and stored again in a
+// while, without downloading again: a timer queues it, since the sticker
+// shows meanwhile and may not be asked for again.
+func (b *Backend) storeAnswer(ctx context.Context, chatID, msgID, key string, a *reupload, failed string) {
+	var err error
+	if !b.sameAccount(a.wipes, func() { err = b.keepAnswer(ctx, a, failed) }) {
+		return // an answer to an account logged out of since
+	}
+	if err != nil {
+		b.log.Warnf("media retry: store the new link of %s: %v", a.id, err)
+		b.rmr.retryLater(key, a, b.now().Add(answerRetry))
+		time.AfterFunc(storeRetry, func() {
+			if b.ctx.Err() == nil && b.rmr.answerFor(key) == a {
+				b.queueDownload(chatID, msgID)
+			}
+		})
+		return
+	}
+	b.rmr.dropAnswer(key, a)
 }

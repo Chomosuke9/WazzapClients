@@ -3,7 +3,7 @@
 `typesetting.patch` patches go-text (`github.com/go-text/typesetting`, Gio's
 text library) to use far less memory for fonts, and lets the app swap emoji
 pictures. `gio.patch` patches Gio (`gioui.org`) so it lets go of pictures it
-drew. `hypermeow.patch` patches hypermeow (`github.com/polymorfa/hypermeow`)
+drew and keeps work between the frames of a scrolling list. `hypermeow.patch` patches hypermeow (`github.com/polymorfa/hypermeow`)
 so it decrypts status updates, can send to some of status@broadcast, can take scheduled messages back,
 sends stickers with a sound as stickers, chat themes as chat themes and Zaps as Zaps, adds options to polls,
 can send a group message to some of its members (a group history bundle), reads a group's Send message history setting, and asks for missed messages in batches. `go.mod` replaces the modules with
@@ -19,6 +19,54 @@ Run it after cloning, and again when the patch or the go-text version in
 ./third_party/typesetting does not exist".
 
 What `gio.patch` does (marked `WazzapClients patch`):
+
+- `gpu/retain.go`, `gpu/gpu.go`, `gpu/path.go`: two caches for lists that
+  scroll. The coverage cache keeps a path's stencil coverage in a page of
+  its own (2048x2048 R16F, 8 MB) and reuses it while the path is drawn at
+  the same size and sub-pixel offset, as text is while a list scrolls by
+  whole pixels; upstream stenciled every path of every frame. Paths
+  recorded in the frame's own ops, and ones clipped differently from frame
+  to frame (the edge of a list), aren't cached. The raster cache draws a
+  call added with `op.CallOp.AddRaster` (`op/op.go`, `internal/ops`'s
+  `TypeRaster`) from a texture: on the second frame that replays the same
+  recording (an `op.Ops` not reset since) its content is rendered into a
+  texture, and from then on drawn as one quad at any whole-pixel offset,
+  without decoding its ops (`ops.Reader.SkipNextCall`). A picture is of
+  one call's range of its `op.Ops`, and is drawn only under the paint it
+  was captured with (content may paint with the caller's color). Content
+  holding opacity layers or deferred ops, that leaves the transform
+  changed for the ops after it, or that is bigger than the device's
+  textures (or 4096 px) is drawn as usual, from the state it was called
+  in. So is content that wouldn't fit in 32 MB once the pictures not
+  drawn this frame go, for 30 frames before it's tried again. Textures are
+  made and released only once the frame has begun, after the backend
+  saved a shared context's state; content whose texture can't be made then
+  draws as it is that frame, each draw cut to what shows. Pictures go after 120 frames unused;
+  recordings that can't be pictures are forgotten the same way.
+  `gpu.RasterStats` counts the pictures made and drawn, and
+  `gpu.FailRasterTextures` makes new textures fail, for tests. Content a capture lets go of (that, or
+  content that doesn't show) takes the path cache entries its paths made
+  with it (`dropPaths`, `opCache.forget` in `gpu/caches.go`): the next path
+  with the same key (an avatar's circle, a label's text) otherwise drew its
+  raw outline as vertices, slivers and scribbles.
+- `gpu/internal/opengl/opengl.go`: vertex attributes and uniforms that hold
+  the value already aren't set again. Every draw set them all, a cgo call
+  each: 14% of a frame's encoding.
+- `app/uncapped.go`: `app.SetUncapped`, for the FPS counter
+  (`WAZZAP_FPS=1`): an animating window draws its next frame as soon as the last
+  is done instead of once per display refresh. On Wayland it doesn't wait
+  for the frame callback (but for one within 500 ms, so a hidden window
+  stops) and asks for the next frame from the event loop, after it reads
+  the compositor's events (`os_wayland.go`); vertical sync is off on
+  Wayland, X11 and Windows meanwhile. Gio's `EnableVSync(false)` on
+  Wayland ran with no context current and did nothing, so the swap
+  interval is now set in `wlContext.Lock`: 1 as before, 0 while uncapped.
+- `io/input/router.go`: `input.Invalidations` counts the redraws asked
+  for and `input.Inputs` the events other than the pointer moving or
+  scrolling; `op.Defers` counts `op.Defer`'s calls (atomically: Routers
+  and Ops may be used on goroutines of their own). The app's row reuse
+  (`internal/ui/rowcache.go`) reads them. `gpu/headless/raster_test.go`
+  checks the raster cache.
 
 - `gpu/gpu.go`: the renderer clears its list of the frame's image draws
   before reusing it. Truncated, the list kept pointing past its new length

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"gioui.org/app"
@@ -44,6 +45,18 @@ var filterNames = [...]string{"All", "Unread", "Favourites", "Groups"}
 // It is only touched from the window goroutine; backend updates arrive
 // through Backend.Poll.
 type UI struct {
+	// Rows reused while lists scroll (rowcache.go). rowGen counts the
+	// backend's events and notified the background work that finished.
+	convRows, listRows rowCache
+	rowGen             uint64
+	// liveDraws counts the draws of things that play on their own
+	// (stickers, GIFs, animated emojis): a row that made one is laid out
+	// every frame, or its player stops (rowcache.go).
+	liveDraws   uint64
+	notified    atomic.Uint64
+	scrollInput time.Time // the mouse wheel or touchpad last scrolled a list
+	fps         fpsMeter  // the FPS counter, WAZZAP_FPS=1 (fps.go)
+
 	// statusShares are channel posts shared to status that wait for their
 	// picture to download (shareToStatus).
 	statusShares []pendingShare
@@ -286,6 +299,8 @@ type UI struct {
 		list         widget.List
 		rows         map[string]*widget.Clickable
 		visible      []*model.Chat
+		// heights are the list's rows' heights, as laid out (rowcache.go).
+		heights []int
 
 		// Highlights of the open chat and of the chat whose menu is open.
 		openSel, menuSel switcher[string]
@@ -460,8 +475,15 @@ func New(b model.Backend) *UI {
 // Start loads the stored chats and starts the backend. notify is called
 // (from any goroutine) whenever the UI should redraw.
 func (u *UI) Start(notify func()) {
-	u.images.invalidate = notify
-	u.emojiImgs.invalidate = notify
+	wake := notify
+	notify = func() {
+		u.notified.Add(1) // something may show differently: see rowcache.go
+		wake()
+	}
+	// A picture loaded changes only the rows that asked for it, which
+	// rowcache.go tells by their keys.
+	u.images.invalidate = wake
+	u.emojiImgs.invalidate = wake
 	if emojiStore != nil {
 		emojiStore.SetNotify(notify)
 	}
@@ -770,6 +792,7 @@ func (u *UI) markSeen() bool {
 		return false
 	}
 	c.Unread = 0
+	u.rowGen++ // its row's badge goes: not a reused row (rowcache.go)
 	u.backend.Open(c.ID)
 	u.chatRead(c.ID)
 	return true
@@ -795,11 +818,18 @@ const (
 // Layout draws one frame: custom title bar, then either the login screen or
 // nav rail | chat list | conversation.
 func (u *UI) Layout(gtx C) D {
+	if u.away {
+		// An unfocused window may be hidden, and drawn only now and then.
+		u.fps.pause()
+	}
+	u.fps.begin()
+	defer u.fps.end()
 	u.trackTrap(gtx)
 	u.zoomKeys(gtx)
 	d := u.layoutWindow(u.applyZoom(gtx))
 	u.layoutZoomBubble(gtx)
 	u.drawFocusRing(gtx)
+	u.layoutFPS(gtx)
 	return d
 }
 
@@ -1347,6 +1377,7 @@ func (u *UI) applyEvents() {
 	u.takeTranscripts()
 	u.takeTranslations()
 	for _, ev := range u.backend.Poll() {
+		u.rowGen++ // see rowcache.go
 		switch e := ev.(type) {
 		case model.ConnEvent:
 			me, meID := u.me, u.meID

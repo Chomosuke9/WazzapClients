@@ -68,6 +68,7 @@ func (u *UI) gifFrame(m *model.Message, maxPx int) *imgEntry {
 	if u.rest.on && key != ps.sound {
 		return nil // its player closes at the end of the frame
 	}
+	u.liveDraws++
 	g := ps.gifs[key]
 	if g == nil {
 		if ps.gifFetch[key] != 0 || len(ps.gifs) >= maxGIFs && key != ps.sound {

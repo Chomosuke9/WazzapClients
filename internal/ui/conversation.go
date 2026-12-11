@@ -507,6 +507,7 @@ func (u *UI) layoutMessages(gtx C, c *model.Chat) D {
 		}
 		u.pruneLeaving(c.ID)
 	}()
+	u.convRows.begin(gtx, u, &u.conv.list)
 	dims := u.messageList(gtx, rows, func(gtx C, i int) D {
 		r := rows[i]
 		in := convInset(rows, i, msgRows)
@@ -568,6 +569,12 @@ func (u *UI) layoutMessages(gtx C, c *model.Chat) D {
 			})
 		case r.kind == rowTyping && typingV < 1:
 			dims = growRow(gtx, 0, easeOut(typingV), row)
+		case r.msg != nil:
+			// A day chip's row isn't reused: laying it out hands the chip
+			// to layoutFloats, which draws it over the list.
+			k := u.convRows.key(gtx, u, rowKey{id: convRowID(r), kind: r.kind, first: r.first, n: len(r.group),
+				maxBubble: maxBubble, margin: margin, in: in, band: u.conv.band})
+			dims = u.convRows.row(gtx, u, k, row)
 		default:
 			dims = row(gtx)
 		}
@@ -580,6 +587,8 @@ func (u *UI) layoutMessages(gtx C, c *model.Chat) D {
 		u.conv.scroll.laidOut(&u.conv.list.List, i, dims.Size.Y)
 		return dims
 	})
+	u.convRows.end(gtx, u.conv.list.Position, len(rows), func(i int) string { return convRowID(rows[i]) },
+		func(i int) int { return u.conv.heights[i] })
 	u.layoutFloats(gtx, c, rows)
 	return dims
 }
@@ -1224,8 +1233,14 @@ func (u *UI) layoutBubble(gtx C, c *model.Chat, m *model.Message, tail bool, max
 		contentW = max(contentW, meta.size.X)
 	}
 
-	// A business message's footer, with the meta at its end.
+	// A business message's footer, with the meta at its end. A bot's
+	// footer once held a 39 KB menu of 755 lines: laid out whole on every
+	// frame it showed, it took 250 ms a frame. WhatsApp's API allows 60
+	// characters, so cut it where a message's text gets "Read more".
 	var footer part
+	if cut, more := readMore(footerText, 0); more {
+		footerText = cut + "…"
+	}
 	if footerText != "" {
 		const size = unit.Sp(13)
 		nbsp := u.nbspWidth(gtx, size)
@@ -1666,6 +1681,14 @@ func (u *UI) quoteTexts(q *model.Quote) (name, txt string) {
 		name += quoteStatus
 	}
 	txt = q.Text
+	// A quote shows two or three lines. The whole quoted text was parsed
+	// for them every frame: 250 KB of garbage a frame for a reply to a
+	// long menu.
+	if len(txt) > 4*quoteRunes {
+		if i := runeOffset(txt, quoteRunes); i < len(txt) {
+			txt = txt[:i]
+		}
+	}
 	switch {
 	case q.ViewOnce:
 		txt = viewOnceLabel(&model.Message{Kind: model.KindViewOnce, Media: q.Media})
@@ -2114,4 +2137,18 @@ func (u *UI) layoutEmpty(gtx C) D {
 		})
 	})
 	return dims
+}
+
+// quoteRunes is more of a quoted text than a quote ever shows.
+const quoteRunes = 300
+
+// runeOffset is the byte offset of the n-th rune of s, or len(s).
+func runeOffset(s string, n int) int {
+	for i := range s {
+		if n == 0 {
+			return i
+		}
+		n--
+	}
+	return len(s)
 }

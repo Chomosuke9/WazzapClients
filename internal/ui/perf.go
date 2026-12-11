@@ -24,6 +24,7 @@ import (
 const (
 	prefAnimations   = "animations"    // on unless "off"
 	prefSmoothScroll = "smooth_scroll" // on unless "off"
+	prefReuseRows    = "reuse_rows"    // on unless "off": see rowcache.go
 	prefAutoplay     = "autoplay"      // "" (always), "hover" or "never"
 	prefSharpPhotos  = "sharp_photos"  // "on": photos in chats decode at full sharpness
 
@@ -38,7 +39,7 @@ const (
 	prefEmojiFPS   = "emoji_fps"       // frames a second of animated emojis
 )
 
-var perfPrefs = []string{prefAnimations, prefSmoothScroll, prefAutoplay, prefSharpPhotos,
+var perfPrefs = []string{prefAnimations, prefSmoothScroll, prefReuseRows, prefAutoplay, prefSharpPhotos,
 	prefImageCache, prefLoadedMsgs, prefGCPercent, prefTrimAfter, prefCPUs,
 	prefEmojiAnims, prefEmojiDec, prefEmojiFPS}
 
@@ -61,6 +62,10 @@ type perfSettings struct {
 	emojiFPS     int           // frames a second of animated emojis
 	lottieFPS    int           // frames a second of Lottie stickers, at most (lottieFPS)
 }
+
+// reuseRows is Settings > Performance > Reuse rows while scrolling
+// (rowcache.go).
+var reuseRows = true
 
 var defaultPerf = perfSettings{
 	animations:   true,
@@ -146,6 +151,7 @@ func readPerf(b model.Backend) perfSettings {
 // loadPerf reads b's Performance prefs and applies them.
 func loadPerf(b model.Backend) {
 	perf = readPerf(b)
+	reuseRows = b == nil || prefOn(b, prefReuseRows)
 	applyProcess()
 }
 
@@ -332,6 +338,7 @@ func (u *UI) perfSettingsPage() []settingsSection {
 		{title: "Motion", rows: []settingRow{
 			toggle(prefAnimations, "Animations", "Menus, panels and highlights slide and fade. Off, they change at once"),
 			toggle(prefSmoothScroll, "Smooth scrolling", "The mouse wheel glides lists instead of moving them a notch at a time"),
+			toggle(prefReuseRows, "Reuse rows while scrolling", "Chats and messages that didn't change are drawn again from what was drawn, so lists scroll with less work"),
 			{key: prefDoodles, kind: setToggle, title: "Wallpaper doodles", on: doodles,
 				sub: "Draw doodles on the chat background. A chat's own theme can say otherwise",
 				run: func() { u.setDoodles(!doodles) }},

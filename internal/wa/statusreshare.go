@@ -64,7 +64,9 @@ func (b *Backend) noteStatusSharing(ctx context.Context, ts time.Time, allowed b
 	if b.Pref(model.PrefStatusSharing) != v {
 		b.log.Infof("status sharing is %s, as your phone's update of %s says", v, ts.Format(time.RFC3339))
 	}
-	_ = b.store.setMetaValue(ctx, "pref:"+model.PrefStatusSharing, v)
+	if err := b.storePref(ctx, model.PrefStatusSharing, v); err != nil {
+		b.log.Warnf("save status sharing: %v", err)
+	}
 	_ = b.store.setMetaValue(ctx, metaStatusSharingTS, strconv.FormatInt(ts.Unix(), 10))
 }
 

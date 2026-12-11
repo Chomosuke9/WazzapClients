@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"slices"
 	"strings"
 
 	"gioui.org/font"
@@ -192,27 +193,55 @@ func (u *UI) layoutChatList(gtx C) D {
 		return u.layoutFindList(gtx, q)
 	}
 	chats := u.sidebar.visible
-	o := &u.sidebar.order
 	first := u.listRow(0)
-	return u.scrollList(gtx, &u.sidebar.list, first+len(chats), func(gtx C, i int) D {
-		if i < first {
-			if i == 0 && u.sidebar.archivedRow {
-				return u.layoutArchivedRow(gtx)
+	u.listRows.begin(gtx, u, &u.sidebar.list)
+	n := first + len(chats)
+	hs := slices.Grow(u.sidebar.heights[:0], n)[:n]
+	u.sidebar.heights = hs
+	defer func() {
+		u.listRows.end(gtx, u.sidebar.list.Position, n, func(i int) string {
+			if i < first {
+				return ""
 			}
-			return u.layoutLockedRow(gtx)
-		}
-		c := chats[i-first]
-		dy, a, moving := o.at(c.ID)
-		if !moving {
-			d := u.layoutChatRow(gtx, c)
-			o.measured(c.ID, d.Size.Y)
-			return d
-		}
-		row := record(gtx, func(gtx C) D { return u.layoutChatRow(gtx, c) })
-		o.measured(c.ID, row.size.Y)
-		withOpacity(gtx, a, func() { row.at(gtx, 0, dy) })
-		return D{Size: row.size}
+			return chats[i-first].ID
+		}, func(i int) int { return hs[i] })
+	}()
+	return u.scrollList(gtx, &u.sidebar.list, n, func(gtx C, i int) D {
+		d := u.layoutListRow(gtx, i, first, chats)
+		hs[i] = d.Size.Y
+		return d
 	})
+}
+
+// layoutListRow lays out row i of the chat list: the Archived or Locked
+// chats row first, if any, then the chats.
+func (u *UI) layoutListRow(gtx C, i, first int, chats []*model.Chat) D {
+	if i < first {
+		if i == 0 && u.sidebar.archivedRow {
+			return u.layoutArchivedRow(gtx)
+		}
+		return u.layoutLockedRow(gtx)
+	}
+	o := &u.sidebar.order
+	c := chats[i-first]
+	dy, a, moving := o.at(c.ID)
+	if !moving {
+		sel := max(u.sidebar.openSel.of(c.ID), u.sidebar.menuSel.of(c.ID))
+		// Select chats moves the avatar over and shows a checkbox, and
+		// starts while the list may be scrolling.
+		pick := int(u.sidebar.pick.anim.v*1e4) * 2
+		if u.sidebar.pick.on {
+			pick++
+		}
+		k := u.listRows.key(gtx, u, rowKey{id: c.ID, band: [2]int{int(sel * 1e4), pick}})
+		d := u.listRows.row(gtx, u, k, func(gtx C) D { return u.layoutChatRow(gtx, c) })
+		o.measured(c.ID, d.Size.Y)
+		return d
+	}
+	row := record(gtx, func(gtx C) D { return u.layoutChatRow(gtx, c) })
+	o.measured(c.ID, row.size.Y)
+	withOpacity(gtx, a, func() { row.at(gtx, 0, dy) })
+	return D{Size: row.size}
 }
 
 // listRow is the row of the list that the i-th chat shown is at.

@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"image"
+	"os"
 
 	"gioui.org/font"
 	"gioui.org/layout"
@@ -47,6 +48,7 @@ func (u *UI) loadExtras() {
 	u.slash.on = extraOn(b, prefSlash)
 	u.extendedMentions = extraOn(b, prefExtendedMentions)
 	u.rawPhotos = extraOn(b, prefRawPhotos)
+	u.setFPS(os.Getenv("WAZZAP_FPS") == "1")
 	u.editHistory = extraOn(b, prefEditHistory)
 	if b != nil {
 		u.attach.quality = savedQuality(b, u.rawPhotos)

@@ -74,6 +74,14 @@ const retryAfter = 15 * time.Second
 // bitmaps are the biggest memory cost of a chat app, so entries are capped
 // and evicted least-recently-used first, by count and by decoded size.
 type imageCache struct {
+	// seq counts the pictures that finished loading, and doneAt is the
+	// count each key finished at: a row laid out before a picture it
+	// asked for finished is laid out again (rowcache.go).
+	seq    uint64
+	doneAt map[string]uint64
+	// keys, while set, collects the keys asked for: the pictures a row
+	// laid out uses, which a replay of it marks as drawn (rowcache.go).
+	keys       *[]string
 	mu         sync.Mutex
 	m          map[string]*imgEntry
 	growing    map[string]bool // pictures decoding again, bigger
@@ -208,6 +216,9 @@ func (c *imageCache) getWith(key string, load func() []byte, decode func([]byte)
 func (c *imageCache) getSized(key string, load func() []byte, decode func([]byte) (image.Image, bool), enough func(*imgEntry) bool, ask imgEntry) *imgEntry {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.keys != nil {
+		*c.keys = append(*c.keys, key)
+	}
 	e, ok := c.m[key]
 	grow := false // decoding a ready picture again, bigger
 	if ok && e.empty && time.Since(e.loadedAt) >= retryAfter {
@@ -259,6 +270,11 @@ func (c *imageCache) getSized(key string, load func() []byte, decode func([]byte
 			}
 			c.bytes += done.bytes - e.bytes
 			c.m[key] = done
+			c.seq++
+			if c.doneAt == nil {
+				c.doneAt = make(map[string]uint64)
+			}
+			c.doneAt[key] = c.seq
 		}
 		c.mu.Unlock()
 		if c.invalidate != nil {
@@ -322,6 +338,7 @@ func (c *imageCache) remove(key string) {
 		c.bytes -= e.bytes
 		delete(c.m, key)
 	}
+	delete(c.doneAt, key)
 }
 
 // clearAll drops every picture that has loaded, so the next get loads it
@@ -451,4 +468,55 @@ func paintCoverFlip(gtx C, img paint.ImageOp, size image.Point, r image.Rectangl
 	img.Filter = paint.FilterLinear
 	img.Add(gtx.Ops)
 	paint.PaintOp{}.Add(gtx.Ops)
+}
+
+// touch marks the pictures of keys as drawn this frame, as a get would,
+// for a row drawn from a recording of its layout (rowcache.go). Without
+// it the cache evicted what replayed rows showed, and they showed a
+// placeholder, or no emoji, the next time they were laid out.
+func (c *imageCache) touch(keys []string) {
+	if len(keys) == 0 {
+		return
+	}
+	c.mu.Lock()
+	for _, k := range keys {
+		if e, ok := c.m[k]; ok {
+			e.used = c.frame
+		}
+	}
+	c.mu.Unlock()
+}
+
+// collect sets where the keys asked for go from now on (nil: nowhere) and
+// returns where they went before.
+func (c *imageCache) collect(keys *[]string) *[]string {
+	c.mu.Lock()
+	prev := c.keys
+	c.keys = keys
+	c.mu.Unlock()
+	return prev
+}
+
+// loaded is the count of pictures that finished loading so far.
+func (c *imageCache) loaded() uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.seq
+}
+
+// loadedSince reports whether a picture of keys finished loading after
+// the count since, or is no longer in the cache: evicted, its record of
+// finishing went with it, and a row that drew it loading must ask again.
+func (c *imageCache) loadedSince(keys []string, since uint64) bool {
+	if len(keys) == 0 {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, k := range keys {
+		if c.m[k] == nil || c.seq != since && c.doneAt[k] > since {
+			return true
+		}
+	}
+	return false
 }

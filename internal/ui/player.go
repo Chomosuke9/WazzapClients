@@ -138,6 +138,7 @@ func (u *UI) animFrame(key string, maxSide int, preview bool, load func() []byte
 		// Not drawn, its player stops at the end of the frame.
 		return paint.ImageOp{}, false
 	}
+	u.liveDraws++
 	held, budget := &ps.bytes, playerBudget
 	if preview {
 		held, budget = &ps.previewBytes, previewBudget

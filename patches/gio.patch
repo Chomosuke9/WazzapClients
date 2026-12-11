@@ -1,3 +1,93 @@
+diff --git a/app/d3d11_windows.go b/app/d3d11_windows.go
+index a7af440..f6e131f 100644
+--- a/app/d3d11_windows.go
++++ b/app/d3d11_windows.go
+@@ -60,7 +60,11 @@ func (c *d3d11Context) RenderTarget() (gpu.RenderTarget, error) {
+ }
+ 
+ func (c *d3d11Context) Present() error {
+-	return wrapErr(c.swchain.Present(1, 0))
++	sync := 1
++	if uncapped.Load() {
++		sync = 0 // WazzapClients patch: see uncapped.go
++	}
++	return wrapErr(c.swchain.Present(sync, 0))
+ }
+ 
+ func wrapErr(err error) error {
+diff --git a/app/egl_wayland.go b/app/egl_wayland.go
+index 913c534..28c0e23 100644
+--- a/app/egl_wayland.go
++++ b/app/egl_wayland.go
+@@ -26,6 +26,8 @@ type wlContext struct {
+ 	win *window
+ 	*egl.Context
+ 	eglWin *C.struct_wl_egl_window
++	// WazzapClients patch: the swap interval set in Lock, once set.
++	swapSet, vsync bool
+ }
+ 
+ func init() {
+@@ -77,7 +79,19 @@ func (c *wlContext) Refresh() error {
+ }
+ 
+ func (c *wlContext) Lock() error {
+-	return c.Context.MakeCurrent()
++	if err := c.Context.MakeCurrent(); err != nil {
++		return err
++	}
++	// WazzapClients patch: EnableVSync(false) above runs with no context
++	// current, and does nothing: eglSwapBuffers waits for the frame to be
++	// shown, which keeps even uncapped frames (uncapped.go) to one per
++	// refresh. Set it here, where the context is current: off while frames
++	// are uncapped, and otherwise on, as it has always been in effect.
++	if want := !uncapped.Load(); !c.swapSet || want != c.vsync {
++		c.EnableVSync(want)
++		c.swapSet, c.vsync = true, want
++	}
++	return nil
+ }
+ 
+ func (c *wlContext) Unlock() {
+diff --git a/app/egl_x11.go b/app/egl_x11.go
+index b0d3b11..c4fcfa9 100644
+--- a/app/egl_x11.go
++++ b/app/egl_x11.go
+@@ -13,6 +13,7 @@ import (
+ type x11Context struct {
+ 	win *x11Window
+ 	*egl.Context
++	vsync bool // WazzapClients patch: see Lock
+ }
+ 
+ func init() {
+@@ -34,7 +35,7 @@ func init() {
+ 		}
+ 		defer ctx.ReleaseCurrent()
+ 		ctx.EnableVSync(true)
+-		return &x11Context{win: w, Context: ctx}, nil
++		return &x11Context{win: w, Context: ctx, vsync: true}, nil
+ 	}
+ }
+ 
+@@ -50,7 +51,16 @@ func (c *x11Context) Refresh() error {
+ }
+ 
+ func (c *x11Context) Lock() error {
+-	return c.Context.MakeCurrent()
++	if err := c.Context.MakeCurrent(); err != nil {
++		return err
++	}
++	// WazzapClients patch: no vertical sync while frames are uncapped
++	// (uncapped.go).
++	if want := !uncapped.Load(); want != c.vsync {
++		c.EnableVSync(want)
++		c.vsync = want
++	}
++	return nil
+ }
+ 
+ func (c *x11Context) Unlock() {
 diff --git a/app/os.go b/app/os.go
 index 6da6d34..769b658 100644
 --- a/app/os.go
@@ -131,18 +221,21 @@ index 4db5b0b..b258764 100644
 +	.done = (void (*)(void *, struct xdg_activation_token_v1 *, const char *))gio_onActivationTokenDone,
 +};
 diff --git a/app/os_wayland.go b/app/os_wayland.go
-index 3c893a7..175d927 100644
+index 3c893a7..15c74a1 100644
 --- a/app/os_wayland.go
 +++ b/app/os_wayland.go
-@@ -14,6 +14,7 @@ import (
+@@ -14,8 +14,10 @@ import (
  	"os"
  	"os/exec"
  	"runtime"
 +	"slices"
  	"strconv"
  	"sync"
++	"sync/atomic"
  	"time"
-@@ -59,6 +60,7 @@ import (
+ 	"unsafe"
+ 
+@@ -59,6 +61,7 @@ import (
  #include "wayland_text_input.h"
  #include "wayland_xdg_shell.h"
  #include "wayland_xdg_decoration.h"
@@ -150,7 +243,7 @@ index 3c893a7..175d927 100644
  
  extern const struct wl_registry_listener gio_registry_listener;
  extern const struct wl_surface_listener gio_surface_listener;
-@@ -76,6 +78,7 @@ extern const struct zwp_text_input_v3_listener gio_zwp_text_input_v3_listener;
+@@ -76,6 +79,7 @@ extern const struct zwp_text_input_v3_listener gio_zwp_text_input_v3_listener;
  extern const struct wl_data_device_listener gio_data_device_listener;
  extern const struct wl_data_offer_listener gio_data_offer_listener;
  extern const struct wl_data_source_listener gio_data_source_listener;
@@ -158,7 +251,7 @@ index 3c893a7..175d927 100644
  */
  import "C"
  
-@@ -88,10 +91,13 @@ type wlDisplay struct {
+@@ -88,10 +92,13 @@ type wlDisplay struct {
  	shm               *C.struct_wl_shm
  	dataDeviceManager *C.struct_wl_data_device_manager
  	decor             *C.struct_zxdg_decoration_manager_v1
@@ -176,7 +269,7 @@ index 3c893a7..175d927 100644
  
  	// Notification pipe fds.
  	notify struct {
-@@ -132,6 +138,10 @@ type wlSeat struct {
+@@ -132,6 +139,10 @@ type wlSeat struct {
  	offers map[*C.struct_wl_data_offer][]string
  	// clipboard is the wl_data_offer for the clipboard.
  	clipboard *C.struct_wl_data_offer
@@ -187,17 +280,22 @@ index 3c893a7..175d927 100644
  	// mimeType is the chosen mime type of clipboard.
  	mimeType string
  	// source represents the clipboard content of the most recent
-@@ -206,6 +216,9 @@ type window struct {
+@@ -206,6 +217,14 @@ type window struct {
  
  	configured        bool
  	lastFrameCallback *C.struct_wl_callback
++	// WazzapClients patch (uncapped.go): when the compositor last showed a
++	// frame, and whether an uncapped frame is to be drawn once the event
++	// loop has read what came meanwhile.
++	lastShown     time.Time
++	uncappedFrame atomic.Bool
 +	// redraw is a draw that must happen once lastFrameCallback comes
 +	// (WazzapClients patch: see draw).
 +	redraw bool
  
  	animating bool
  	// The most recent configure serial waiting to be ack'ed.
-@@ -218,6 +231,9 @@ type window struct {
+@@ -218,6 +237,9 @@ type window struct {
  	inCompositor bool        // window is moving or being resized
  
  	clipReads chan transfer.DataEvent
@@ -207,7 +305,7 @@ index 3c893a7..175d927 100644
  
  	wakeups chan struct{}
  
-@@ -360,6 +376,7 @@ func (d *wlDisplay) createNativeWindow(options []Option) (*window, error) {
+@@ -360,6 +382,7 @@ func (d *wlDisplay) createNativeWindow(options []Option) (*window, error) {
  		ppsp:      ppdp,
  		wakeups:   make(chan struct{}, 1),
  		clipReads: make(chan transfer.DataEvent, 1),
@@ -215,7 +313,7 @@ index 3c893a7..175d927 100644
  	}
  	w.surf = C.wl_compositor_create_surface(d.compositor)
  	if w.surf == nil {
-@@ -476,10 +493,11 @@ func gio_onSeatCapabilities(data unsafe.Pointer, seat *C.struct_wl_seat, caps C.
+@@ -476,10 +499,11 @@ func gio_onSeatCapabilities(data unsafe.Pointer, seat *C.struct_wl_seat, caps C.
  // content.
  func (s *wlSeat) flushOffers() {
  	for o := range s.offers {
@@ -229,7 +327,7 @@ index 3c893a7..175d927 100644
  		delete(s.offers, o)
  		callbackDelete(unsafe.Pointer(o))
  		C.wl_data_offer_destroy(o)
-@@ -725,6 +743,9 @@ func gio_onRegistryGlobal(data unsafe.Pointer, reg *C.struct_wl_registry, name C
+@@ -725,6 +749,9 @@ func gio_onRegistryGlobal(data unsafe.Pointer, reg *C.struct_wl_registry, name C
  		if d.seat != nil {
  			d.seat.initTextInput()
  		}
@@ -239,7 +337,7 @@ index 3c893a7..175d927 100644
  	case "wl_data_device_manager":
  		d.dataDeviceManager = (*C.struct_wl_data_device_manager)(C.wl_registry_bind(reg, name, &C.wl_data_device_manager_interface, 3))
  		d.bindDataDevice()
-@@ -753,15 +774,57 @@ func gio_onDataDeviceOffer(data unsafe.Pointer, dataDev *C.struct_wl_data_device
+@@ -753,15 +780,57 @@ func gio_onDataDeviceOffer(data unsafe.Pointer, dataDev *C.struct_wl_data_device
  	s.offers[id] = nil
  }
  
@@ -298,7 +396,7 @@ index 3c893a7..175d927 100644
  }
  
  //export gio_onDataDeviceMotion
-@@ -770,6 +833,45 @@ func gio_onDataDeviceMotion(data unsafe.Pointer, dataDev *C.struct_wl_data_devic
+@@ -770,6 +839,45 @@ func gio_onDataDeviceMotion(data unsafe.Pointer, dataDev *C.struct_wl_data_devic
  
  //export gio_onDataDeviceDrop
  func gio_onDataDeviceDrop(data unsafe.Pointer, dataDev *C.struct_wl_data_device) {
@@ -344,7 +442,7 @@ index 3c893a7..175d927 100644
  }
  
  //export gio_onDataDeviceSelection
-@@ -1057,12 +1159,21 @@ func (w *window) ReadClipboard() {
+@@ -1057,12 +1165,21 @@ func (w *window) ReadClipboard() {
  	w.disp.readClipClose = make(chan struct{})
  	r, err := w.disp.readClipboard()
  	if r == nil || err != nil {
@@ -366,7 +464,7 @@ index 3c893a7..175d927 100644
  		e := transfer.DataEvent{
  			Type: "application/text",
  			Open: func() io.ReadCloser {
-@@ -1174,10 +1285,48 @@ func (w *window) Perform(actions system.Action) {
+@@ -1174,10 +1291,48 @@ func (w *window) Perform(actions system.Action) {
  		switch action {
  		case system.ActionClose:
  			w.requestClose()
@@ -415,8 +513,11 @@ index 3c893a7..175d927 100644
  func (w *window) move(serial C.uint32_t) {
  	s := w.disp.seat
  	if w.inCompositor || s.pointerFocus != w {
-@@ -1395,7 +1544,9 @@ func gio_onFrameDone(data unsafe.Pointer, callback *C.struct_wl_callback, t C.ui
+@@ -1393,9 +1548,12 @@ func (r *repeatState) Repeat(d *wlDisplay) {
+ func gio_onFrameDone(data unsafe.Pointer, callback *C.struct_wl_callback, t C.uint32_t) {
+ 	C.wl_callback_destroy(callback)
  	w := callbackLoad(data).(*window)
++	w.lastShown = time.Now()
  	if w.lastFrameCallback == callback {
  		w.lastFrameCallback = nil
 -		w.draw(false)
@@ -426,7 +527,7 @@ index 3c893a7..175d927 100644
  	}
  }
  
-@@ -1418,6 +1569,10 @@ func (w *window) dispatch() {
+@@ -1418,6 +1576,10 @@ func (w *window) dispatch() {
  		return
  	}
  	select {
@@ -437,7 +538,33 @@ index 3c893a7..175d927 100644
  	case e := <-w.clipReads:
  		w.disp.readClipClose = nil
  		w.ProcessEvent(e)
-@@ -1971,16 +2126,26 @@ func (w *window) draw(sync bool) {
+@@ -1425,6 +1587,9 @@ func (w *window) dispatch() {
+ 		w.w.Invalidate()
+ 	default:
+ 	}
++	if w.uncappedFrame.Swap(false) {
++		w.draw(false)
++	}
+ }
+ 
+ func (w *window) ProcessEvent(e event.Event) {
+@@ -1478,6 +1643,15 @@ func (w *window) Run(f func()) {
+ 
+ func (w *window) Frame(frame *op.Ops) {
+ 	w.w.ProcessFrame(frame, nil)
++	if w.animating && uncapped.Load() {
++		// WazzapClients patch: draw the next frame now (uncapped.go), but
++		// from the event loop, after it reads the compositor's events:
++		// frames queued back to back would starve input and pings.
++		w.uncappedFrame.Store(true)
++		if w.disp != nil {
++			w.disp.wakeup()
++		}
++	}
+ }
+ 
+ // bindDataDevice initializes the dataDev field if and only if both
+@@ -1971,12 +2145,28 @@ func (w *window) draw(sync bool) {
  		w.ProcessEvent(ConfigEvent{Config: w.config})
  	}
  	anim := w.animating || w.fling.anim.Active()
@@ -452,25 +579,24 @@ index 3c893a7..175d927 100644
 +	// blocked the event loop too: pings went unanswered, and the compositor
 +	// called the app unresponsive. A draw asked for meanwhile waits for the
 +	// callback.
-+	if w.lastFrameCallback != nil {
++	// WazzapClients patch: uncapped (uncapped.go), a window shown lately
++	// draws without waiting for the callback, which it still asks for, to
++	// know it's still shown.
++	free := uncapped.Load() && time.Since(w.lastShown) < uncappedShown
++	if w.lastFrameCallback != nil && !free {
 +		if sync {
 +			w.redraw = true
 +		}
  		return
  	}
 -	if anim {
--		w.lastFrameCallback = C.wl_surface_frame(w.surf)
--		// Use the surface as listener data for gio_onFrameDone.
--		C.wl_callback_add_listener(w.lastFrameCallback, &C.gio_callback_listener, unsafe.Pointer(w.surf))
 +	if !anim && !sync {
 +		return
- 	}
-+	w.lastFrameCallback = C.wl_surface_frame(w.surf)
-+	// Use the surface as listener data for gio_onFrameDone.
-+	C.wl_callback_add_listener(w.lastFrameCallback, &C.gio_callback_listener, unsafe.Pointer(w.surf))
- 	w.ProcessEvent(frameEvent{
- 		FrameEvent: FrameEvent{
- 			Now:    time.Now(),
++	}
++	if w.lastFrameCallback == nil {
+ 		w.lastFrameCallback = C.wl_surface_frame(w.surf)
+ 		// Use the surface as listener data for gio_onFrameDone.
+ 		C.wl_callback_add_listener(w.lastFrameCallback, &C.gio_callback_listener, unsafe.Pointer(w.surf))
 diff --git a/app/os_x11.go b/app/os_x11.go
 index c021403..cebc9af 100644
 --- a/app/os_x11.go
@@ -709,6 +835,43 @@ index 0000000..cea71b0
 +	C.XSendEvent(w.x, w.dnd.source, C.False, C.NoEventMask, &xev)
 +	C.XFlush(w.x)
 +}
+diff --git a/app/uncapped.go b/app/uncapped.go
+new file mode 100644
+index 0000000..f27a122
+--- /dev/null
++++ b/app/uncapped.go
+@@ -0,0 +1,31 @@
++// SPDX-License-Identifier: Unlicense OR MIT
++
++package app
++
++import (
++	"sync/atomic"
++	"time"
++)
++
++// WazzapClients patch: uncapped frames, to measure how fast frames can be
++// drawn. Normally a window draws at most one frame per display refresh:
++// on Wayland it waits for the compositor's frame callback, elsewhere the
++// swap waits for vertical sync. With SetUncapped(true) a window that
++// animates draws its next frame as soon as the last one is done, as many
++// a second as the CPU and GPU allow; the display shows the newest of them
++// at each refresh. Frames the display never shows are drawn for nothing,
++// so turn it on for measuring only.
++
++var uncapped atomic.Bool
++
++// SetUncapped turns uncapped frames on or off for every window.
++func SetUncapped(on bool) { uncapped.Store(on) }
++
++// Uncapped reports whether frames are uncapped.
++func Uncapped() bool { return uncapped.Load() }
++
++// uncappedShown is how recently a Wayland window must have had a frame
++// shown for it to draw uncapped. A hidden window (on another workspace)
++// gets no frame callbacks and its buffers aren't released, so drawing
++// on would leave eglSwapBuffers waiting for a free one.
++const uncappedShown = 500 * time.Millisecond
 diff --git a/app/wayland_xdg_activation.c b/app/wayland_xdg_activation.c
 new file mode 100644
 index 0000000..7c24ce3
@@ -1223,11 +1386,180 @@ index 0000000..33103a4
 +#endif
 +
 +#endif
+diff --git a/gpu/caches.go b/gpu/caches.go
+index 0945e7a..6ba224d 100644
+--- a/gpu/caches.go
++++ b/gpu/caches.go
+@@ -126,6 +126,18 @@ func (r *opCache) put(key opKey, val opCacheValue) {
+ 	}
+ }
+ 
++// forget drops key's entry unless its GPU data was made (WazzapClients
++// patch: see drawOps.dropPaths).
++func (r *opCache) forget(key opKey) {
++	v := r.index[key]
++	if v == 0 || r.cache[v-1].data.data != nil {
++		return
++	}
++	delete(r.index, key)
++	r.cache[v-1] = opCacheValue{}
++	r.freelist = append(r.freelist, v-1)
++}
++
+ func (r *opCache) frame() {
+ 	r.freelist = r.freelist[:0]
+ 	for i, v := range r.cache {
 diff --git a/gpu/gpu.go b/gpu/gpu.go
-index bd8950f..bee71b8 100644
+index bd8950f..494fa19 100644
 --- a/gpu/gpu.go
 +++ b/gpu/gpu.go
-@@ -888,6 +888,11 @@ func (r *renderer) drawLayers(layers []opacityLayer, ops []imageOp) {
+@@ -66,6 +66,8 @@ type renderer struct {
+ 	intersections packer
+ 	layers        packer
+ 	layerFBOs     fboSet
++	// WazzapClients patch: see retain.go.
++	cc coverageCache
+ }
+ 
+ type drawOps struct {
+@@ -74,15 +76,18 @@ type drawOps struct {
+ 	transStack   []f32.Affine2D
+ 	layers       []opacityLayer
+ 	opacityStack []int
+-	vertCache    []byte
+-	viewport     image.Point
+-	clear        bool
+-	clearColor   f32color.RGBA
+-	imageOps     []imageOp
+-	pathOps      []*pathOp
+-	pathOpCache  []pathOp
+-	qs           quadSplitter
+-	pathCache    *opCache
++	// WazzapClients patch: see retain.go.
++	raster      rasterState
++	frameOps    *ops.Ops
++	vertCache   []byte
++	viewport    image.Point
++	clear       bool
++	clearColor  f32color.RGBA
++	imageOps    []imageOp
++	pathOps     []*pathOp
++	pathOpCache []pathOp
++	qs          quadSplitter
++	pathCache   *opCache
+ }
+ 
+ type opacityLayer struct {
+@@ -133,6 +138,9 @@ type pathOp struct {
+ 	pathVerts []byte
+ 	parent    *pathOp
+ 	place     placement
++	// ccNew marks a path placed in the coverage cache this frame, to be
++	// stenciled there (WazzapClients patch).
++	ccNew bool
+ }
+ 
+ type imageOp struct {
+@@ -367,6 +375,7 @@ func (g *gpu) Clear(col color.NRGBA) {
+ }
+ 
+ func (g *gpu) Release() {
++	g.drawOps.raster.release()
+ 	g.renderer.release()
+ 	g.drawOps.pathCache.release()
+ 	g.cache.release()
+@@ -385,6 +394,9 @@ func (g *gpu) collect(viewport image.Point, frameOps *op.Ops) {
+ 	g.renderer.blitter.viewport = viewport
+ 	g.renderer.pather.viewport = viewport
+ 	g.drawOps.reset(viewport)
++	// The raster cache reads the device's limits as it collects
++	// (retain.go); its textures are made and released in frame.
++	g.drawOps.raster.dev = g.ctx
+ 	g.drawOps.collect(frameOps, viewport)
+ 	if false && g.timers == nil && g.ctx.Caps().Features.Has(driver.FeatureTimers) {
+ 		g.frameStart = time.Now()
+@@ -404,7 +416,7 @@ func (g *gpu) frame(target RenderTarget) error {
+ 		expandPathOp(img.path, img.clip)
+ 	}
+ 	g.stencilTimer.begin()
+-	g.renderer.packStencils(&g.drawOps.pathOps)
++	g.renderer.packStencils(&g.drawOps.pathOps, g.drawOps.frameOps)
+ 	g.renderer.stencilClips(g.drawOps.pathCache, g.drawOps.pathOps)
+ 	g.renderer.packIntersections(g.drawOps.imageOps)
+ 	g.renderer.prepareIntersections(g.drawOps.imageOps)
+@@ -415,6 +427,7 @@ func (g *gpu) frame(target RenderTarget) error {
+ 	g.renderer.prepareDrawOps(g.drawOps.imageOps)
+ 	g.drawOps.layers = g.renderer.packLayers(g.drawOps.layers)
+ 	g.renderer.drawLayers(g.drawOps.layers, g.drawOps.imageOps)
++	g.renderer.drawRasters(&g.drawOps.raster, g.drawOps.imageOps)
+ 	d := driver.LoadDesc{
+ 		ClearColor: g.drawOps.clearColor,
+ 	}
+@@ -430,6 +443,7 @@ func (g *gpu) frame(target RenderTarget) error {
+ 	g.cleanupTimer.begin()
+ 	g.cache.frame()
+ 	g.drawOps.pathCache.frame()
++	g.drawOps.raster.evict()
+ 	g.cleanupTimer.end()
+ 	if false && g.timers.ready() {
+ 		st, covt, cleant := g.stencilTimer.Elapsed, g.coverTimer.Elapsed, g.cleanupTimer.Elapsed
+@@ -665,12 +679,16 @@ func createColorPrograms(b driver.Device, vsSrc shader.Sources, fsSrc [3]shader.
+ }
+ 
+ func (r *renderer) stencilClips(pathCache *opCache, ops []*pathOp) {
++	r.stencilCached(pathCache, ops) // WazzapClients patch: see retain.go
+ 	if len(r.packer.sizes) == 0 {
+ 		return
+ 	}
+ 	fbo := -1
+ 	r.pather.begin(r.packer.sizes)
+ 	for _, p := range ops {
++		if p.place.Idx >= ccBase {
++			continue // in the coverage cache
++		}
+ 		if fbo != p.place.Idx {
+ 			if fbo != -1 {
+ 				r.ctx.EndRenderPass()
+@@ -785,19 +803,36 @@ func (r *renderer) packIntersections(ops []imageOp) {
+ 	}
+ }
+ 
+-func (r *renderer) packStencils(pops *[]*pathOp) {
++func (r *renderer) packStencils(pops *[]*pathOp, frameOps *ops.Ops) {
+ 	r.packer.clear()
+ 	ops := *pops
++	r.cc.frame++ // WazzapClients patch: see retain.go
+ 	// Allocate atlas space for cover textures.
+ 	var i int
+ 	for i < len(ops) {
++		if r.cc.restart {
++			// The coverage cache started over: place every path again.
++			r.cc.restart = false
++			r.packer.clear()
++			i = 0
++		}
+ 		p := ops[i]
+ 		if p.clip.Empty() {
+ 			ops[i] = ops[len(ops)-1]
+ 			ops = ops[:len(ops)-1]
+ 			continue
+ 		}
+-		place, ok := r.packer.add(p.clip.Size())
++		place, isNew, ok := r.cc.lookup(p, frameOps)
++		if r.cc.restart {
++			continue
++		}
++		if ok {
++			p.place, p.ccNew = place, isNew
++			i++
++			continue
++		}
++		p.ccNew = false
++		place, ok = r.packer.add(p.clip.Size())
+ 		if !ok {
+ 			// The clip area is at most the entire screen. Hopefully no
+ 			// screen is larger than GL_MAX_TEXTURE_SIZE.
+@@ -888,6 +923,11 @@ func (r *renderer) drawLayers(layers []opacityLayer, ops []imageOp) {
  
  func (d *drawOps) reset(viewport image.Point) {
  	d.viewport = viewport
@@ -1239,14 +1571,1341 @@ index bd8950f..bee71b8 100644
  	d.imageOps = d.imageOps[:0]
  	d.pathOps = d.pathOps[:0]
  	d.pathOpCache = d.pathOpCache[:0]
-@@ -1111,6 +1116,7 @@ loop:
- 			if bounds.Min == (image.Point{}) && bounds.Max == d.viewport && rect && mat.opaque && (mat.material == materialColor) && len(d.opacityStack) == 0 {
+@@ -895,6 +935,7 @@ func (d *drawOps) reset(viewport image.Point) {
+ 	d.transStack = d.transStack[:0]
+ 	d.layers = d.layers[:0]
+ 	d.opacityStack = d.opacityStack[:0]
++	d.raster.beginFrame()
+ }
+ 
+ func (d *drawOps) collect(root *op.Ops, viewport image.Point) {
+@@ -906,6 +947,7 @@ func (d *drawOps) collect(root *op.Ops, viewport image.Point) {
+ 		ops = &root.Internal
+ 	}
+ 	d.reader.Reset(ops)
++	d.frameOps = ops
+ 	d.collectOps(&d.reader, viewf)
+ }
+ 
+@@ -1015,6 +1057,12 @@ loop:
+ 			d.layers[idx].opEnd = len(d.imageOps)
+ 			d.opacityStack = d.opacityStack[:n-1]
+ 
++		case ops.TypeRaster:
++			callee, rng := ops.DecodeRaster(encOp.Data, encOp.Refs)
++			d.rasterBegin(r, &state, &viewport, callee, rng)
++		case ops.TypeRasterEnd:
++			d.rasterEnd(r, &state, &viewport)
++
+ 		case ops.TypeStroke:
+ 			quads.key.strokeWidth = decodeStrokeOp(encOp.Data)
+ 
+@@ -1062,9 +1110,11 @@ loop:
+ 			state.cpath = state.cpath.parent
+ 
+ 		case ops.TypeColor:
++			d.raster.setPaint() // WazzapClients patch: see retain.go
+ 			state.matType = materialColor
+ 			state.color = decodeColorOp(encOp.Data)
+ 		case ops.TypeLinearGradient:
++			d.raster.setPaint() // WazzapClients patch: see retain.go
+ 			state.matType = materialLinearGradient
+ 			op := decodeLinearGradientOp(encOp.Data)
+ 			state.stop1 = op.stop1
+@@ -1072,9 +1122,11 @@ loop:
+ 			state.color1 = op.color1
+ 			state.color2 = op.color2
+ 		case ops.TypeImage:
++			d.raster.setPaint() // WazzapClients patch: see retain.go
+ 			state.matType = materialTexture
+ 			state.image = decodeImageOp(encOp.Data, encOp.Refs)
+ 		case ops.TypePaint:
++			d.raster.usePaint() // WazzapClients patch: see retain.go
+ 			// Transform (if needed) the painting rectangle and if so generate a clip path,
+ 			// for those cases also compute a partialTrans that maps texture coordinates between
+ 			// the new bounding rectangle and the transformed original paint rectangle.
+@@ -1108,9 +1160,11 @@ loop:
+ 			mat := state.materialFor(bnd, off, partialTrans, bounds)
+ 
+ 			rect := state.cpath == nil || state.cpath.rect
+-			if bounds.Min == (image.Point{}) && bounds.Max == d.viewport && rect && mat.opaque && (mat.material == materialColor) && len(d.opacityStack) == 0 {
++			if bounds.Min == (image.Point{}) && bounds.Max == d.viewport && rect && mat.opaque && (mat.material == materialColor) && len(d.opacityStack) == 0 &&
++				d.raster.capturing == 0 && len(d.raster.jobs) == 0 {
  				// The image is a uniform opaque color and takes up the whole screen.
  				// Scrap images up to and including this image and set clear color.
 +				clear(d.imageOps) // WazzapClients patch: see reset
  				d.imageOps = d.imageOps[:0]
  				d.clearColor = mat.color.Opaque()
  				d.clear = true
+@@ -1205,7 +1259,7 @@ func (r *renderer) uploadImages(cache *textureCache, ops []imageOp) {
+ 	for i := range ops {
+ 		img := &ops[i]
+ 		m := img.material
+-		if m.material == materialTexture {
++		if m.material == materialTexture && m.data.src != nil {
+ 			img.material.tex = r.texHandle(cache, m.data)
+ 		}
+ 	}
+diff --git a/gpu/headless/raster_test.go b/gpu/headless/raster_test.go
+new file mode 100644
+index 0000000..a2be073
+--- /dev/null
++++ b/gpu/headless/raster_test.go
+@@ -0,0 +1,271 @@
++// SPDX-License-Identifier: Unlicense OR MIT
++
++package headless
++
++// WazzapClients patch: the raster cache (gpu/retain.go) draws a call
++// added with op.CallOp.AddRaster from a picture from its third frame on.
++// Each test draws enough frames for the picture to be drawn, and checks
++// that it shows what drawing the call would.
++
++import (
++	"image"
++	"image/color"
++	"testing"
++
++	"gioui.org/gpu"
++	"gioui.org/internal/f32color"
++	"gioui.org/op"
++	"gioui.org/op/clip"
++	"gioui.org/op/paint"
++)
++
++var (
++	red  = color.NRGBA{R: 0xff, A: 0xff}
++	blue = color.NRGBA{B: 0xff, A: 0xff}
++)
++
++// rasterFrames draws frame(i) for frames i = 0 to n-1 and returns the
++// last frame's pixels.
++func rasterFrames(t *testing.T, w *Window, n int, frame func(o *op.Ops, i int)) *image.RGBA {
++	t.Helper()
++	var o op.Ops
++	for i := range n {
++		o.Reset()
++		frame(&o, i)
++		if err := w.Frame(&o); err != nil {
++			t.Fatal(err)
++		}
++	}
++	img := image.NewRGBA(image.Rectangle{Max: w.Size()})
++	if err := w.Screenshot(img); err != nil {
++		t.Fatal(err)
++	}
++	return img
++}
++
++func wantColor(t *testing.T, img *image.RGBA, x, y int, want color.NRGBA) {
++	t.Helper()
++	if got := img.RGBAAt(x, y); got != f32color.NRGBAToRGBA(want) {
++		t.Errorf("(%d,%d) = %v, want %v", x, y, got, f32color.NRGBAToRGBA(want))
++	}
++}
++
++// TestRasterRanges checks that two recordings in one Ops are two
++// pictures.
++func TestRasterRanges(t *testing.T) {
++	w, release := newTestWindow(t)
++	defer release()
++	var rec op.Ops
++	m := op.Record(&rec)
++	paint.FillShape(&rec, red, clip.Rect(image.Rect(0, 0, 50, 50)).Op())
++	c1 := m.Stop()
++	m = op.Record(&rec)
++	paint.FillShape(&rec, blue, clip.Rect(image.Rect(0, 0, 50, 50)).Op())
++	c2 := m.Stop()
++	caps, hits := gpu.RasterStats()
++	img := rasterFrames(t, w, 4, func(o *op.Ops, _ int) {
++		st := op.Offset(image.Pt(100, 100)).Push(o)
++		c1.AddRaster(o)
++		st.Pop()
++		st = op.Offset(image.Pt(200, 100)).Push(o)
++		c2.AddRaster(o)
++		st.Pop()
++	})
++	wantColor(t, img, 125, 125, red)
++	wantColor(t, img, 225, 125, blue)
++	// The second frame captured both, and the ones after drew them from
++	// their pictures.
++	if c, h := gpu.RasterStats(); c-caps != 2 || h-hits != 4 {
++		t.Errorf("%d pictures made and %d drawn, want 2 and 4", c-caps, h-hits)
++	}
++}
++
++// TestRasterPaintSameFrame checks that a recording drawn twice in a frame
++// under different paint keeps the picture of the first, which another
++// recording captured in that frame mustn't take over.
++func TestRasterPaintSameFrame(t *testing.T) {
++	w, release := newTestWindow(t)
++	defer release()
++	var rec op.Ops
++	m := op.Record(&rec)
++	st := clip.Rect(image.Rect(0, 0, 50, 50)).Push(&rec)
++	paint.PaintOp{}.Add(&rec)
++	st.Pop()
++	a := m.Stop()
++	m = op.Record(&rec)
++	paint.FillShape(&rec, color.NRGBA{G: 0xff, A: 0xff}, clip.Rect(image.Rect(0, 0, 50, 50)).Op())
++	b := m.Stop()
++	// Each frame is checked: the second, where both are captured, most.
++	for range 4 {
++		img := rasterFrames(t, w, 1, func(o *op.Ops, _ int) {
++			for i, col := range []color.NRGBA{red, blue} {
++				paint.ColorOp{Color: col}.Add(o)
++				st := op.Offset(image.Pt(100*i, 0)).Push(o)
++				a.AddRaster(o)
++				st.Pop()
++			}
++			st := op.Offset(image.Pt(200, 0)).Push(o)
++			b.AddRaster(o)
++			st.Pop()
++		})
++		wantColor(t, img, 25, 25, red)
++		wantColor(t, img, 125, 25, blue)
++		wantColor(t, img, 225, 25, color.NRGBA{G: 0xff, A: 0xff})
++	}
++}
++
++// TestRasterHiddenFirst checks that a recording drawn out of sight before
++// it's drawn where it shows still gets a picture.
++func TestRasterHiddenFirst(t *testing.T) {
++	w, release := newTestWindow(t)
++	defer release()
++	var rec op.Ops
++	m := op.Record(&rec)
++	paint.FillShape(&rec, red, clip.Rect(image.Rect(0, 0, 50, 50)).Op())
++	c := m.Stop()
++	caps, hits := gpu.RasterStats()
++	img := rasterFrames(t, w, 4, func(o *op.Ops, _ int) {
++		st := op.Offset(image.Pt(-1000, 0)).Push(o)
++		c.AddRaster(o)
++		st.Pop()
++		c.AddRaster(o)
++	})
++	wantColor(t, img, 25, 25, red)
++	if c, h := gpu.RasterStats(); c == caps || h == hits {
++		t.Errorf("%d pictures made and %d drawn, want some", c-caps, h-hits)
++	}
++}
++
++// TestRasterPaint checks that a recording painting with the paint it's
++// called under isn't drawn from a picture made under other paint.
++func TestRasterPaint(t *testing.T) {
++	w, release := newTestWindow(t)
++	defer release()
++	var rec op.Ops
++	m := op.Record(&rec)
++	st := clip.Rect(image.Rect(0, 0, 50, 50)).Push(&rec)
++	paint.PaintOp{}.Add(&rec)
++	st.Pop()
++	c := m.Stop()
++	img := rasterFrames(t, w, 5, func(o *op.Ops, i int) {
++		col := red
++		if i == 4 {
++			col = blue
++		}
++		paint.ColorOp{Color: col}.Add(o)
++		c.AddRaster(o)
++	})
++	wantColor(t, img, 25, 25, blue)
++}
++
++// TestRasterTransform checks that a transform a recording leaves changed
++// still moves what's drawn after it.
++func TestRasterTransform(t *testing.T) {
++	w, release := newTestWindow(t)
++	defer release()
++	var rec op.Ops
++	m := op.Record(&rec)
++	paint.FillShape(&rec, red, clip.Rect(image.Rect(0, 0, 20, 20)).Op())
++	op.Offset(image.Pt(100, 0)).Add(&rec)
++	c := m.Stop()
++	img := rasterFrames(t, w, 4, func(o *op.Ops, _ int) {
++		c.AddRaster(o)
++		paint.FillShape(o, blue, clip.Rect(image.Rect(0, 0, 20, 20)).Op())
++	})
++	wantColor(t, img, 10, 10, red)
++	wantColor(t, img, 110, 10, blue)
++}
++
++// TestRasterRejected checks that a recording too big for a picture is
++// drawn as usual, from the paint it was called under.
++func TestRasterRejected(t *testing.T) {
++	w, release := newTestWindow(t)
++	defer release()
++	var rec op.Ops
++	m := op.Record(&rec)
++	st := clip.Rect(image.Rect(0, 0, 20, 20)).Push(&rec)
++	paint.PaintOp{}.Add(&rec)
++	st.Pop()
++	paint.ColorOp{Color: blue}.Add(&rec)
++	st = clip.Rect(image.Rect(0, 40, 20000, 60)).Push(&rec)
++	paint.PaintOp{}.Add(&rec)
++	st.Pop()
++	c := m.Stop()
++	for n := 1; n <= 3; n++ {
++		img := rasterFrames(t, w, n, func(o *op.Ops, _ int) {
++			paint.ColorOp{Color: red}.Add(o)
++			c.AddRaster(o)
++		})
++		wantColor(t, img, 10, 10, red)
++		wantColor(t, img, 10, 50, blue)
++	}
++}
++
++// TestRasterNoTexture checks that content whose picture gets no texture
++// is still drawn, cut to the clip around it.
++func TestRasterNoTexture(t *testing.T) {
++	w, release := newTestWindow(t)
++	defer release()
++	gpu.FailRasterTextures(true)
++	defer gpu.FailRasterTextures(false)
++	var rec op.Ops
++	m := op.Record(&rec)
++	paint.FillShape(&rec, red, clip.Rect(image.Rect(0, 0, 200, 200)).Op())
++	paint.FillShape(&rec, blue, clip.Rect(image.Rect(20, 20, 40, 40)).Op())
++	c := m.Stop()
++	for range 4 {
++		img := rasterFrames(t, w, 1, func(o *op.Ops, _ int) {
++			st := clip.Rect(image.Rect(0, 0, 100, 100)).Push(o)
++			c.AddRaster(o)
++			st.Pop()
++		})
++		wantColor(t, img, 10, 10, red)
++		wantColor(t, img, 30, 30, blue)
++		wantColor(t, img, 90, 90, red)
++		wantColor(t, img, 150, 150, color.NRGBA{})
++	}
++}
++
++// TestRasterNoTextureCut checks the same for content cut on its top and
++// left: a picture's texture coordinates and a curved path's coverage move
++// with the cut.
++func TestRasterNoTextureCut(t *testing.T) {
++	w, release := newTestWindow(t)
++	defer release()
++	gpu.FailRasterTextures(true)
++	defer gpu.FailRasterTextures(false)
++	// A picture, red on its left half and blue on its right.
++	pic := image.NewRGBA(image.Rect(0, 0, 200, 200))
++	for y := range 200 {
++		for x := range 200 {
++			c := color.RGBA{R: 0xff, A: 0xff}
++			if x >= 100 {
++				c = color.RGBA{B: 0xff, A: 0xff}
++			}
++			pic.SetRGBA(x, y, c)
++		}
++	}
++	var rec op.Ops
++	m := op.Record(&rec)
++	paint.NewImageOp(pic).Add(&rec)
++	paint.PaintOp{}.Add(&rec)
++	// A green disc whose right edge is at x = 300.
++	st := clip.Ellipse(image.Rect(200, 100, 300, 200)).Push(&rec)
++	paint.ColorOp{Color: color.NRGBA{G: 0xff, A: 0xff}}.Add(&rec)
++	paint.PaintOp{}.Add(&rec)
++	st.Pop()
++	c := m.Stop()
++	for range 4 {
++		img := rasterFrames(t, w, 1, func(o *op.Ops, _ int) {
++			st := clip.Rect(image.Rect(150, 120, 400, 400)).Push(o)
++			c.AddRaster(o)
++			st.Pop()
++		})
++		wantColor(t, img, 160, 130, blue)
++		wantColor(t, img, 140, 130, color.NRGBA{})
++		// Near the disc's edge, cut 20 px from its top: inside it, and
++		// outside it below.
++		wantColor(t, img, 230, 123, color.NRGBA{G: 0xff, A: 0xff})
++		wantColor(t, img, 222, 197, color.NRGBA{})
++	}
++}
+diff --git a/gpu/internal/opengl/opengl.go b/gpu/internal/opengl/opengl.go
+index 43f4b5b..6b02fb1 100644
+--- a/gpu/internal/opengl/opengl.go
++++ b/gpu/internal/opengl/opengl.go
+@@ -52,6 +52,7 @@ type glState struct {
+ 	drawFBO     gl.Framebuffer
+ 	readFBO     gl.Framebuffer
+ 	vertAttribs [5]struct {
++		set        bool // WazzapClients patch: the pointer below was set
+ 		obj        gl.Buffer
+ 		enabled    bool
+ 		size       int
+@@ -154,6 +155,9 @@ type uniformLocation struct {
+ 	offset  int
+ 	typ     shader.DataType
+ 	size    int
++	// WazzapClients patch: the value the program holds, once set.
++	set  bool
++	last [4]float32
+ }
+ 
+ // textureTriple holds the type settings for
+@@ -411,8 +415,14 @@ func (s *glState) setVertexAttribArray(f *gl.Functions, idx int, enabled bool) {
+ }
+ 
+ func (s *glState) vertexAttribPointer(f *gl.Functions, buf gl.Buffer, idx, size int, typ gl.Enum, normalized bool, stride, offset int) {
+-	s.bindBuffer(f, gl.ARRAY_BUFFER, buf)
+ 	a := &s.vertAttribs[idx]
++	// WazzapClients patch: every draw set its attributes again, the same as
++	// the last draw's but for a few. Each is a cgo call and driver work.
++	if a.set && a.obj.Equal(buf) && a.size == size && a.typ == typ && a.normalized == normalized && a.stride == stride && a.offset == uintptr(offset) {
++		return
++	}
++	a.set = true
++	s.bindBuffer(f, gl.ARRAY_BUFFER, buf)
+ 	a.obj = buf
+ 	a.size = size
+ 	a.typ = typ
+@@ -456,6 +466,11 @@ func (s *glState) deleteFramebuffer(f *gl.Functions, fbo gl.Framebuffer) {
+ 
+ func (s *glState) deleteBuffer(f *gl.Functions, b gl.Buffer) {
+ 	f.DeleteBuffer(b)
++	for i := range s.vertAttribs {
++		if b.Equal(s.vertAttribs[i].obj) {
++			s.vertAttribs[i].set = false
++		}
++	}
+ 	if b.Equal(s.arrayBuf) {
+ 		s.arrayBuf = gl.Buffer{}
+ 	}
+@@ -1020,11 +1035,22 @@ func (p *uniforms) update(funcs *gl.Functions, buf *buffer) {
+ 		panic(fmt.Errorf("uniform buffer too small, got %d need %d", buf.size, p.size))
+ 	}
+ 	data := buf.data
+-	for _, u := range p.locs {
++	for i := range p.locs {
++		u := &p.locs[i]
+ 		if !u.uniform.Valid() {
+ 			continue
+ 		}
+ 		data := data[u.offset:]
++		// WazzapClients patch: a program keeps its uniforms, so skip the
++		// ones that hold the value already (most of them, draw after draw).
++		if u.typ == shader.DataTypeFloat && u.size >= 1 && u.size <= 4 {
++			var v [4]float32
++			copy(v[:u.size], unsafe.Slice((*float32)(unsafe.Pointer(unsafe.SliceData(data))), u.size))
++			if u.set && v == u.last {
++				continue
++			}
++			u.set, u.last = true, v
++		}
+ 		switch {
+ 		case u.typ == shader.DataTypeFloat && u.size == 1:
+ 			data := data[:4]
+diff --git a/gpu/path.go b/gpu/path.go
+index 3470263..6e2e07b 100644
+--- a/gpu/path.go
++++ b/gpu/path.go
+@@ -74,6 +74,8 @@ type stenciler struct {
+ 	fbos          fboSet
+ 	intersections fboSet
+ 	indexBuf      driver.Buffer
++	// cc is the coverage cache's page (WazzapClients patch, retain.go).
++	cc fboSet
+ }
+ 
+ type stencilUniforms struct {
+@@ -298,6 +300,7 @@ func (s *fboSet) delete(ctx driver.Device, idx int) {
+ 
+ func (s *stenciler) release() {
+ 	s.fbos.delete(s.ctx, 0)
++	s.cc.delete(s.ctx, 0)
+ 	s.intersections.delete(s.ctx, 0)
+ 	s.pipeline.pipeline.Release()
+ 	s.ipipeline.pipeline.Release()
+@@ -348,6 +351,9 @@ func (s *stenciler) beginIntersect(sizes []image.Point) {
+ }
+ 
+ func (s *stenciler) cover(idx int) FBO {
++	if idx >= ccBase {
++		return s.cc.fbos[idx-ccBase]
++	}
+ 	return s.fbos.fbos[idx]
+ }
+ 
+diff --git a/gpu/retain.go b/gpu/retain.go
+new file mode 100644
+index 0000000..e2d9887
+--- /dev/null
++++ b/gpu/retain.go
+@@ -0,0 +1,762 @@
++// SPDX-License-Identifier: Unlicense OR MIT
++
++package gpu
++
++// WazzapClients patch: two caches that keep work from one frame to the
++// next, for lists that scroll.
++//
++// The coverage cache keeps a path's coverage (the stencil pass's output),
++// so a path drawn again at the same size and sub-pixel offset, as text is
++// while a list scrolls by whole pixels, isn't stenciled again. Upstream
++// stenciled every path of every frame.
++//
++// The raster cache keeps the content of a call added with
++// op.CallOp.AddRaster as a picture: content the app recorded into an
++// op.Ops of its own and replays unchanged. On the second frame that
++// replays the same recording it is rendered into a texture, and from then
++// on drawn as that texture, at whatever whole-pixel offset, without
++// decoding its ops.
++
++import (
++	"errors"
++	"image"
++	"image/color"
++	"math"
++	"reflect"
++	"slices"
++	"sync/atomic"
++
++	"gioui.org/gpu/internal/driver"
++	"gioui.org/internal/f32"
++	"gioui.org/internal/ops"
++)
++
++// Coverage cache.
++
++const (
++	// ccBase is added to a placement's page index for a page of the
++	// coverage cache, so the code that draws with coverage tells them from
++	// the frame's own pages (stenciler.cover).
++	ccBase = 1 << 20
++	// ccPage is the cache's one page: 8 MB of R16F, about 3 screens of
++	// text at 2560x1600.
++	ccPage = 2048
++	// ccMaxPx is the largest path cached; bigger ones are rare and
++	// stencil cheaply for their area.
++	ccMaxPx = 128 * 1024
++)
++
++type ccKey struct {
++	path opKey
++	size image.Point
++	frac f32.Point
++}
++
++type coverageCache struct {
++	pack    packer
++	entries map[ccKey]placement
++	// clear marks the page to clear before stenciling into it.
++	clear bool
++	frame int
++	// resetAt is the frame the cache last started over in; restart asks
++	// packStencils to place the frame's paths again after it did.
++	resetAt int
++	restart bool
++	// seen and seenPrev are the clipped paths drawn this frame and the
++	// last.
++	seen, seenPrev map[ccKey]bool
++	seenFrame      int
++}
++
++func (c *coverageCache) reset() {
++	c.pack.maxDims = image.Pt(ccPage, ccPage)
++	c.pack.clear()
++	clear(c.entries)
++	c.clear = true
++}
++
++// lookup places p in the cache, reporting whether it must be stenciled
++// there this frame; ok is false for a path the cache doesn't take, and
++// then c.restart may ask to place the frame's paths again.
++func (c *coverageCache) lookup(p *pathOp, frameOps *ops.Ops) (place placement, isNew, ok bool) {
++	if !p.path || p.pathKey.Owner() == frameOps {
++		// A path recorded in the frame's own ops is new every frame.
++		return placement{}, false, false
++	}
++	sz := p.clip.Size()
++	if sz.X*sz.Y > ccMaxPx || sz.X > ccPage || sz.Y > ccPage {
++		return placement{}, false, false
++	}
++	b := p.bounds.Add(p.off)
++	whole := image.Rect(int(math.Floor(float64(b.Min.X))), int(math.Floor(float64(b.Min.Y))),
++		int(math.Ceil(float64(b.Max.X))), int(math.Ceil(float64(b.Max.Y))))
++	k := ccKey{path: p.pathKey, size: sz, frac: p.off.Sub(f32.Pt(float32(p.clip.Min.X), float32(p.clip.Min.Y)))}
++	if c.entries == nil {
++		c.entries = make(map[ccKey]placement)
++		c.seen, c.seenPrev = map[ccKey]bool{}, map[ccKey]bool{}
++		c.reset()
++	}
++	if pl, hit := c.entries[k]; hit {
++		return pl, false, true
++	}
++	if p.clip != whole {
++		// A path clipped the same way two frames running is clipped by
++		// something that moves with it (a label's box). One cut by the
++		// edge of a list sliding past is cut anew every frame: keep it
++		// out, or it fills the page.
++		if c.seenFrame != c.frame {
++			c.seenPrev, c.seen = c.seen, c.seenPrev
++			clear(c.seen)
++			c.seenFrame = c.frame
++		}
++		c.seen[k] = true
++		if !c.seenPrev[k] {
++			return placement{}, false, false
++		}
++	}
++	pl, fits := c.pack.tryAdd(sz)
++	if !fits {
++		switch {
++		case len(c.pack.sizes) == 0:
++			c.pack.newPage()
++		case c.resetAt != c.frame:
++			// Start over. Paths placed already this frame point into the
++			// page now cleared: the caller places them again.
++			c.reset()
++			c.resetAt = c.frame
++			c.pack.newPage()
++			c.restart = true
++			return placement{}, false, false
++		default:
++			return placement{}, false, false
++		}
++		if pl, fits = c.pack.tryAdd(sz); !fits {
++			return placement{}, false, false
++		}
++	}
++	pl.Idx += ccBase
++	c.entries[k] = pl
++	return pl, true, true
++}
++
++// stencilCached stencils the paths new to the coverage cache into its
++// page, which keeps what it holds from frame to frame.
++func (r *renderer) stencilCached(pathCache *opCache, ops []*pathOp) {
++	st := r.pather.stenciler
++	if len(r.cc.pack.sizes) > 0 {
++		st.cc.resize(r.ctx, driver.TextureFormatFloat, []image.Point{{X: ccPage, Y: ccPage}})
++	}
++	fbo := -1
++	for _, p := range ops {
++		if !p.ccNew {
++			continue
++		}
++		if fbo != p.place.Idx {
++			if fbo != -1 {
++				r.ctx.EndRenderPass()
++			}
++			fbo = p.place.Idx
++			d := driver.LoadDesc{Action: driver.LoadActionKeep}
++			if r.cc.clear {
++				d.Action = driver.LoadActionClear
++				r.cc.clear = false
++			}
++			r.ctx.BeginRenderPass(st.cover(fbo).tex, d)
++			r.ctx.BindPipeline(st.pipeline.pipeline.pipeline)
++			r.ctx.BindIndexBuffer(st.indexBuf)
++		}
++		v, _ := pathCache.get(p.pathKey)
++		r.pather.stencilPath(p.clip, p.off, p.place.Pos, v.data)
++	}
++	if fbo != -1 {
++		r.ctx.EndRenderPass()
++	}
++}
++
++// Raster cache.
++
++const (
++	rasterMaxDim = 4096
++	// rasterBudget bounds the pictures kept, in bytes of texture (in
++	// system memory with integrated graphics). A capture that wouldn't
++	// fit in it, after the pictures not drawn this frame go, is drawn as
++	// usual.
++	rasterBudget = 32 << 20
++	// rasterKeepIdle is how many frames a picture not drawn is kept.
++	rasterKeepIdle = 120
++	// rasterPool is how many textures of pictures let go of are kept for
++	// new ones: making and freeing a texture for each row scrolled past
++	// costs the driver more than reusing one.
++	rasterPool = 16
++	// rasterRetry is how many frames content that found no room in the
++	// budget, or no texture, is drawn as usual before it's tried again.
++	rasterRetry = 30
++)
++
++// rasterCaptures and rasterHits count the pictures made and drawn, for
++// tests (RasterStats).
++var rasterCaptures, rasterHits atomic.Uint64
++
++// rasterNoTextures makes every new picture's texture fail, for tests
++// (FailRasterTextures).
++var rasterNoTextures atomic.Bool
++
++// FailRasterTextures makes the raster cache's new textures fail while on,
++// as when the device is out of memory (WazzapClients patch, for tests).
++func FailRasterTextures(on bool) { rasterNoTextures.Store(on) }
++
++// RasterStats reports how many pictures the raster cache made and how
++// many times it drew one instead of its content, in every renderer so far
++// (WazzapClients patch, for tests).
++func RasterStats() (captures, hits uint64) {
++	return rasterCaptures.Load(), rasterHits.Load()
++}
++
++type rasterKey struct {
++	ops     *ops.Ops
++	version uint32
++	// rng is the part of ops called: one Ops may hold several recordings.
++	rng  ops.RasterRange
++	frac f32.Point
++}
++
++// rasterPaint is the paint state a recording may draw with without
++// setting it: a picture of it holds the paint it was captured with.
++type rasterPaint struct {
++	matType        materialType
++	image          imageOpData
++	color          color.NRGBA
++	stop1, stop2   f32.Point
++	color1, color2 color.NRGBA
++}
++
++func paintOf(s *drawState) rasterPaint {
++	return rasterPaint{matType: s.matType, image: s.image, color: s.color,
++		stop1: s.stop1, stop2: s.stop2, color1: s.color1, color2: s.color2}
++}
++
++// withPaint returns s with the paint p.
++func withPaint(s drawState, p rasterPaint) drawState {
++	s.matType, s.image, s.color = p.matType, p.image, p.color
++	s.stop1, s.stop2, s.color1, s.color2 = p.stop1, p.stop2, p.color1, p.color2
++	return s
++}
++
++func (p rasterPaint) same(q rasterPaint) bool {
++	if p.image.src != q.image.src || p.image.filter != q.image.filter {
++		return false
++	}
++	// paint.NewImageOp's handles are pointers; a handle of a type that
++	// can't be compared is taken to differ.
++	if p.image.handle != nil || q.image.handle != nil {
++		if t := reflect.TypeOf(p.image.handle); t == nil || !t.Comparable() || p.image.handle != q.image.handle {
++			return false
++		}
++	}
++	p.image, q.image = imageOpData{}, imageOpData{}
++	return p == q
++}
++
++type rasterEntry struct {
++	tex     driver.Texture
++	texSize image.Point
++	size    image.Point
++	// rel is where the content's bounds start, from the call's origin.
++	rel  image.Point
++	used int
++	// before is the paint the content was captured under, and usesPaint
++	// whether it painted with it before setting paint of its own: only
++	// then is it drawn from the picture under that paint alone.
++	before         rasterPaint
++	set, usesPaint bool
++	// after is the paint state the content left behind, which ops after
++	// the call may rely on.
++	after drawState
++}
++
++type rasterMode uint8
++
++const (
++	rasterPlain rasterMode = iota
++	rasterDrawn
++	rasterCapture
++)
++
++type rasterFrame struct {
++	mode   rasterMode
++	key    rasterKey
++	origin image.Point
++	saved  ops.Reader
++	// entry is the draw state the call started in, which a capture given
++	// up on replays the call from.
++	entry drawState
++	// set and usesPaint are whether the content set paint of its own,
++	// and whether it painted before it did.
++	set, usesPaint bool
++	deferred       int
++	view           f32.Rectangle
++	start          int
++	paths          int
++	layers         int
++	outer          f32.Rectangle
++}
++
++type rasterJob struct {
++	key        rasterKey
++	start, end int
++	rect, vis  image.Rectangle
++	entry      *rasterEntry
++}
++
++// rasterSeen is the last frame a recording was drawn in, and the one
++// before: every instance of it in a frame may be captured if it was drawn
++// in the frame before, whichever instance comes first.
++type rasterSeen struct {
++	version, lastVersion uint32
++	frame, last          int
++	before               bool // drawn in an earlier frame
++}
++
++// rasterCall is a recording: the part of an Ops a call draws.
++type rasterCall struct {
++	ops *ops.Ops
++	rng ops.RasterRange
++}
++
++type rasterTex struct {
++	tex  driver.Texture
++	size image.Point
++}
++
++type rasterState struct {
++	// dev makes the pictures' textures as content is captured, so content
++	// without one is drawn as usual.
++	dev     driver.Device
++	frame   int
++	entries map[rasterKey]*rasterEntry
++	seen    map[rasterCall]rasterSeen
++	// noRaster are the recordings that can't be pictures, and the frame
++	// each was last drawn in: they go once their recording is reset or
++	// isn't drawn for a while, and with them what they kept reachable.
++	noRaster map[rasterKey]int
++	// later are the recordings that found no room in the budget, or no
++	// texture, and the frame from which they may be tried again.
++	later map[rasterKey]int
++	// releases are textures to release once the frame has begun: on a
++	// context shared with the host, the backend saves the host's state
++	// when it begins, and texture calls before that changed it.
++	releases  []driver.Texture
++	stack     []rasterFrame
++	capturing int
++	// capture is the capture under way's frame in stack (captures don't
++	// nest), while capturing.
++	capture int
++	jobs    []rasterJob
++	pool    []rasterTex
++	bytes   int
++}
++
++func (s *rasterState) beginFrame() {
++	s.frame++
++	s.stack = s.stack[:0]
++	s.capturing = 0
++	clear(s.jobs)
++	s.jobs = s.jobs[:0]
++	if s.entries == nil {
++		s.entries = map[rasterKey]*rasterEntry{}
++		s.seen = map[rasterCall]rasterSeen{}
++		s.noRaster = map[rasterKey]int{}
++		s.later = map[rasterKey]int{}
++	}
++}
++
++// setPaint notes that the content being captured set its paint.
++func (s *rasterState) setPaint() {
++	if s.capturing > 0 {
++		s.stack[s.capture].set = true
++	}
++}
++
++// usePaint notes that the content being captured painted.
++func (s *rasterState) usePaint() {
++	if s.capturing > 0 && !s.stack[s.capture].set {
++		s.stack[s.capture].usesPaint = true
++	}
++}
++
++// maxDim is the largest side of a picture: the device's textures and the
++// stencil pages its paths are drawn in are no bigger.
++func (s *rasterState) maxDim() int {
++	m := rasterMaxDim
++	if s.dev != nil {
++		if d := s.dev.Caps().MaxTextureSize; d > 0 && d < m {
++			m = d
++		}
++	}
++	return m
++}
++
++func (d *drawOps) rasterBegin(r *ops.Reader, state *drawState, viewport *f32.Rectangle, callee *ops.Ops, rng ops.RasterRange) {
++	s := &d.raster
++	sx, hx, ox, hy, sy, oy := state.t.Elems()
++	if s.capturing > 0 || len(d.opacityStack) > 0 || sx != 1 || sy != 1 || hx != 0 || hy != 0 ||
++		(state.cpath != nil && !state.cpath.rect) || s.dev == nil {
++		s.stack = append(s.stack, rasterFrame{mode: rasterPlain})
++		return
++	}
++	org := image.Pt(int(math.Floor(float64(ox))), int(math.Floor(float64(oy))))
++	key := rasterKey{ops: callee, version: callee.Version(), rng: rng, frac: f32.Pt(ox-float32(org.X), oy-float32(org.Y))}
++	outer := *viewport
++	if state.cpath != nil {
++		outer = state.cpath.intersect.Intersect(outer)
++	}
++	call := rasterCall{ops: callee, rng: rng}
++	seen, ok := s.seen[call]
++	if !ok || seen.frame != s.frame {
++		seen = rasterSeen{version: key.version, frame: s.frame, lastVersion: seen.version, last: seen.frame, before: ok}
++		s.seen[call] = seen
++	}
++	if e := s.entries[key]; e != nil && e.tex == nil {
++		// Captured this frame, and its texture is made after collecting:
++		// another instance of it is drawn as usual.
++		s.stack = append(s.stack, rasterFrame{mode: rasterPlain})
++		return
++	} else if e != nil {
++		if e.usesPaint && !e.before.same(paintOf(state)) {
++			// Captured under other paint, which it may have drawn with.
++			if e.used == s.frame {
++				// Drawn under its own paint this frame already: its
++				// texture stays, and this one is drawn as usual.
++				s.stack = append(s.stack, rasterFrame{mode: rasterPlain})
++				return
++			}
++			s.drop(key, e)
++		} else {
++			e.used = s.frame
++			rasterHits.Add(1)
++			r.SkipNextCall = true
++			s.stack = append(s.stack, rasterFrame{mode: rasterDrawn})
++			in := *state
++			*state = e.after
++			state.t, state.cpath = in.t, in.cpath
++			if !e.set {
++				// It leaves the paint it was called under.
++				*state = withPaint(*state, paintOf(&in))
++			}
++			rect := image.Rectangle{Min: org.Add(e.rel), Max: org.Add(e.rel).Add(e.size)}
++			if vis := outer.Round().Intersect(rect); !vis.Empty() {
++				d.imageOps = append(d.imageOps, rasterOp(e, vis, rect))
++			}
++			return
++		}
++	}
++	if _, no := s.noRaster[key]; no {
++		s.noRaster[key] = s.frame
++		s.stack = append(s.stack, rasterFrame{mode: rasterPlain})
++		return
++	}
++	if at, ok := s.later[key]; ok && s.frame < at {
++		s.stack = append(s.stack, rasterFrame{mode: rasterPlain})
++		return
++	}
++	// Capture only a recording replayed unchanged since the last frame:
++	// one made anew every frame would be rendered twice for nothing.
++	if !seen.before || seen.lastVersion != key.version || seen.last != s.frame-1 {
++		s.stack = append(s.stack, rasterFrame{mode: rasterPlain})
++		return
++	}
++	s.stack = append(s.stack, rasterFrame{
++		mode: rasterCapture, key: key, origin: org, saved: *r, entry: *state, deferred: r.Deferred,
++		view: *viewport, start: len(d.imageOps), paths: len(d.pathOps), layers: len(d.layers), outer: outer,
++	})
++	s.capturing++
++	s.capture = len(s.stack) - 1
++	// Collect the whole content, unclipped by what's around the call.
++	state.cpath = nil
++	const inf = 1e6
++	*viewport = f32.Rect(-inf, -inf, inf, inf)
++}
++
++func (d *drawOps) rasterEnd(r *ops.Reader, state *drawState, viewport *f32.Rectangle) {
++	s := &d.raster
++	n := len(s.stack)
++	if n == 0 {
++		return
++	}
++	f := s.stack[n-1]
++	s.stack = s.stack[:n-1]
++	if f.mode != rasterCapture {
++		return
++	}
++	s.capturing--
++	after := *state
++	state.cpath = f.entry.cpath
++	*viewport = f.view
++	var bounds image.Rectangle
++	for _, img := range d.imageOps[f.start:] {
++		bounds = bounds.Union(img.clip)
++	}
++	sz := bounds.Size()
++	vis := f.outer.Round().Intersect(bounds)
++	// Too big, or holding what a picture can't: opacity layers, deferred
++	// ops (a menu), which a picture would leave out, or a transform left
++	// changed for the ops after the call, which drawing the picture
++	// wouldn't change. Or no texture to be had.
++	keep := sz.X <= s.maxDim() && sz.Y <= s.maxDim() && len(d.layers) == f.layers &&
++		r.Deferred == f.deferred && after.t == f.entry.t
++	if keep && vis.Empty() {
++		// Nothing of it shows: draw nothing and keep nothing.
++		clear(d.imageOps[f.start:])
++		d.imageOps = d.imageOps[:f.start]
++		d.dropPaths(f.paths)
++		return
++	}
++	var e *rasterEntry
++	room := true
++	if keep {
++		e = &rasterEntry{size: sz, rel: bounds.Min.Sub(f.origin), used: s.frame, before: paintOf(&f.entry),
++			set: f.set, usesPaint: f.usesPaint, after: after}
++		room = s.texture(e)
++	}
++	if !keep || !room {
++		// Draw it as usual: go back to the call and collect it again,
++		// clipped as it should be, from the state it started in. Content
++		// that found no room is tried again later; the rest never.
++		if keep {
++			s.later[f.key] = s.frame + rasterRetry
++		} else {
++			s.noRaster[f.key] = s.frame
++		}
++		clear(d.imageOps[f.start:])
++		d.imageOps = d.imageOps[:f.start]
++		d.dropPaths(f.paths)
++		d.layers = d.layers[:f.layers]
++		*r = f.saved
++		*state = f.entry
++		s.stack = append(s.stack, rasterFrame{mode: rasterPlain})
++		return
++	}
++	s.entries[f.key] = e
++	rasterCaptures.Add(1)
++	s.jobs = append(s.jobs, rasterJob{key: f.key, start: f.start, end: len(d.imageOps), rect: bounds, vis: vis, entry: e})
++}
++
++// dropPaths drops the clip paths collected from the n-th on, of content
++// a capture let go of. A path's vertices are built when it's first
++// collected in a frame and uploaded after collecting, from that first
++// path; until then the path cache holds its bounds alone, and a path with
++// the same key collected later takes those and keeps its raw outline. So
++// a dropped path that was first takes its key's entry with it: otherwise
++// the next path with its key (every avatar's circle of a size, a label's
++// text drawn elsewhere) uploaded its raw outline as vertices, and drew as
++// slivers and scribbles for as long as it stayed in the cache.
++func (d *drawOps) dropPaths(n int) {
++	for _, p := range d.pathOps[n:] {
++		d.pathCache.forget(p.pathKey)
++	}
++	d.pathOps = d.pathOps[:n]
++}
++
++// rasterOp draws the part vis of e's picture, which is at rect.
++func rasterOp(e *rasterEntry, vis, rect image.Rectangle) imageOp {
++	sub := vis.Sub(rect.Min)
++	uvScale, uvOffset := texSpaceTransform(f32.FRect(sub), e.texSize)
++	return imageOp{
++		clip: vis,
++		material: material{
++			material: materialTexture,
++			tex:      e.tex,
++			uvTrans:  f32.AffineId().Scale(f32.Point{}, uvScale).Offset(uvOffset),
++			opacity:  1,
++		},
++	}
++}
++
++// drawRasters renders the content captured this frame into pictures, and
++// replaces each with one draw of its picture. The textures were found in
++// the pool or room made for them in the budget as content was collected,
++// and new ones are made here, once the frame has begun.
++func (r *renderer) drawRasters(s *rasterState, ops []imageOp) {
++	s.flush()
++	for _, j := range s.jobs {
++		e := j.entry
++		if e.tex == nil {
++			var tex driver.Texture
++			err := errors.New("raster textures fail (FailRasterTextures)")
++			if !rasterNoTextures.Load() {
++				tex, err = r.ctx.NewTexture(driver.TextureFormatSRGBA, e.size.X, e.size.Y,
++					driver.FilterNearest, driver.FilterNearest, driver.BufferBindingTexture|driver.BufferBindingFramebuffer)
++			}
++			if err != nil {
++				// Out of texture memory: its ops draw as they are, cut to
++				// the part that shows (they were collected unclipped), and
++				// the frames after it draw it as usual for a while.
++				s.bytes -= e.size.X * e.size.Y * 4
++				delete(s.entries, j.key)
++				s.later[j.key] = s.frame + rasterRetry
++				for i := j.start; i < j.end; i++ {
++					clipImageOp(&ops[i], j.vis)
++				}
++				continue
++			}
++			e.tex = tex
++		}
++		r.ctx.BeginRenderPass(e.tex, driver.LoadDesc{Action: driver.LoadActionClear})
++		r.ctx.Viewport(0, 0, e.size.X, e.size.Y)
++		r.drawOps(true, j.rect.Min.Mul(-1), e.size, ops[j.start:j.end])
++		r.ctx.EndRenderPass()
++		r.ctx.PrepareTexture(e.tex)
++		op := rasterOp(e, j.vis, j.rect)
++		op.layerOps = j.end - j.start - 1
++		ops[j.start] = op
++	}
++}
++
++// clipImageOp cuts op to vis. Its material's texture coordinates and its
++// coverage's place are worked out for its clip, so they move with it.
++func clipImageOp(op *imageOp, vis image.Rectangle) {
++	old := op.clip
++	clip := old.Intersect(vis)
++	if clip.Empty() || old.Empty() {
++		op.clip = image.Rectangle{}
++		return
++	}
++	if clip == old {
++		return
++	}
++	d := clip.Min.Sub(old.Min)
++	// The new clip's unit square, in the old one's.
++	sub := f32.AffineId().
++		Scale(f32.Point{}, f32.Pt(float32(clip.Dx())/float32(old.Dx()), float32(clip.Dy())/float32(old.Dy()))).
++		Offset(f32.Pt(float32(d.X)/float32(old.Dx()), float32(d.Y)/float32(old.Dy())))
++	op.material.uvTrans = op.material.uvTrans.Mul(sub)
++	if op.clipType != clipTypeNone {
++		op.place.Pos = op.place.Pos.Add(d)
++	}
++	op.clip = clip
++}
++
++// texture gives e a texture from the pool when one fits, or else room in
++// the budget, once pictures not drawn this frame go, for a texture that
++// drawRasters makes.
++func (s *rasterState) texture(e *rasterEntry) bool {
++	for i, t := range s.pool {
++		if t.size.X >= e.size.X && t.size.Y >= e.size.Y && t.size.X*t.size.Y <= 2*e.size.X*e.size.Y {
++			e.tex, e.texSize = t.tex, t.size
++			s.pool = append(s.pool[:i], s.pool[i+1:]...)
++			return true
++		}
++	}
++	need := e.size.X * e.size.Y * 4
++	if s.bytes+need > rasterBudget {
++		s.reclaim(s.bytes + need - rasterBudget)
++		if s.bytes+need > rasterBudget {
++			return false
++		}
++	}
++	e.texSize = e.size
++	s.bytes += need
++	return true
++}
++
++// flush releases the textures let go of.
++func (s *rasterState) flush() {
++	for _, t := range s.releases {
++		t.Release()
++	}
++	clear(s.releases)
++	s.releases = s.releases[:0]
++}
++
++func (s *rasterState) drop(k rasterKey, e *rasterEntry) {
++	delete(s.entries, k)
++	if e.tex == nil {
++		return
++	}
++	if len(s.pool) < rasterPool {
++		s.pool = append(s.pool, rasterTex{tex: e.tex, size: e.texSize})
++		return
++	}
++	s.releases = append(s.releases, e.tex)
++	s.bytes -= e.texSize.X * e.texSize.Y * 4
++}
++
++// reclaim frees at least n bytes of texture if it can: the pool's first,
++// then the pictures drawn longest ago, never one drawn this frame.
++func (s *rasterState) reclaim(n int) {
++	goal := s.bytes - n
++	for s.bytes > goal && len(s.pool) > 0 {
++		t := s.pool[len(s.pool)-1]
++		s.pool = s.pool[:len(s.pool)-1]
++		s.releases = append(s.releases, t.tex)
++		s.bytes -= t.size.X * t.size.Y * 4
++	}
++	if s.bytes <= goal {
++		return
++	}
++	type victim struct {
++		k rasterKey
++		e *rasterEntry
++	}
++	var vs []victim
++	for k, e := range s.entries {
++		if e.tex != nil && e.used != s.frame {
++			vs = append(vs, victim{k, e})
++		}
++	}
++	slices.SortFunc(vs, func(a, b victim) int { return a.e.used - b.e.used })
++	for _, v := range vs {
++		if s.bytes <= goal {
++			break
++		}
++		s.releases = append(s.releases, v.e.tex)
++		s.bytes -= v.e.texSize.X * v.e.texSize.Y * 4
++		delete(s.entries, v.k)
++	}
++}
++
++// evict lets go of pictures not drawn for a while, of recordings reset
++// since, and of the oldest while they take more than the budget.
++func (s *rasterState) evict() {
++	for k, e := range s.entries {
++		if e.used != s.frame && (s.frame-e.used > rasterKeepIdle || k.ops.Version() != k.version) {
++			s.drop(k, e)
++		}
++	}
++	if s.bytes > rasterBudget {
++		s.reclaim(s.bytes - rasterBudget)
++	}
++	for k, f := range s.noRaster {
++		if f != s.frame && (s.frame-f > rasterKeepIdle || k.ops.Version() != k.version) {
++			delete(s.noRaster, k)
++		}
++	}
++	for k, at := range s.later {
++		if s.frame >= at {
++			delete(s.later, k)
++		}
++	}
++	s.flush() // the frame is under way
++	for o, v := range s.seen {
++		if s.frame-v.frame > 2 {
++			delete(s.seen, o)
++		}
++	}
++}
++
++func (s *rasterState) release() {
++	for k, e := range s.entries {
++		if e.tex != nil {
++			e.tex.Release()
++		}
++		delete(s.entries, k)
++	}
++	for _, t := range s.pool {
++		t.tex.Release()
++	}
++	s.pool, s.bytes = nil, 0
++	s.flush()
++	clear(s.noRaster)
++	clear(s.later)
++	s.dev = nil
++}
+diff --git a/internal/ops/ops.go b/internal/ops/ops.go
+index 182b753..7f2f710 100644
+--- a/internal/ops/ops.go
++++ b/internal/ops/ops.go
+@@ -77,6 +77,10 @@ const (
+ 	TypeSemanticSelected
+ 	TypeSemanticEnabled
+ 	TypeActionInput
++	// WazzapClients patch: TypeRaster and TypeRasterEnd bracket a call
++	// whose content the renderer may keep as a picture (op.CallOp.AddRaster).
++	TypeRaster
++	TypeRasterEnd
+ )
+ 
+ type StackID struct {
+@@ -153,6 +157,8 @@ const (
+ 	TypeSemanticSelectedLen = 2
+ 	TypeSemanticEnabledLen  = 2
+ 	TypeActionInputLen      = 1 + 1
++	TypeRasterLen           = 1 + 4 + 4 + 4 + 4
++	TypeRasterEndLen        = 1
+ )
+ 
+ func (op *ClipOp) Decode(data []byte) {
+@@ -426,6 +432,8 @@ var opProps = [0x100]opProp{
+ 	TypeSemanticSelected: {Size: TypeSemanticSelectedLen, NumRefs: 0},
+ 	TypeSemanticEnabled:  {Size: TypeSemanticEnabledLen, NumRefs: 0},
+ 	TypeActionInput:      {Size: TypeActionInputLen, NumRefs: 0},
++	TypeRaster:           {Size: TypeRasterLen, NumRefs: 1},
++	TypeRasterEnd:        {Size: TypeRasterEndLen, NumRefs: 0},
+ }
+ 
+ func (t OpType) props() (size, numRefs uint32) {
+@@ -495,3 +503,38 @@ func (t OpType) String() string {
+ 		panic("unknown OpType")
+ 	}
+ }
++
++// Version reports how many times o was reset (WazzapClients patch).
++func (o *Ops) Version() uint32 { return o.version }
++
++// AddRaster adds a call to [start, end) of callee, marked as content the
++// renderer may keep as a picture and draw from it while callee isn't reset
++// (WazzapClients patch).
++func AddRaster(o *Ops, callee *Ops, start, end PC) {
++	data := Write1(o, TypeRasterLen, callee)
++	data[0] = byte(TypeRaster)
++	bo := binary.LittleEndian
++	bo.PutUint32(data[1:], uint32(start.data))
++	bo.PutUint32(data[5:], uint32(start.refs))
++	bo.PutUint32(data[9:], uint32(end.data))
++	bo.PutUint32(data[13:], uint32(end.refs))
++	AddCall(o, callee, start, end)
++	data = Write(o, TypeRasterEndLen)
++	data[0] = byte(TypeRasterEnd)
++}
++
++// RasterRange is the part of its Ops a TypeRaster op calls: two calls into
++// the same Ops are different content unless they call the same range.
++type RasterRange struct {
++	Start, StartRefs, End, EndRefs uint32
++}
++
++// DecodeRaster returns the Ops a TypeRaster op calls into, and the range
++// of it called.
++func DecodeRaster(data []byte, refs []any) (*Ops, RasterRange) {
++	bo := binary.LittleEndian
++	return refs[0].(*Ops), RasterRange{
++		Start: bo.Uint32(data[1:]), StartRefs: bo.Uint32(data[5:]),
++		End: bo.Uint32(data[9:]), EndRefs: bo.Uint32(data[13:]),
++	}
++}
+diff --git a/internal/ops/reader.go b/internal/ops/reader.go
+index 8964ec6..167e3f4 100644
+--- a/internal/ops/reader.go
++++ b/internal/ops/reader.go
+@@ -13,6 +13,11 @@ type Reader struct {
+ 	ops       *Ops
+ 	deferOps  Ops
+ 	deferDone bool
++	// WazzapClients patch: SkipNextCall makes Decode step over the next
++	// call instead of entering it (the renderer draws a raster call from a
++	// picture), and Deferred counts the deferred calls met.
++	SkipNextCall bool
++	Deferred     int
+ }
+ 
+ // EncodedOp represents an encoded op returned by
+@@ -122,7 +127,14 @@ func (r *Reader) Decode() (EncodedOp, bool) {
+ 			n += block.endPC.data - r.pc.data - TypeAuxLen
+ 			data = data[:n]
+ 		case TypeCall:
++			if r.SkipNextCall && !deferring {
++				r.SkipNextCall = false
++				r.pc.data += n
++				r.pc.refs += nrefs
++				continue
++			}
+ 			if deferring {
++				r.Deferred++
+ 				deferring = false
+ 				// Copy macro for deferred execution.
+ 				if nrefs != 1 {
+@@ -188,3 +200,6 @@ func (m *macroOp) decode(data []byte, refs []any) {
+ 	m.end.data = bo.Uint32(data[9:])
+ 	m.end.refs = bo.Uint32(data[13:])
+ }
++
++// Owner returns the Ops the key's op was recorded in (WazzapClients patch).
++func (k Key) Owner() *Ops { return k.ops }
 diff --git a/io/input/clipboard.go b/io/input/clipboard.go
 index 7741c8a..d9486ea 100644
 --- a/io/input/clipboard.go
@@ -1367,10 +3026,18 @@ index 4432d95..093b4b5 100644
  		next := order
  		if state.focus != nil {
 diff --git a/io/input/router.go b/io/input/router.go
-index 05f8e1b..8d23f45 100644
+index 05f8e1b..8712041 100644
 --- a/io/input/router.go
 +++ b/io/input/router.go
-@@ -58,6 +58,10 @@ type Router struct {
+@@ -7,6 +7,7 @@ import (
+ 	"io"
+ 	"slices"
+ 	"strings"
++	"sync/atomic"
+ 	"time"
+ 
+ 	"gioui.org/f32"
+@@ -58,6 +59,10 @@ type Router struct {
  	deferring bool
  	// scratchFilters is for garbage-free construction of ephemeral filters.
  	scratchFilters []taggedFilter
@@ -1381,7 +3048,17 @@ index 05f8e1b..8d23f45 100644
  }
  
  // Source implements the interface between a Router and user interface widgets.
-@@ -197,6 +201,47 @@ func (s Source) Enabled() bool {
+@@ -181,6 +186,9 @@ func (s Source) Execute(c Command) {
+ 	if !s.Enabled() {
+ 		return
+ 	}
++	if _, ok := c.(op.InvalidateCmd); ok {
++		invalidations.Add(1)
++	}
+ 	s.r.execute(c)
+ }
+ 
+@@ -197,6 +205,47 @@ func (s Source) Enabled() bool {
  	return s.r != nil && !s.disabled
  }
  
@@ -1429,7 +3106,7 @@ index 05f8e1b..8d23f45 100644
  // Focused reports whether tag is focused, according to the most recent
  // [key.FocusEvent] delivered.
  func (s Source) Focused(tag event.Tag) bool {
-@@ -384,6 +429,14 @@ func (q *Router) Frame(frame *op.Ops) {
+@@ -384,6 +433,14 @@ func (q *Router) Frame(frame *op.Ops) {
  	}
  	q.executeCommands()
  	q.Queue(remaining...)
@@ -1444,7 +3121,15 @@ index 05f8e1b..8d23f45 100644
  	st := q.lastState()
  	pst, evts := q.pointer.queue.Frame(q.handlers, st.pointerState)
  	st.pointerState = pst
-@@ -444,10 +497,16 @@ func (q *Router) processEvent(e event.Event, system bool) {
+@@ -397,6 +454,7 @@ func (q *Router) Frame(frame *op.Ops) {
+ // Queue events to be routed.
+ func (q *Router) Queue(events ...event.Event) {
+ 	for _, e := range events {
++		activity(e)
+ 		se, system := e.(SystemEvent)
+ 		if system {
+ 			e = se.Event
+@@ -444,10 +502,16 @@ func (q *Router) processEvent(e event.Event, system bool) {
  	state := q.lastState()
  	switch e := e.(type) {
  	case pointer.Event:
@@ -1461,7 +3146,7 @@ index 05f8e1b..8d23f45 100644
  		var evts []taggedEvent
  		if q.key.filter.Matches(state.keyState.focus, e, system) {
  			evts = append(evts, taggedEvent{event: e})
-@@ -552,6 +611,10 @@ func (q *Router) executeCommand(c Command) stateChange {
+@@ -552,6 +616,10 @@ func (q *Router) executeCommand(c Command) stateChange {
  		state.keyState = q.key.queue.setSelection(state.keyState, req)
  	case key.FocusCmd:
  		state.keyState, evts = q.key.queue.Focus(q.handlers, state.keyState, req.Tag)
@@ -1472,7 +3157,7 @@ index 05f8e1b..8d23f45 100644
  	case key.SoftKeyboardCmd:
  		state.keyState = state.keyState.softKeyboard(req.Show)
  	case key.SnippetCmd:
-@@ -829,6 +892,10 @@ func (q *Router) collect() {
+@@ -829,6 +897,10 @@ func (q *Router) collect() {
  
  		case ops.TypeInput:
  			tag := encOp.Refs[0].(event.Tag)
@@ -1483,6 +3168,41 @@ index 05f8e1b..8d23f45 100644
  			s := q.stateFor(tag)
  			pc.inputOp(tag, &s.pointer)
  			a := pc.currentArea()
+@@ -903,3 +975,34 @@ func (s SemanticGestures) String() string {
+ }
+ 
+ func (SystemEvent) ImplementsEvent() {}
++
++// invalidations counts the redraws asked for (WazzapClients patch). It's
++// shared by every Router, which may run on goroutines of their own.
++var invalidations atomic.Uint64
++
++// Invalidations reports how many redraws were asked for through a Source
++// so far. Content that asked for none while it was laid out isn't
++// animating (WazzapClients patch).
++func Invalidations() uint64 { return invalidations.Load() }
++
++// inputs counts the events other than the pointer moving or scrolling
++// (WazzapClients patch), of every Router.
++var inputs atomic.Uint64
++
++func activity(e event.Event) {
++	if se, ok := e.(SystemEvent); ok {
++		e = se.Event
++	}
++	if p, ok := e.(pointer.Event); ok {
++		switch p.Kind {
++		case pointer.Move, pointer.Drag, pointer.Scroll, pointer.Enter, pointer.Leave:
++			return
++		}
++	}
++	inputs.Add(1)
++}
++
++// Inputs reports how many events came other than the pointer moving or
++// scrolling: presses, keys, text input, focus. While it stays the same,
++// only the pointer moved (WazzapClients patch).
++func Inputs() uint64 { return inputs.Load() }
 diff --git a/io/key/key.go b/io/key/key.go
 index e5fa606..eaa4185 100644
 --- a/io/key/key.go
@@ -1518,6 +3238,51 @@ index e5fa606..eaa4185 100644
  func (SoftKeyboardCmd) ImplementsCommand() {}
  func (SelectionCmd) ImplementsCommand()    {}
  func (SnippetCmd) ImplementsCommand()      {}
+diff --git a/op/op.go b/op/op.go
+index 33ff367..9c3eaf0 100644
+--- a/op/op.go
++++ b/op/op.go
+@@ -66,6 +66,7 @@ import (
+ 	"encoding/binary"
+ 	"image"
+ 	"math"
++	"sync/atomic"
+ 	"time"
+ 
+ 	"gioui.org/f32"
+@@ -122,6 +123,7 @@ type TransformStack struct {
+ // Note that deferred operations are executed in first-in-first-out order,
+ // unlike the Go facility of the same name.
+ func Defer(o *Ops, c CallOp) {
++	defers.Add(1) // WazzapClients patch
+ 	if c.ops == nil {
+ 		return
+ 	}
+@@ -228,3 +230,24 @@ func (t TransformStack) Pop() {
+ }
+ 
+ func (InvalidateCmd) ImplementsCommand() {}
++
++// AddRaster is like Add, but tells the renderer the call's content may be
++// kept as a picture and drawn from it, at any whole-pixel offset, until
++// the Ops it was recorded in is reset. Use it for content recorded once
++// and replayed unchanged over many frames, such as a list's rows while it
++// scrolls (WazzapClients patch).
++func (c CallOp) AddRaster(o *Ops) {
++	if c.ops == nil {
++		return
++	}
++	ops.AddRaster(&o.Internal, c.ops, c.start, c.end)
++}
++
++// defers counts the calls to Defer (WazzapClients patch), into any Ops,
++// which may be recorded on goroutines of their own.
++var defers atomic.Uint64
++
++// Defers reports how many times Defer was called so far. Content that
++// deferred nothing while it was recorded draws all it draws in place, so
++// a picture of it is all of it (WazzapClients patch).
++func Defers() uint64 { return defers.Load() }
 diff --git a/widget/button.go b/widget/button.go
 index f03e3f1..b5952c8 100644
 --- a/widget/button.go
@@ -1543,9 +3308,10 @@ index f03e3f1..b5952c8 100644
  			key.FocusFilter{Target: t},
  			key.Filter{Focus: t, Name: key.NameReturn},
 diff --git a/widget/editor.go b/widget/editor.go
+index 9db7a48..067d598 100644
 --- a/widget/editor.go
 +++ b/widget/editor.go
-@@ -516,7 +516,11 @@
+@@ -516,7 +516,11 @@ func (e *Editor) command(gtx layout.Context, k key.Event) (EditorEvent, bool) {
  			e.text.MoveWord(1*direction, selAct)
  		}
  	}

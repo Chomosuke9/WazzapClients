@@ -195,6 +195,23 @@ Gotchas already found in the pinned version (v0.10.x):
   the phone answers most requests with a file under a key it doesn't send (the
   answer holds the path alone, and no stored copy's key opens it), though some keep
   theirs, so a sticker asks once and is marked gone when the file fails its hash check.
+  Some stickers of WhatsApp's own packs (Chomp, Flump) come with a link to a
+  file under other keys than the message's, which nothing can read; phones
+  show them from the pack they have. A chat sticker is given the file kept
+  here under its SHA-256 (an added pack's, a synced one) instead of being
+  downloaded, and one marked failed looks there again whenever such a file
+  comes (`keptSticker`, `keptGen`, `internal/wa/media.go`), only for a
+  sticker this account knows; a wipe of the account's data (logging out)
+  removes its media files, which the next account linked here never had.
+  Work that began before a wipe and ends after it (a send's recent
+  sticker, a media retry's answer) writes through `sameAccount`. A media retry's new path is tried by the next
+  download and stored only once it works (`keepAnswer`): stored with a key
+  that couldn't open its file, it went on to whoever the sticker was sent
+  to. It stays in memory until a download works with it or shows its file
+  unreadable (a timeout tries it again), and a synced sticker that asked
+  through a chat copy under other keys opens it, and keeps it, with the
+  copy's keys. A sticker whose link expires within a day (`staleMargin`) is
+  uploaded again from its file as it's sent (`stickerUpload`).
 - A sticker app's pack is a `stickerPackMessage`: a zip ("WhatsApp Sticker Pack Keys",
   mms type `sticker-pack`) of its stickers, named in the message, and the tray icon,
   plus a picture ("WhatsApp Sticker Pack Thumbnail Keys", `thumbnail-sticker-pack`).
@@ -274,6 +291,31 @@ Gotchas already found in the pinned version (v0.10.x):
   (`bulletAt`, `composertext.go`), and `listKeys` reads Shift+Enter (Enter too, when
   it adds a line) before the editor: it starts the next item, or ends the list on an
   empty one (`composerNewLine`).
+- Gio stenciled every path again every frame, and every visible row was laid
+  out and encoded again while a list scrolled. `patches/gio.patch` keeps a
+  path's coverage (the coverage cache) and draws a call added with
+  `CallOp.AddRaster` from a picture of it, and `internal/ui/rowcache.go`
+  replays the rows of the open chat and the chat list that didn't change,
+  while a list is being scrolled (the wheel, the touchpad or its thumb). A
+  replayed row's layout doesn't run, so anything a row reads that can
+  change without input, a backend event or the notify function must be in
+  `rowKey`, and a row that animates must ask for its frames with
+  `gtx.Execute(op.InvalidateCmd{})` (rows that do are laid out live).
+  Stickers, GIFs and animated emojis ask for frames from their players'
+  goroutines and stop after a frame that didn't draw them: drawing one
+  counts in `u.liveDraws`, which keeps its row live too. A row whose
+  layout hands something to what's drawn after the list (a day chip, which
+  `layoutFloats` draws) is never reused.
+  Caches that evict what wasn't drawn in a frame (`imageCache.endFrame`)
+  never hear of a replayed row's pictures: the keys a row asks `u.images`
+  and `u.emojiImgs` for are recorded with it and marked drawn when it's
+  replayed (`imageCache.touch`). Without that, avatars and emojis of rows
+  on screen were evicted, and flickered to a placeholder the next time
+  their row was laid out. A new cache like them needs the same.
+  Settings > Performance > Reuse rows while scrolling turns it off.
+- `Backend.Pref` (`internal/wa`) keeps the preferences it read in memory:
+  the UI reads some every frame, and each read was a query. Write them with
+  `SetPref`, or call `forgetPrefs` after changing `pref:` keys another way.
 - `f32.Rectangle` no longer exists. `image.Rect` normalizes swapped corners, so build an
   `image.Rectangle{Min: ..., Max: ...}` literal when `Max` is computed from `Min`.
 - `gtx.Disabled()` blocks `gtx.Execute` too, so a disabled context can't ask for the
@@ -967,6 +1009,10 @@ internal/ui/       Gio UI: login/QR, nav rail, pages (chats, status, channels, c
                    recording and Raw photos: each off until turned on), and
                    its Ethically gray features page (Edit history, Keep deleted messages, Replay view
                    once, and commands marked Gray, like /ghost, each with a switch of its own);
+                   rows of the open chat and the chat list reused while they scroll in rowcache.go;
+                   the FPS counter (WAZZAP_FPS=1, no switch in Settings: the frame rate, its lows, the
+                   app's time a frame; while it's on the window draws continuously and uncapped,
+                   app.SetUncapped) in fps.go;
                    Smartwatch access (an extra feature: the host runs internal/remote's server
                    for the watch app, its token and address on the Extra features page) in remote.go;
                    the Performance settings (switches for animations, smooth scrolling and
@@ -1382,10 +1428,11 @@ from `gtx.Now`; a moving one asks for the next frame, and nothing asks at rest
   color and the parts on it one by one, or cover content on a plain background with a
   `veil` of that background.
 - Lay out vertical lists with `u.scrollList`, not `List.Layout`: besides the scrollbar,
-  it takes the mouse wheel before the list and a critically damped spring eases the
-  notches in, its speed never jumping, even when a notch comes mid-scroll (`wheelList`,
-  `internal/ui/scroll.go`). On Windows, touchpad deltas (not multiples of 120) move
-  the list at once.
+  it takes the mouse wheel before the list and glides each notch in and out the way
+  Chrome scrolls WhatsApp Web (CSS ease-in-out, 100 to 200 ms); a notch that comes
+  mid-glide starts a new curve from the speed the list has, so a spinning wheel cruises
+  instead of surging at each notch (`wheelList`, `internal/ui/scroll.go`). On Windows,
+  touchpad deltas (not multiples of 120) move the list at once.
 - Frames go out one per display refresh, but start unevenly (4.5 to 7.5 ms apart at
   165 Hz), and steps worked out from those times judder. The window's `gtx.Now` comes
   from `frameClock` (`anim.go`), which moves by whole refresh intervals while frames

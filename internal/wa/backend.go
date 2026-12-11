@@ -47,8 +47,13 @@ type Backend struct {
 	log          waLog.Logger
 	logf         *os.File
 
-	db        *sql.DB
-	store     msgStore
+	db    *sql.DB
+	store msgStore
+	// prefs holds the preferences read so far (Pref). The UI reads some
+	// every frame (app lock, link previews), and each read was a query on
+	// the UI goroutine: about a second a minute while scrolling.
+	prefMu    sync.Mutex
+	prefs     map[string]string
 	container *sqlstore.Container
 
 	cliMu  sync.Mutex
@@ -76,9 +81,23 @@ type Backend struct {
 	avatars   *fetcher
 	downloads *fetcher
 	rmr       reuploads // media retry requests waiting for the phone (reupload.go)
-	transfers transfers // files uploading and downloading (transfer.go)
-	playing   sync.Map  // files being downloaded for OpenMedia and MediaFile, by path
-	albums    sync.Map  // album ID → chan closed once the album message is sent (album.go)
+	// keptTried are the chat messages whose failed media was looked for
+	// among the stickers kept here this run (queueKeptSticker).
+	keptMu    sync.Mutex
+	keptTried map[string]uint64 // the keptGen each was looked for at, plus one
+	// keptGen counts the synced and pack stickers' files that arrived: a
+	// chat sticker looked for among them before is looked for again.
+	keptGen atomic.Uint64
+	// reactHolds are your sticker reactions waiting to come back if the
+	// one that replaced them fails (stickerreact.go).
+	reactHolds reactHolds
+	// packFetch, set by tests, downloads a sticker pack's zip in place of
+	// the client (unzipPack).
+	packFetch  func(context.Context, *waE2E.StickerPackMessage) ([]byte, error)
+	reactLocks sync.Map  // chat and message → *sync.Mutex, one send at a time (ReactSticker)
+	transfers  transfers // files uploading and downloading (transfer.go)
+	playing    sync.Map  // files being downloaded for OpenMedia and MediaFile, by path
+	albums     sync.Map  // album ID → chan closed once the album message is sent (album.go)
 
 	subMu     sync.Mutex
 	subtitles map[string]string // group JID → participant list
@@ -87,6 +106,12 @@ type Backend struct {
 	labels  map[string]map[string]memberLabel // group JID → member → label (labels.go)
 	// labelGen counts wipes (under labelMu): a tag sent before one isn't kept.
 	labelGen uint64
+	// wipes counts wipes of the account's data, for work begun before one
+	// that ends after it (a sticker's upload): it goes no further. A wipe
+	// holds acctMu; such work's last writes hold it shared (sameAccount),
+	// so they come wholly before a wipe or are dropped after it.
+	wipes  atomic.Uint64
+	acctMu sync.RWMutex
 
 	infoMu      sync.Mutex
 	infoFetched map[string]bool // info panels refreshed this session
@@ -227,6 +252,9 @@ func (b *Backend) client() *whatsmeow.Client {
 }
 
 func (b *Backend) emit(e model.Event) {
+	if me, ok := e.(model.MediaEvent); ok && me.ChatID == stickerChat {
+		b.keptChanged() // a sticker's file kept here came
+	}
 	b.mu.Lock()
 	b.events = append(b.events, e)
 	notify := b.notify
@@ -548,7 +576,23 @@ func (b *Backend) resetSession() {
 // choice, which the login screen still shows, nor the app's preferences
 // (KeepPrefs), which aren't the account's to lose: the theme went back
 // to the default when an account was logged out.
+// sameAccount runs fn, the end of work begun at the wipes count wipes,
+// unless the account's data was wiped since, and reports whether it ran.
+// No wipe runs meanwhile.
+func (b *Backend) sameAccount(wipes uint64, fn func()) bool {
+	b.acctMu.RLock()
+	defer b.acctMu.RUnlock()
+	if b.wipes.Load() != wipes {
+		return false
+	}
+	fn()
+	return true
+}
+
 func (b *Backend) wipeData() {
+	b.acctMu.Lock()
+	defer b.acctMu.Unlock()
+	b.wipes.Add(1)
 	keep := []string{"pref:" + model.PrefHistorySync}
 	if app := b.keepPrefs.Load(); app != nil {
 		for _, k := range *app {
@@ -563,11 +607,49 @@ func (b *Backend) wipeData() {
 	defer b.labelMu.Unlock()
 	b.labelGen++
 	b.labels = nil // member tags (labels.go)
-	if err := b.store.wipe(b.ctx, keep...); err != nil {
-		b.log.Errorf("wipe message store: %v", err)
-	}
+	// Through reactHolds, so sticker reactions held for a send under way
+	// don't come back into the wiped store (stickerreact.go); under
+	// prefMu with the preferences kept in memory, so no read between the
+	// wipe and forgetting them keeps a wiped one.
+	b.rmr.reset() // the phone's answers about the old account's media
+	b.reactHolds.wipe(func() {
+		b.prefMu.Lock()
+		defer b.prefMu.Unlock()
+		if err := b.store.wipe(b.ctx, keep...); err != nil {
+			b.log.Errorf("wipe message store: %v", err)
+		}
+		clear(b.prefs)
+	})
 	b.cleanSnippetMedia()
 	_ = os.RemoveAll(b.themeDir())
+	// The account's media files go with its messages and stickers: a
+	// file kept under a sticker's hash was found again by the next
+	// account linked here, which never had it (keptSticker,
+	// stickerUpload).
+	b.removeMedia()
+	b.keptMu.Lock()
+	b.keptTried = nil
+	b.keptMu.Unlock()
+}
+
+// removeMedia removes the account's media files. When that fails it
+// moves the folder out of the way first, so nothing looks there again,
+// and removes it from there.
+func (b *Backend) removeMedia() {
+	dir := filepath.Join(b.dataDir, "media")
+	err := os.RemoveAll(dir)
+	if err == nil {
+		return
+	}
+	b.log.Warnf("remove the account's media: %v", err)
+	aside := fmt.Sprintf("%s.old-%d", dir, b.now().UnixNano())
+	if err := os.Rename(dir, aside); err != nil {
+		b.log.Errorf("move the account's media aside: %v", err)
+		return
+	}
+	if err := os.RemoveAll(aside); err != nil {
+		b.log.Warnf("remove the account's old media: %v", err)
+	}
 }
 
 func (b *Backend) Chats() []*model.Chat {
@@ -1443,7 +1525,7 @@ func (b *Backend) apply(info *types.MessageInfo, p parsed) {
 // flagged, also when you deleted it (from another device; Delete does the
 // same here).
 func (b *Backend) revoke(ctx context.Context, chat string, p parsed) {
-	if parent := b.store.dropStickerReact(ctx, chat, p.target); parent != "" {
+	if parent := b.reactHolds.drop(ctx, &b.store, chat, p.target); parent != "" {
 		// A sticker reaction taken back (stickerreact.go).
 		b.emitMessage(chat, parent)
 		return

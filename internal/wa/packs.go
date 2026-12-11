@@ -308,6 +308,7 @@ var errPackGone = errors.New("sticker pack gone")
 // is used as it is, but the store's are fetched again for fresh links
 // once they are older than storeRefresh.
 func (b *Backend) loadPack(ctx context.Context, ref model.StickerPack, chat, id string) (*model.StickerPack, error) {
+	wipes := b.wipes.Load() // before anything of the account is read
 	if p, loaded, err := b.store.pack(ctx, ref.ID); err == nil && ref.ID != "" &&
 		(!p.FirstParty || b.now().Sub(loaded) < storeRefresh) {
 		return p, nil
@@ -316,22 +317,37 @@ func (b *Backend) loadPack(ctx context.Context, ref model.StickerPack, chat, id 
 	if pm, err := b.rawMessage(chat, id); err == nil {
 		spm = unwrap(pm).GetStickerPackMessage()
 	}
+	if loadPackHook != nil {
+		loadPackHook() // tests: a wipe once the message was read
+	}
 	switch {
 	case spm != nil && spm.GetDirectPath() != "":
-		return b.unzipPack(ctx, spm)
+		return b.unzipPack(ctx, spm, wipes)
 	case ref.FirstParty:
 		return b.fetchStorePack(ctx, ref.ID)
 	}
 	return nil, fmt.Errorf("no sticker pack in %s", id)
 }
 
-// unzipPack downloads a stickerPackMessage's zip and stores its stickers.
-func (b *Backend) unzipPack(ctx context.Context, spm *waE2E.StickerPackMessage) (*model.StickerPack, error) {
-	cli := b.client()
-	if cli == nil || !cli.IsConnected() {
-		return nil, errors.New("offline")
+// loadPackHook, set by tests, runs in loadPack once it read the pack's
+// message.
+var loadPackHook func()
+
+// unzipPack downloads a stickerPackMessage's zip and stores its stickers,
+// for the account as it was at the wipes count wipes, taken before spm
+// was read.
+func (b *Backend) unzipPack(ctx context.Context, spm *waE2E.StickerPackMessage, wipes uint64) (*model.StickerPack, error) {
+	var data []byte
+	var err error
+	if b.packFetch != nil {
+		data, err = b.packFetch(ctx, spm)
+	} else {
+		cli := b.client()
+		if cli == nil || !cli.IsConnected() {
+			return nil, errors.New("offline")
+		}
+		data, err = cli.Download(ctx, spm)
 	}
-	data, err := cli.Download(ctx, spm)
 	if errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith403) || errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith404) ||
 		errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith410) {
 		return nil, fmt.Errorf("%w: %v", errPackGone, err)
@@ -339,6 +355,23 @@ func (b *Backend) unzipPack(ctx context.Context, spm *waE2E.StickerPackMessage) 
 	if err != nil {
 		return nil, err
 	}
+	return b.storePackZip(ctx, spm, data, wipes)
+}
+
+// storePackZip stores a pack's zip (savePackZip) whole, before a wipe, or
+// not at all after one: the account is the one at the wipes count wipes.
+func (b *Backend) storePackZip(ctx context.Context, spm *waE2E.StickerPackMessage, data []byte, wipes uint64) (*model.StickerPack, error) {
+	var sp *model.StickerPack
+	var err error
+	if !b.sameAccount(wipes, func() { sp, err = b.savePackZip(ctx, spm, data) }) {
+		return nil, errors.New("logged out")
+	}
+	return sp, err
+}
+
+// savePackZip stores the pack spm's zip, data: its stickers' files and
+// records.
+func (b *Backend) savePackZip(ctx context.Context, spm *waE2E.StickerPackMessage, data []byte) (*model.StickerPack, error) {
 	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
 		return nil, err
@@ -419,6 +452,7 @@ func (b *Backend) unzipPack(ctx context.Context, spm *waE2E.StickerPackMessage) 
 	if err := b.store.putPack(ctx, p, marshal(src), read(spm.GetTrayIconFileName()), stickers, b.now()); err != nil {
 		return nil, err
 	}
+	b.keptChanged() // its files and records are here: chat stickers may take them
 	sp, _, err := b.store.pack(ctx, p.ID)
 	return sp, err
 }
@@ -510,13 +544,15 @@ func (b *Backend) fetchStorePack(ctx context.Context, id string) (*model.Sticker
 // refetchPackSticker brings back a zip sticker whose file is gone from
 // disk by downloading its pack's zip again. One no pack has a zip for is
 // marked failed.
-func (b *Backend) refetchPackSticker(ctx context.Context, hash string) {
+// It's for the account at the wipes count wipes, taken before anything of
+// it was read.
+func (b *Backend) refetchPackSticker(ctx context.Context, hash string, wipes uint64) {
 	var src []byte
 	err := b.db.QueryRowContext(ctx, `SELECT p.source FROM wz_pack_stickers s JOIN wz_sticker_packs p ON p.id = s.pack
 		WHERE s.hash = ? AND p.source IS NOT NULL LIMIT 1`, hash).Scan(&src)
 	var spm waE2E.StickerPackMessage
 	if err == nil && proto.Unmarshal(src, &spm) == nil {
-		if _, err = b.unzipPack(ctx, &spm); err == nil {
+		if _, err = b.unzipPack(ctx, &spm, wipes); err == nil {
 			if _, err := os.Stat(b.mediaPath(stickerChat, hash)); err == nil {
 				b.emit(model.MediaEvent{ChatID: stickerChat, MsgID: hash})
 				return
@@ -526,8 +562,67 @@ func (b *Backend) refetchPackSticker(ctx context.Context, hash string) {
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		b.log.Infof("sticker %s: its pack: %v", hash, err)
 	}
-	_ = os.WriteFile(b.failedPath(stickerChat, hash), nil, 0o600)
-	b.emit(model.MediaEvent{ChatID: stickerChat, MsgID: hash})
+	if b.sameAccount(wipes, func() {
+		_ = os.MkdirAll(filepath.Dir(b.failedPath(stickerChat, hash)), 0o700)
+		_ = os.WriteFile(b.failedPath(stickerChat, hash), nil, 0o600)
+	}) {
+		b.emit(model.MediaEvent{ChatID: stickerChat, MsgID: hash})
+	}
+}
+
+// staleMargin is how long a sticker's link must still work for it to be
+// sent with that link: one that expires sooner (or did) is uploaded again.
+const staleMargin = 24 * time.Hour
+
+// stickerUpload returns what a sticker to send is, and its file, when the
+// file must be uploaded as it's sent: a sticker of a pack's zip, which
+// has no link, or one whose link expires within staleMargin and whose
+// file is here. Sent with an expired link, a sticker showed only where
+// it was kept already (phones match a pack's stickers by their hash);
+// WhatsApp Web and other linked devices failed to download it. e is nil
+// when it goes as it is; loading reports a zip sticker whose file isn't
+// here yet. A sticker with a sound goes as it is.
+func (b *Backend) stickerUpload(sticker *model.Message) (e *waE2E.StickerMessage, data []byte, loading bool) {
+	if s := b.unuploaded(sticker.ID); sticker.ChatID == stickerChat && s != nil {
+		data, _ = os.ReadFile(b.mediaPath(stickerChat, sticker.ID))
+		if len(data) == 0 {
+			return nil, nil, true
+		}
+		return bareSticker(s), data, false
+	}
+	media, blob, err := b.store.mediaBlob(b.ctx, sticker.ChatID, sticker.ID)
+	var s waE2E.StickerMessage
+	if err != nil || media != model.MediaSticker || proto.Unmarshal(blob, &s) != nil || s.GetAudio() != nil {
+		return nil, nil, false
+	}
+	oe := linkExpiry(s.GetDirectPath())
+	if oe == 0 || time.Unix(oe, 0).After(b.now().Add(staleMargin)) || len(s.GetFileSHA256()) != 32 {
+		return nil, nil, false
+	}
+	paths := []string{b.mediaPath(sticker.ChatID, sticker.ID)}
+	if hash := hex.EncodeToString(s.GetFileSHA256()); sticker.ChatID == stickerChat {
+		paths = append(paths, b.mediaPath(stickerChat, hash))
+	} else if _, err := b.store.stickerBlob(b.ctx, hash); err == nil {
+		// The same sticker's file, if this account knows it: files
+		// outlive a logout, the records don't (keptSticker).
+		paths = append(paths, b.mediaPath(stickerChat, hash))
+	}
+	for _, path := range paths {
+		if d, err := os.ReadFile(path); err == nil {
+			if sum := sha256.Sum256(d); bytes.Equal(sum[:], s.GetFileSHA256()) {
+				b.log.Infof("sticker %s: its link expired, uploading it again", sticker.ID)
+				return bareSticker(&s), d, false
+			}
+		}
+	}
+	return nil, nil, false
+}
+
+// bareSticker is what s is, without where its file is: an upload fills
+// that in.
+func bareSticker(s *waE2E.StickerMessage) *waE2E.StickerMessage {
+	return &waE2E.StickerMessage{Mimetype: s.Mimetype, Width: s.Width, Height: s.Height, IsAnimated: s.IsAnimated,
+		IsLottie: s.IsLottie, AccessibilityLabel: s.AccessibilityLabel, Emojis: s.Emojis}
 }
 
 // unuploaded returns a pack sticker that has never been uploaded (it came

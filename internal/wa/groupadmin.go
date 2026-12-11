@@ -254,7 +254,7 @@ func (b *Backend) sendGroupInvite(ctx context.Context, group types.JID, r model.
 // SendNewSticker implements model.Backend.
 func (b *Backend) SendNewSticker(chatID string, webp []byte, sound *model.StickerSound, reply *model.Message) *model.Message {
 	jid, err := types.ParseJID(chatID)
-	cli := b.client()
+	cli, wipes := b.client(), b.wipes.Load()
 	if err != nil || cli == nil {
 		return nil
 	}
@@ -262,13 +262,25 @@ func (b *Backend) SendNewSticker(chatID string, webp []byte, sound *model.Sticke
 	if webpanim.IsAnimated(webp) {
 		e.IsAnimated = proto.Bool(true)
 	}
-	return b.sendStickerData(chatID, jid, cli, webp, sound, e, reply)
+	return b.sendStickerData(chatID, jid, cli, webp, sound, e, reply, wipes)
 }
+
+// sendStickerHook, set by tests, runs after sendStickerData's first check
+// of the account, where a wipe may come.
+var sendStickerHook func()
 
 // sendStickerData uploads a sticker's file and sends it, e saying what it
 // is (its type and size); the upload fills in where it is. sound is the
-// sound it plays, or nil; a channel's sticker has none.
-func (b *Backend) sendStickerData(chatID string, jid types.JID, cli *whatsmeow.Client, webp []byte, sound *model.StickerSound, e *waE2E.StickerMessage, reply *model.Message) *model.Message {
+// sound it plays, or nil; a channel's sticker has none. wipes is the count
+// of wipes from before the file was read: after one, nothing of it is
+// stored or sent.
+func (b *Backend) sendStickerData(chatID string, jid types.JID, cli *whatsmeow.Client, webp []byte, sound *model.StickerSound, e *waE2E.StickerMessage, reply *model.Message, wipes uint64) *model.Message {
+	if b.wipes.Load() != wipes {
+		return nil
+	}
+	if sendStickerHook != nil {
+		sendStickerHook() // tests: a wipe from here on
+	}
 	if isChannel(jid) {
 		sound = nil
 	}
@@ -283,22 +295,29 @@ func (b *Backend) sendStickerData(chatID string, jid types.JID, cli *whatsmeow.C
 	}
 	msg := wrapSound(&waE2E.Message{StickerMessage: e})
 	sm := storedMsg{Message: m, rawPayload: marshal(msg)}
-	// Keep the picture, so it shows at once and without a download.
-	up := upload{data: webp, w: 512, h: 512}
-	up.keep(b.mediaPath(chatID, m.ID))
-	if sound != nil {
-		keepSound(sound.Ogg, b.soundPath(chatID, m.ID))
-	}
 	ctx := b.ctx
-	if err := b.store.ensureChat(ctx, b.db, chatID, jid.Server == types.GroupServer, ""); err != nil {
-		b.log.Errorf("store chat %s: %v", chatID, err)
-	}
-	if err := b.store.putMessage(ctx, b.db, sm); err != nil {
-		b.log.Errorf("store outgoing sticker: %v", err)
+	// Written whole before a wipe, or not at all after one.
+	if !b.sameAccount(wipes, func() {
+		// Keep the picture, so it shows at once and without a download.
+		up := upload{data: webp, w: 512, h: 512}
+		up.keep(b.mediaPath(chatID, m.ID))
+		if sound != nil {
+			keepSound(sound.Ogg, b.soundPath(chatID, m.ID))
+		}
+		if err := b.store.ensureChat(ctx, b.db, chatID, jid.Server == types.GroupServer, ""); err != nil {
+			b.log.Errorf("store chat %s: %v", chatID, err)
+		}
+		if err := b.store.putMessage(ctx, b.db, sm); err != nil {
+			b.log.Errorf("store outgoing sticker: %v", err)
+		}
+	}) {
+		return nil
 	}
 	b.emitChat(chatID)
 	go func() {
-		ctx, cancel := context.WithTimeout(b.ctx, 5*time.Minute)
+		// An upload the user can stop, as sendCopy's is.
+		t := b.beginTransfer(chatID, m.ID, true)
+		ctx, cancel := context.WithTimeout(t.context(b.ctx), 5*time.Minute)
 		defer cancel()
 		channel := isChannel(jid)
 		var res whatsmeow.UploadResponse
@@ -321,16 +340,28 @@ func (b *Backend) sendStickerData(chatID string, jid types.JID, cli *whatsmeow.C
 				}
 			}
 		}
+		if t.end() {
+			b.takeBack(chatID, m.ID)
+			return
+		}
+		if b.wipes.Load() != wipes {
+			// The account logged out meanwhile: nothing of it goes on (the
+			// send below is through the client it began with, besides).
+			return
+		}
 		if err != nil {
 			b.log.Errorf("upload sticker to %s: %v", chatID, err)
 			b.sendFailed(chatID, m.ID, "Couldn't send the sticker.")
 			return
 		}
 		blob := marshal(e) // before sending, which may add to it
-		b.sendAsyncExtra(chatID, jid, m.ID, msg, nil, nil, res.Handle)
-		if !channel { // a channel's copy has no key a chat could send it with
-			b.recentSticker(blob, time.Now(), chatID, m.ID)
-		}
+		b.sendAsyncThen(cli, chatID, jid, m.ID, msg, nil, nil, res.Handle, func() {
+			// A recent sticker once it went, and only for the account
+			// that sent it.
+			if !channel { // a channel's copy has no key a chat could send it with
+				b.sameAccount(wipes, func() { b.recentSticker(blob, time.Now(), chatID, m.ID) })
+			}
+		})
 	}()
 	if r, ok := b.store.message(ctx, chatID, m.ID); ok {
 		return b.resolve(ctx, r, jid.Server == types.GroupServer)

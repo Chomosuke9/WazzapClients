@@ -732,6 +732,7 @@ func (h *host) windowEvent(e event.Event) (closed bool, err error) {
 		if f := e.Config.Focused && e.Config.Mode != app.Minimized; f != h.focused {
 			h.focused = f
 			u.away = !f
+			u.fps.pause()
 			if f {
 				// Back from Windows' settings, maybe: links may open here now.
 				u.linkBar.checked = false

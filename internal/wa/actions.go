@@ -471,7 +471,13 @@ func (b *Backend) sendAsyncPrep(chatID string, jid types.JID, id string, msg *wa
 // sendAsyncExtra is sendAsyncPrep for a channel's post of a file uploaded
 // under mediaHandle.
 func (b *Backend) sendAsyncExtra(chatID string, jid types.JID, id string, msg *waE2E.Message, fallbacks []*waE2E.Message, prep func(context.Context), mediaHandle string) {
-	cli := b.client()
+	b.sendAsyncThen(b.client(), chatID, jid, id, msg, fallbacks, prep, mediaHandle, nil)
+}
+
+// sendAsyncThen is sendAsyncExtra through cli, the client the work began
+// with (another account may be linked by now), that calls sent once the
+// message went.
+func (b *Backend) sendAsyncThen(cli *whatsmeow.Client, chatID string, jid types.JID, id string, msg *waE2E.Message, fallbacks []*waE2E.Message, prep func(context.Context), mediaHandle string, sent func()) {
 	go func() {
 		if prep != nil {
 			prep(b.ctx)
@@ -509,6 +515,9 @@ func (b *Backend) sendAsyncExtra(chatID string, jid types.JID, id string, msg *w
 		_ = b.store.setReceipt(b.ctx, chatID, []string{id}, r)
 		b.emit(model.ReceiptEvent{ChatID: chatID, IDs: []string{id}, Receipt: r})
 		b.serverTime(chatID, id, resp.Timestamp)
+		if sent != nil {
+			sent()
+		}
 	}()
 }
 
@@ -740,20 +749,19 @@ func (b *Backend) SendSticker(chatID string, sticker, reply *model.Message) {
 		b.emit(model.NoticeEvent{Text: "This sticker is still loading."})
 		return
 	}
-	if s := b.unuploaded(sticker.ID); sticker.ChatID == stickerChat && s != nil {
-		// A sticker from a pack's zip: uploaded as it is first sent, after
-		// which it is a recent sticker with a link (sendStickerData).
-		cli := b.connected()
+	// The client and the account first, before the sticker's file is read:
+	// a logout and another account linked meanwhile sends nothing of it.
+	cli, wipes := b.connected(), b.wipes.Load()
+	if e, data, loading := b.stickerUpload(sticker); loading || e != nil {
+		// Uploaded as it's sent (sendStickerData), after which it's a
+		// recent sticker with a link of its own.
 		jid, err := types.ParseJID(chatID)
-		data, _ := os.ReadFile(b.mediaPath(stickerChat, sticker.ID))
 		switch {
 		case cli == nil || err != nil:
-		case len(data) == 0:
+		case loading:
 			b.emit(model.NoticeEvent{Text: "This sticker is still loading."})
 		default:
-			e := &waE2E.StickerMessage{Mimetype: s.Mimetype, Width: s.Width, Height: s.Height, IsAnimated: s.IsAnimated,
-				IsLottie: s.IsLottie, AccessibilityLabel: s.AccessibilityLabel, Emojis: s.Emojis}
-			if m := b.sendStickerData(chatID, jid, cli, data, nil, e, reply); m != nil {
+			if m := b.sendStickerData(chatID, jid, cli, data, nil, e, reply, wipes); m != nil {
 				b.emit(model.MessageEvent{Msg: m})
 			}
 		}
@@ -1394,10 +1402,54 @@ func (b *Backend) LeaveGroup(chatID string) {
 	}()
 }
 
-func (b *Backend) Pref(key string) string { return b.store.meta(b.ctx, "pref:"+key) }
+func (b *Backend) Pref(key string) string {
+	b.prefMu.Lock()
+	defer b.prefMu.Unlock()
+	if v, ok := b.prefs[key]; ok {
+		return v
+	}
+	v, err := b.store.metaErr(b.ctx, "pref:"+key)
+	if err != nil {
+		// Not kept: the next read tries the database again.
+		return v
+	}
+	if b.prefs == nil {
+		b.prefs = make(map[string]string)
+	}
+	b.prefs[key] = v
+	return v
+}
+
+// forgetPrefs drops the preferences kept in memory, after they were
+// changed in the database by other means.
+func (b *Backend) forgetPrefs() {
+	b.prefMu.Lock()
+	clear(b.prefs)
+	b.prefMu.Unlock()
+}
+
+// storePref writes a preference and the copy kept in memory together,
+// under prefMu, so no read in between sees the old value kept. After a
+// failed write what's in the database stands: the next read reads it.
+func (b *Backend) storePref(ctx context.Context, key, value string) error {
+	b.prefMu.Lock()
+	defer b.prefMu.Unlock()
+	err := b.store.setMetaValue(ctx, "pref:"+key, value)
+	if err != nil {
+		delete(b.prefs, key)
+	} else if b.prefs != nil {
+		b.prefs[key] = value
+	}
+	return err
+}
 
 func (b *Backend) SetPref(key, value string) {
-	_ = b.store.setMetaValue(b.ctx, "pref:"+key, value)
+	err := b.storePref(b.ctx, key, value)
+	if err != nil {
+		b.log.Warnf("save pref %s: %v", key, err)
+		b.emit(model.NoticeEvent{Text: "Couldn't save the setting."})
+		return
+	}
 	if key == model.PrefStatusSharing {
 		// Set here, it stands until your phone posts a newer update.
 		_ = b.store.setMetaValue(b.ctx, metaStatusSharingTS, strconv.FormatInt(time.Now().Unix(), 10))

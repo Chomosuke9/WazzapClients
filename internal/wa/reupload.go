@@ -3,6 +3,8 @@ package wa
 import (
 	"bytes"
 	"context"
+	"database/sql"
+	"errors"
 	"sync"
 	"time"
 
@@ -50,13 +52,113 @@ type reupload struct {
 	enc      []byte // its file's encrypted hash, to find the media in its payload
 	sticker  string // the synced sticker (its key in wz_stickers) it is for, or ""
 	at       time.Time
+	path     string // the new direct path, once answered
+	// retryAt is when an answer whose download failed for a while (a
+	// timeout) is tried again, while its sticker shows from a file kept
+	// here meanwhile (MediaData).
+	retryAt time.Time
+	// wipes is the count of wipes when it was asked: an answer to an
+	// account logged out of since is no answer.
+	wipes uint64
+	// saved is set once its file downloaded and was saved but storing
+	// its link failed: the next try stores it without downloading again
+	// (the link may be gone by then), in place of failed.
+	saved  bool
+	failed string
 }
+
+// answerRetry is how long an answer whose download failed for a while
+// waits before it's tried again.
+const answerRetry = time.Minute
 
 // reuploads are the media retry requests of a backend.
 type reuploads struct {
 	mu      sync.Mutex
 	pending map[string]*reupload // by message ID
 	tries   map[string]int       // requests sent per sticker or chat message
+	// answered are the new direct paths the phone sent, by the key of
+	// the download they're for (a sticker's hash, or "chat/id"), until
+	// that download tries them (onMediaRetry).
+	answered map[string]*reupload
+}
+
+// answer keeps p's new direct path path for the download of key.
+func (r *reuploads) answer(key string, p *reupload, path string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.answered == nil {
+		r.answered = map[string]*reupload{}
+	}
+	cp := *p
+	cp.path = path
+	r.answered[key] = &cp
+}
+
+// answerFor returns the answer kept for the download of key, or nil.
+// It stays kept until dropAnswer: a download that fails for a while (a
+// timeout, a full disk) tries it again the next time.
+func (r *reuploads) answerFor(key string) *reupload {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.answered[key]
+}
+
+// dropAnswer forgets a, the answer kept for the download of key, once a
+// download worked with it or showed that its file can't be read.
+func (r *reuploads) dropAnswer(key string, a *reupload) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.answered[key] == a {
+		delete(r.answered, key)
+	}
+}
+
+// due reports whether an answer is kept for the download of key and may
+// be tried again at now.
+func (r *reuploads) due(key string, now time.Time) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	a := r.answered[key]
+	return a != nil && !now.Before(a.retryAt)
+}
+
+// retryLater has a, the answer kept for key, wait until at before it's
+// tried again.
+func (r *reuploads) retryLater(key string, a *reupload, at time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.answered[key] == a {
+		a.retryAt = at
+	}
+}
+
+// downloadedOnly notes that a, the answer kept for key, downloaded and
+// its file was saved, but its link (in place of failed) isn't stored yet.
+func (r *reuploads) downloadedOnly(key string, a *reupload, failed string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.answered[key] == a {
+		a.saved, a.failed = true, failed
+	}
+}
+
+// toStore returns the answer kept for key whose file is saved and whose
+// link is still to be stored, or nil.
+func (r *reuploads) toStore(key string) (a *reupload, failed string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if a := r.answered[key]; a != nil && a.saved {
+		return a, a.failed
+	}
+	return nil, ""
+}
+
+// reset forgets every request and answer: the account's data is being
+// wiped, and an answer's path and keys are the old account's.
+func (r *reuploads) reset() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.pending, r.tries, r.answered = nil, nil, nil
 }
 
 func (r *reuploads) init() {
@@ -183,7 +285,8 @@ func (b *Backend) askReupload(ctx context.Context, cli *whatsmeow.Client, chat, 
 	r.mu.Lock()
 	r.init()
 	r.tries[key]++
-	r.pending[id] = &reupload{chat: chat, id: id, key: m.GetMediaKey(), enc: m.GetFileEncSHA256(), sticker: sticker, at: b.now()}
+	r.pending[id] = &reupload{chat: chat, id: id, key: m.GetMediaKey(), enc: m.GetFileEncSHA256(), sticker: sticker, at: b.now(),
+		wipes: b.wipes.Load()}
 	r.mu.Unlock()
 	if err := cli.SendMediaRetryReceipt(ctx, info, m.GetMediaKey()); err != nil {
 		b.log.Infof("media retry %s in %s: %v", id, chat, err)
@@ -197,8 +300,11 @@ func (b *Backend) askReupload(ctx context.Context, cli *whatsmeow.Client, chat, 
 }
 
 // onMediaRetry handles the phone's answer to a media retry request: the
-// message's media under a new direct path, which its payload and the
-// synced sticker it was for take on before they download again.
+// message's media under a new direct path. The download it was for tries
+// it, and the message's payload and the synced sticker take it on only
+// once that download works (keepAnswer): the phone often uploads the file
+// under a key it doesn't send, and a path stored with a key that can't
+// open its file was sent on to others when the sticker was sent again.
 func (b *Backend) onMediaRetry(e *events.MediaRetry) {
 	r := &b.rmr
 	r.mu.Lock()
@@ -209,44 +315,110 @@ func (b *Backend) onMediaRetry(e *events.MediaRetry) {
 	if p == nil {
 		return
 	}
-	retry := func() {
-		if p.sticker != "" {
-			b.queueDownload(stickerChat, p.sticker)
-		} else {
-			b.queueDownload(p.chat, p.id)
-		}
+	key := p.chat + "/" + p.id
+	if p.sticker != "" {
+		key = p.sticker
 	}
 	n, err := whatsmeow.DecryptMediaRetryNotification(e, p.key)
 	if err != nil || n.GetResult() != waMmsRetry.MediaRetryNotification_SUCCESS || n.GetDirectPath() == "" {
 		b.log.Infof("media retry %s in %s: %v (result %v)", p.id, p.chat, err, n.GetResult())
-		retry() // the next copy, or the failure marker
-		return
+	} else if !b.sameAccount(p.wipes, func() { r.answer(key, p, n.GetDirectPath()) }) {
+		return // asked by an account logged out of since
 	}
-	path := n.GetDirectPath()
-	ctx := b.ctx
-	var raw []byte
-	if b.db.QueryRowContext(ctx, `SELECT raw_payload FROM wz_messages WHERE chat = ? AND id = ?`, p.chat, p.id).Scan(&raw) == nil {
-		var pm waE2E.Message
-		if proto.Unmarshal(raw, &pm) == nil && repath(pm.ProtoReflect(), p.enc, path) {
-			if err := b.store.setRawPayload(ctx, p.chat, p.id, &pm); err != nil {
-				b.log.Warnf("media retry: store %s: %v", p.id, err)
-			}
-		}
-	}
+	// Downloads again: with the new path, or else the next copy or the
+	// failure marker.
 	if p.sticker != "" {
-		if blob, err := b.store.stickerBlob(ctx, p.sticker); err == nil {
-			var s waE2E.StickerMessage
-			if proto.Unmarshal(blob, &s) == nil && bytes.Equal(s.GetFileEncSHA256(), p.enc) {
-				s.DirectPath, s.URL = proto.String(path), nil
-				if blob, err := proto.Marshal(&s); err == nil {
-					_, _ = b.db.ExecContext(ctx, `UPDATE wz_stickers SET blob = ? WHERE hash = ?`, blob, p.sticker)
-				}
+		b.queueDownload(stickerChat, p.sticker)
+	} else {
+		b.queueDownload(p.chat, p.id)
+	}
+}
+
+// keepAnswer stores the new direct path of answer a, whose file just
+// downloaded with it: in its chat message's payload and, for a synced
+// sticker, in wz_stickers, in place of failed, the link whose download
+// failed. It reports a write that failed, after which the answer is kept
+// and stored again later (both writes are the same again).
+func (b *Backend) keepAnswer(ctx context.Context, a *reupload, failed string) error {
+	var raw []byte
+	err := b.db.QueryRowContext(ctx, `SELECT raw_payload FROM wz_messages WHERE chat = ? AND id = ?`, a.chat, a.id).Scan(&raw)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+	case err != nil:
+		return err
+	default:
+		var pm waE2E.Message
+		if proto.Unmarshal(raw, &pm) == nil && repath(pm.ProtoReflect(), a.enc, a.path) {
+			if err := b.store.setRawPayload(ctx, a.chat, a.id, &pm); err != nil {
+				return err
 			}
 		}
+		// The chat's copy shows again too, whatever comes of the rest.
+		defer b.emit(model.MediaEvent{ChatID: a.chat, MsgID: a.id})
 	}
-	retry()
-	// The chat's copy shows again too.
-	b.emit(model.MediaEvent{ChatID: p.chat, MsgID: p.id})
+	if a.sticker != "" {
+		if err := b.keepStickerAnswer(ctx, a, failed); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// keepStickerHook, set by tests, runs between keepStickerAnswer's read
+// and its write.
+var keepStickerHook func()
+
+// keepStickerAnswer gives the synced sticker of answer a its new link in
+// place of failed, unless a send or sync gave it a link that works and
+// lasts longer meanwhile. The write is a compare-and-swap on the record as
+// it was read, tried again on the record as it is when another came
+// between.
+func (b *Backend) keepStickerAnswer(ctx context.Context, a *reupload, failed string) error {
+	if len(a.enc) == 0 {
+		return nil
+	}
+	for try := 0; try < 5; try++ {
+		var blob []byte
+		err := b.db.QueryRowContext(ctx, `SELECT blob FROM wz_stickers WHERE hash = ?`, a.sticker).Scan(&blob)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil // a pack's, or gone
+		}
+		if err != nil {
+			return err
+		}
+		var s waE2E.StickerMessage
+		if len(blob) == 0 || proto.Unmarshal(blob, &s) != nil {
+			return nil
+		}
+		// The failed link never stays, however long it would have lasted.
+		cur := linkExpiry(s.GetDirectPath())
+		if s.GetDirectPath() != failed && cur > linkExpiry(a.path) && cur > b.now().Unix() {
+			return nil
+		}
+		if !bytes.Equal(s.GetFileEncSHA256(), a.enc) {
+			// The chat copy asked about has the same file under keys of
+			// its own (stickerCopies), which opened the phone's upload:
+			// the sticker takes them on.
+			s.MediaKey, s.FileEncSHA256 = a.key, a.enc
+		}
+		s.DirectPath, s.URL = proto.String(a.path), nil
+		if keepStickerHook != nil {
+			keepStickerHook() // tests: another write here
+		}
+		next, err := proto.Marshal(&s)
+		if err != nil {
+			return err
+		}
+		res, err := b.db.ExecContext(ctx, `UPDATE wz_stickers SET blob = ? WHERE hash = ? AND blob = ?`, next, a.sticker, blob)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			return nil
+		}
+		// Changed since it was read: look at it again.
+	}
+	return errors.New("the sticker kept changing")
 }
 
 // repath gives the media in m whose encrypted file hash is enc a new
