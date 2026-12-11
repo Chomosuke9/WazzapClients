@@ -233,17 +233,82 @@ func TestRetryAnswerAgain(t *testing.T) {
 	}
 }
 
-// TestRetryAnswerStoreFails checks that keepAnswer reports a write that
-// failed, so the answer is kept and stored again later.
+// TestRetryAnswerStoreFails checks that an answer whose link fails to be
+// stored (here, the synced sticker's write) is kept and stored again
+// without downloading, and that the chat's copy, stored already, shows.
 func TestRetryAnswerStoreFails(t *testing.T) {
 	b := testBackend(t)
-	a := &reupload{chat: "g@g.us", id: "m1", enc: []byte("e"), path: "/v/new"}
-	if err := b.keepAnswer(b.ctx, a, "/v/old"); err != nil {
-		t.Fatalf("nothing to store: %v", err)
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	b.clock = func() time.Time { return now }
+	const chat, id = "g@g.us", "m1"
+	data := []byte("a sticker")
+	sum := sha256.Sum256(data)
+	hash := hex.EncodeToString(sum[:])
+	enc := []byte("enc")
+	st := &waE2E.StickerMessage{FileSHA256: sum[:], FileEncSHA256: enc, MediaKey: []byte("k"), DirectPath: proto.String("/v/old")}
+	m := &model.Message{ID: id, ChatID: chat, Kind: model.KindSticker, Media: model.MediaSticker}
+	if err := b.store.putMessage(b.ctx, b.db, storedMsg{Message: m, rawPayload: marshal(&waE2E.Message{StickerMessage: st})}); err != nil {
+		t.Fatal(err)
 	}
-	_ = b.db.Close()
-	if err := b.keepAnswer(b.ctx, a, "/v/old"); err == nil {
-		t.Error("a store that failed reported nothing")
+	if err := b.store.putSticker(b.ctx, b.db, hash, st, 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	// The sticker's file is saved; its write fails, reads still work.
+	path := b.mediaPath(stickerChat, hash)
+	_ = os.MkdirAll(filepath.Dir(path), 0o700)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.db.Exec(`CREATE TRIGGER no_sticker_writes BEFORE UPDATE ON wz_stickers
+		BEGIN SELECT RAISE(ABORT, 'no writes'); END`); err != nil {
+		t.Fatal(err)
+	}
+	b.Poll()
+	b.rmr.answer(hash, &reupload{chat: chat, id: id, key: []byte("k"), enc: enc, sticker: hash}, "/v/new")
+	a := b.rmr.answerFor(hash)
+	b.downloaded(b.ctx, nil, stickerChat, hash, hash, st, a, "/v/old", data, nil)
+
+	chatPath := func() string {
+		_, blob, err := b.store.mediaBlob(b.ctx, chat, id)
+		var s waE2E.StickerMessage
+		if err != nil || proto.Unmarshal(blob, &s) != nil {
+			t.Fatal(err)
+		}
+		return s.GetDirectPath()
+	}
+	stickerPath := func() string {
+		blob, err := b.store.stickerBlob(b.ctx, hash)
+		var s waE2E.StickerMessage
+		if err != nil || proto.Unmarshal(blob, &s) != nil {
+			t.Fatal(err)
+		}
+		return s.GetDirectPath()
+	}
+	if chatPath() != "/v/new" || stickerPath() != "/v/old" {
+		t.Fatalf("chat %q, sticker %q", chatPath(), stickerPath())
+	}
+	shown := false
+	for _, e := range b.Poll() {
+		if me, ok := e.(model.MediaEvent); ok && me.ChatID == chat && me.MsgID == id {
+			shown = true
+		}
+	}
+	if !shown {
+		t.Error("the chat's copy, stored already, wasn't shown again")
+	}
+	if got, _ := b.rmr.toStore(hash); got != a {
+		t.Fatal("the answer isn't kept to be stored again")
+	}
+
+	// Later, with writes working again, it's stored without a download
+	// (no client here: one would return at once).
+	if _, err := b.db.Exec(`DROP TRIGGER no_sticker_writes`); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(answerRetry)
+	b.download(b.ctx, stickerChat, hash)
+	if stickerPath() != "/v/new" || b.rmr.answerFor(hash) != nil {
+		t.Errorf("sticker %q, answer kept %v", stickerPath(), b.rmr.answerFor(hash) != nil)
 	}
 }
 

@@ -427,13 +427,21 @@ func (b *Backend) queueDownload(chatID, msgID string) {
 }
 
 func (b *Backend) download(ctx context.Context, chatID, msgID string) {
-	cli := b.client()
-	if cli == nil || !cli.IsConnected() {
-		return
-	}
 	key := msgID
 	if chatID != stickerChat {
 		key = chatID + "/" + msgID
+	}
+	if a, failed := b.rmr.toStore(key); a != nil {
+		if _, err := os.Stat(b.mediaPath(chatID, msgID)); err == nil {
+			// Its file came and was saved; storing its link failed. That
+			// needs no connection, nor the link to work still.
+			b.storeAnswer(b.ctx, key, a, failed)
+			return
+		}
+	}
+	cli := b.client()
+	if cli == nil || !cli.IsConnected() {
+		return
 	}
 	if b.rmr.waiting(key, b.now()) {
 		return // the phone is uploading it again (reupload.go)
@@ -585,13 +593,8 @@ func (b *Backend) downloaded(ctx context.Context, cli *whatsmeow.Client, chatID,
 		return
 	}
 	if answer != nil {
-		// Kept until its link is stored: a store that fails tries again.
-		if err := b.keepAnswer(ctx, answer, failed); err != nil {
-			b.log.Warnf("media retry: store the new link of %s: %v", msgID, err)
-			b.rmr.retryLater(key, answer, b.now().Add(answerRetry))
-		} else {
-			b.rmr.dropAnswer(key, answer)
-		}
+		b.rmr.downloadedOnly(key, answer, failed)
+		b.storeAnswer(ctx, key, answer, failed)
 	}
 	b.emit(model.MediaEvent{ChatID: chatID, MsgID: msgID})
 }
@@ -618,4 +621,16 @@ func writeWhole(path string, data []byte) error {
 		_ = os.Remove(f.Name())
 	}
 	return err
+}
+
+// storeAnswer stores the link of answer a, kept for key, whose file
+// downloaded and was saved, in place of failed. Until that works the
+// answer is kept and stored again in a while, without downloading again.
+func (b *Backend) storeAnswer(ctx context.Context, key string, a *reupload, failed string) {
+	if err := b.keepAnswer(ctx, a, failed); err != nil {
+		b.log.Warnf("media retry: store the new link of %s: %v", a.id, err)
+		b.rmr.retryLater(key, a, b.now().Add(answerRetry))
+		return
+	}
+	b.rmr.dropAnswer(key, a)
 }

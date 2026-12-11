@@ -57,6 +57,11 @@ type reupload struct {
 	// timeout) is tried again, while its sticker shows from a file kept
 	// here meanwhile (MediaData).
 	retryAt time.Time
+	// saved is set once its file downloaded and was saved but storing
+	// its link failed: the next try stores it without downloading again
+	// (the link may be gone by then), in place of failed.
+	saved  bool
+	failed string
 }
 
 // answerRetry is how long an answer whose download failed for a while
@@ -122,6 +127,27 @@ func (r *reuploads) retryLater(key string, a *reupload, at time.Time) {
 	if r.answered[key] == a {
 		a.retryAt = at
 	}
+}
+
+// downloadedOnly notes that a, the answer kept for key, downloaded and
+// its file was saved, but its link (in place of failed) isn't stored yet.
+func (r *reuploads) downloadedOnly(key string, a *reupload, failed string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.answered[key] == a {
+		a.saved, a.failed = true, failed
+	}
+}
+
+// toStore returns the answer kept for key whose file is saved and whose
+// link is still to be stored, or nil.
+func (r *reuploads) toStore(key string) (a *reupload, failed string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if a := r.answered[key]; a != nil && a.saved {
+		return a, a.failed
+	}
+	return nil, ""
 }
 
 // reset forgets every request and answer: the account's data is being
@@ -323,6 +349,8 @@ func (b *Backend) keepAnswer(ctx context.Context, a *reupload, failed string) er
 				return err
 			}
 		}
+		// The chat's copy shows again too, whatever comes of the rest.
+		defer b.emit(model.MediaEvent{ChatID: a.chat, MsgID: a.id})
 	}
 	if a.sticker != "" {
 		blob, err := b.store.stickerBlob(ctx, a.sticker)
@@ -357,8 +385,6 @@ func (b *Backend) keepAnswer(ctx context.Context, a *reupload, failed string) er
 			}
 		}
 	}
-	// The chat's copy shows again too.
-	b.emit(model.MediaEvent{ChatID: a.chat, MsgID: a.id})
 	return nil
 }
 
