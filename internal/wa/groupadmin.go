@@ -254,7 +254,7 @@ func (b *Backend) sendGroupInvite(ctx context.Context, group types.JID, r model.
 // SendNewSticker implements model.Backend.
 func (b *Backend) SendNewSticker(chatID string, webp []byte, sound *model.StickerSound, reply *model.Message) *model.Message {
 	jid, err := types.ParseJID(chatID)
-	cli := b.client()
+	cli, wipes := b.client(), b.wipes.Load()
 	if err != nil || cli == nil {
 		return nil
 	}
@@ -262,13 +262,18 @@ func (b *Backend) SendNewSticker(chatID string, webp []byte, sound *model.Sticke
 	if webpanim.IsAnimated(webp) {
 		e.IsAnimated = proto.Bool(true)
 	}
-	return b.sendStickerData(chatID, jid, cli, webp, sound, e, reply)
+	return b.sendStickerData(chatID, jid, cli, webp, sound, e, reply, wipes)
 }
 
 // sendStickerData uploads a sticker's file and sends it, e saying what it
 // is (its type and size); the upload fills in where it is. sound is the
 // sound it plays, or nil; a channel's sticker has none.
-func (b *Backend) sendStickerData(chatID string, jid types.JID, cli *whatsmeow.Client, webp []byte, sound *model.StickerSound, e *waE2E.StickerMessage, reply *model.Message) *model.Message {
+// wipes is the count of wipes from before the file was read: after one,
+// nothing of it is stored or sent.
+func (b *Backend) sendStickerData(chatID string, jid types.JID, cli *whatsmeow.Client, webp []byte, sound *model.StickerSound, e *waE2E.StickerMessage, reply *model.Message, wipes uint64) *model.Message {
+	if b.wipes.Load() != wipes {
+		return nil
+	}
 	if isChannel(jid) {
 		sound = nil
 	}
@@ -297,7 +302,6 @@ func (b *Backend) sendStickerData(chatID string, jid types.JID, cli *whatsmeow.C
 		b.log.Errorf("store outgoing sticker: %v", err)
 	}
 	b.emitChat(chatID)
-	wipes := b.wipes.Load()
 	go func() {
 		// An upload the user can stop, as sendCopy's is.
 		t := b.beginTransfer(chatID, m.ID, true)

@@ -456,3 +456,42 @@ func TestDownloadedWipedMidway(t *testing.T) {
 		t.Error("the wiped media folder was made again")
 	}
 }
+
+// TestRetryAnswerKeepsLinkSetMeanwhile checks that a link that works and
+// lasts longer, given to the synced sticker between the retry's read of
+// it and its write, stays.
+func TestRetryAnswerKeepsLinkSetMeanwhile(t *testing.T) {
+	b := testBackend(t)
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	b.clock = func() time.Time { return now }
+	sum := sha256.Sum256([]byte("a sticker"))
+	hash := hex.EncodeToString(sum[:])
+	link := func(d time.Duration) string {
+		return fmt.Sprintf("/v/t62.15575-24/x.enc?oe=%X&_nc_sid=1", now.Add(d).Unix())
+	}
+	put := func(path string) {
+		t.Helper()
+		st := &waE2E.StickerMessage{FileSHA256: sum[:], FileEncSHA256: []byte("enc"), MediaKey: []byte("k"), DirectPath: proto.String(path)}
+		if err := b.store.putSticker(b.ctx, b.db, hash, st, 1, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(link(-time.Hour)) // the link whose download failed
+	defer func() { keepStickerHook = nil }()
+	keepStickerHook = func() {
+		keepStickerHook = nil
+		put(link(30 * 24 * time.Hour)) // a sync gives it a newer link
+	}
+	a := &reupload{chat: "g@g.us", id: "m1", key: []byte("k"), enc: []byte("enc"), sticker: hash, path: link(14 * 24 * time.Hour)}
+	if err := b.keepAnswer(b.ctx, a, link(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	blob, err := b.store.stickerBlob(b.ctx, hash)
+	var s waE2E.StickerMessage
+	if err != nil || proto.Unmarshal(blob, &s) != nil {
+		t.Fatal(err)
+	}
+	if s.GetDirectPath() != link(30*24*time.Hour) {
+		t.Errorf("the link set meanwhile was replaced: %q", s.GetDirectPath())
+	}
+}

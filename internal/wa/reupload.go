@@ -357,39 +357,68 @@ func (b *Backend) keepAnswer(ctx context.Context, a *reupload, failed string) er
 		defer b.emit(model.MediaEvent{ChatID: a.chat, MsgID: a.id})
 	}
 	if a.sticker != "" {
-		blob, err := b.store.stickerBlob(ctx, a.sticker)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		if err := b.keepStickerAnswer(ctx, a, failed); err != nil {
 			return err
-		}
-		if err == nil {
-			var s waE2E.StickerMessage
-			// A send or sync may have given it a link that works and lasts
-			// longer while the download ran: that one stays. The failed
-			// link never does, however long it would have lasted.
-			cur := int64(0)
-			if proto.Unmarshal(blob, &s) == nil {
-				cur = linkExpiry(s.GetDirectPath())
-			}
-			newer := s.GetDirectPath() != failed && cur > linkExpiry(a.path) && cur > b.now().Unix()
-			if len(a.enc) > 0 && len(blob) > 0 && !newer && proto.Unmarshal(blob, &s) == nil {
-				if !bytes.Equal(s.GetFileEncSHA256(), a.enc) {
-					// The chat copy asked about has the same file under
-					// keys of its own (stickerCopies), which opened the
-					// phone's upload: the sticker takes them on.
-					s.MediaKey, s.FileEncSHA256 = a.key, a.enc
-				}
-				s.DirectPath, s.URL = proto.String(a.path), nil
-				blob, err := proto.Marshal(&s)
-				if err == nil {
-					_, err = b.db.ExecContext(ctx, `UPDATE wz_stickers SET blob = ? WHERE hash = ?`, blob, a.sticker)
-				}
-				if err != nil {
-					return err
-				}
-			}
 		}
 	}
 	return nil
+}
+
+// keepStickerHook, set by tests, runs between keepStickerAnswer's read
+// and its write.
+var keepStickerHook func()
+
+// keepStickerAnswer gives the synced sticker of answer a its new link in
+// place of failed, unless a send or sync gave it a link that works and
+// lasts longer meanwhile. The write is a compare-and-swap on the record as
+// it was read, tried again on the record as it is when another came
+// between.
+func (b *Backend) keepStickerAnswer(ctx context.Context, a *reupload, failed string) error {
+	if len(a.enc) == 0 {
+		return nil
+	}
+	for try := 0; try < 5; try++ {
+		var blob []byte
+		err := b.db.QueryRowContext(ctx, `SELECT blob FROM wz_stickers WHERE hash = ?`, a.sticker).Scan(&blob)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil // a pack's, or gone
+		}
+		if err != nil {
+			return err
+		}
+		var s waE2E.StickerMessage
+		if len(blob) == 0 || proto.Unmarshal(blob, &s) != nil {
+			return nil
+		}
+		// The failed link never stays, however long it would have lasted.
+		cur := linkExpiry(s.GetDirectPath())
+		if s.GetDirectPath() != failed && cur > linkExpiry(a.path) && cur > b.now().Unix() {
+			return nil
+		}
+		if !bytes.Equal(s.GetFileEncSHA256(), a.enc) {
+			// The chat copy asked about has the same file under keys of
+			// its own (stickerCopies), which opened the phone's upload:
+			// the sticker takes them on.
+			s.MediaKey, s.FileEncSHA256 = a.key, a.enc
+		}
+		s.DirectPath, s.URL = proto.String(a.path), nil
+		if keepStickerHook != nil {
+			keepStickerHook() // tests: another write here
+		}
+		next, err := proto.Marshal(&s)
+		if err != nil {
+			return err
+		}
+		res, err := b.db.ExecContext(ctx, `UPDATE wz_stickers SET blob = ? WHERE hash = ? AND blob = ?`, next, a.sticker, blob)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			return nil
+		}
+		// Changed since it was read: look at it again.
+	}
+	return errors.New("the sticker kept changing")
 }
 
 // repath gives the media in m whose encrypted file hash is enc a new

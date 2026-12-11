@@ -749,17 +749,19 @@ func (b *Backend) SendSticker(chatID string, sticker, reply *model.Message) {
 		b.emit(model.NoticeEvent{Text: "This sticker is still loading."})
 		return
 	}
+	// The client and the account first, before the sticker's file is read:
+	// a logout and another account linked meanwhile sends nothing of it.
+	cli, wipes := b.connected(), b.wipes.Load()
 	if e, data, loading := b.stickerUpload(sticker); loading || e != nil {
 		// Uploaded as it's sent (sendStickerData), after which it's a
 		// recent sticker with a link of its own.
-		cli := b.connected()
 		jid, err := types.ParseJID(chatID)
 		switch {
 		case cli == nil || err != nil:
 		case loading:
 			b.emit(model.NoticeEvent{Text: "This sticker is still loading."})
 		default:
-			if m := b.sendStickerData(chatID, jid, cli, data, nil, e, reply); m != nil {
+			if m := b.sendStickerData(chatID, jid, cli, data, nil, e, reply, wipes); m != nil {
 				b.emit(model.MessageEvent{Msg: m})
 			}
 		}
