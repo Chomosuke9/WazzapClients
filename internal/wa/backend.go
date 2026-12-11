@@ -575,17 +575,18 @@ func (b *Backend) wipeData() {
 	defer b.labelMu.Unlock()
 	b.labelGen++
 	b.labels = nil // member tags (labels.go)
-	// Sticker reactions held for a send under way don't come back into
-	// the wiped store (stickerreact.go).
-	b.reactHolds.dropAll()
-	// Under prefMu with the preferences kept in memory, so no read
-	// between the wipe and forgetting them keeps a wiped one.
-	b.prefMu.Lock()
-	if err := b.store.wipe(b.ctx, keep...); err != nil {
-		b.log.Errorf("wipe message store: %v", err)
-	}
-	clear(b.prefs)
-	b.prefMu.Unlock()
+	// Through reactHolds, so sticker reactions held for a send under way
+	// don't come back into the wiped store (stickerreact.go); under
+	// prefMu with the preferences kept in memory, so no read between the
+	// wipe and forgetting them keeps a wiped one.
+	b.reactHolds.wipe(func() {
+		b.prefMu.Lock()
+		defer b.prefMu.Unlock()
+		if err := b.store.wipe(b.ctx, keep...); err != nil {
+			b.log.Errorf("wipe message store: %v", err)
+		}
+		clear(b.prefs)
+	})
 	b.cleanSnippetMedia()
 	_ = os.RemoveAll(b.themeDir())
 }
@@ -1463,8 +1464,7 @@ func (b *Backend) apply(info *types.MessageInfo, p parsed) {
 // flagged, also when you deleted it (from another device; Delete does the
 // same here).
 func (b *Backend) revoke(ctx context.Context, chat string, p parsed) {
-	b.reactHolds.takenBack(chat + "/" + p.target)
-	if parent := b.store.dropStickerReact(ctx, chat, p.target); parent != "" {
+	if parent := b.reactHolds.drop(ctx, &b.store, chat, p.target); parent != "" {
 		// A sticker reaction taken back (stickerreact.go).
 		b.emitMessage(chat, parent)
 		return

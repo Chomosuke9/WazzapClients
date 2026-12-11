@@ -394,7 +394,7 @@ func (b *Backend) keptSticker(chatID, msgID string, m *waE2E.StickerMessage) boo
 	}
 	path := b.mediaPath(chatID, msgID)
 	_ = os.MkdirAll(filepath.Dir(path), 0o700)
-	if err := os.WriteFile(path, data, 0o600); err != nil {
+	if err := writeWhole(path, data); err != nil {
 		b.log.Warnf("save media: %v", err)
 		return false
 	}
@@ -474,7 +474,9 @@ func (b *Backend) download(ctx context.Context, chatID, msgID string) {
 			b.refetchPackSticker(ctx, msgID)
 			return
 		}
-		if err == nil && chatID != stickerChat && b.keptSticker(chatID, msgID, sticker) {
+		// A retry answer is tried first, even with the file here: only
+		// its download shows that its link works, to be stored.
+		if err == nil && chatID != stickerChat && answer == nil && b.keptSticker(chatID, msgID, sticker) {
 			return // the same sticker is here already: no download
 		}
 		get = func() ([]byte, error) { return cli.Download(ctx, sticker) }
@@ -555,4 +557,28 @@ func (b *Backend) download(ctx context.Context, chatID, msgID string) {
 		b.keepAnswer(ctx, answer, failed)
 	}
 	b.emit(model.MediaEvent{ChatID: chatID, MsgID: msgID})
+}
+
+// writeWhole writes data to path through a temporary file renamed over it,
+// so a write that fails part way (a full disk) leaves nothing at path:
+// MediaData shows any file it finds there.
+func writeWhole(path string, data []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Chmod(f.Name(), 0o600)
+	}
+	if err == nil {
+		err = os.Rename(f.Name(), path)
+	}
+	if err != nil {
+		_ = os.Remove(f.Name())
+	}
+	return err
 }
