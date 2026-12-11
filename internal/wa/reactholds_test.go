@@ -86,6 +86,18 @@ func TestReactHolds(t *testing.T) {
 		t.Error("a reaction deleted after it came back stayed")
 	}
 
+	// Deleted before a send takes it out: there's nothing to take, nor
+	// to put back.
+	p, r = setup()
+	revoke(r.sid)
+	if _, ok := h.take(b.ctx, s, chat, p, r.sid, h.generation()); ok {
+		t.Error("a reaction deleted before it was taken out was taken")
+	}
+	h.release(b.ctx, s, chat+"/"+r.sid, true)
+	if payload(r.sid) != "<none>" {
+		t.Error("a reaction deleted before it was taken out came back")
+	}
+
 	// Its message deleted for you, or for everyone, while held.
 	p, r = setup()
 	key = take(p, r.sid, h.generation())
