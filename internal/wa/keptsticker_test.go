@@ -208,13 +208,14 @@ func TestLoadPackWipedMidway(t *testing.T) {
 			t.Fatal(err)
 		}
 		zipData := packZip(t, "a.webp", data)
-		b.packFetch = func(context.Context, *waE2E.StickerPackMessage) ([]byte, error) {
-			if wipe {
-				b.wipeData() // after the message was read, before the zip came
-			}
-			return zipData, nil
+		b.packFetch = func(context.Context, *waE2E.StickerPackMessage) ([]byte, error) { return zipData, nil }
+		if wipe {
+			// Right after the message was read, before unzipPack begins:
+			// the count must come from before the read.
+			loadPackHook = b.wipeData
 		}
 		_, err := b.loadPack(b.ctx, model.StickerPack{}, chat, id)
+		loadPackHook = nil
 		_, ferr := os.Stat(b.mediaPath(stickerChat, hash))
 		_, rerr := b.store.stickerBlob(b.ctx, hash)
 		if wipe && (err == nil || ferr == nil || rerr == nil) {

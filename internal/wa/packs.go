@@ -317,6 +317,9 @@ func (b *Backend) loadPack(ctx context.Context, ref model.StickerPack, chat, id 
 	if pm, err := b.rawMessage(chat, id); err == nil {
 		spm = unwrap(pm).GetStickerPackMessage()
 	}
+	if loadPackHook != nil {
+		loadPackHook() // tests: a wipe once the message was read
+	}
 	switch {
 	case spm != nil && spm.GetDirectPath() != "":
 		return b.unzipPack(ctx, spm, wipes)
@@ -325,6 +328,10 @@ func (b *Backend) loadPack(ctx context.Context, ref model.StickerPack, chat, id 
 	}
 	return nil, fmt.Errorf("no sticker pack in %s", id)
 }
+
+// loadPackHook, set by tests, runs in loadPack once it read the pack's
+// message.
+var loadPackHook func()
 
 // unzipPack downloads a stickerPackMessage's zip and stores its stickers,
 // for the account as it was at the wipes count wipes, taken before spm
