@@ -245,7 +245,7 @@ func TestExtrasOffByDefault(t *testing.T) {
 	}
 
 	u.ShowPage("extras")
-	for _, key := range []string{prefSlash, prefExtendedMentions, prefRawPhotos} {
+	for _, key := range []string{prefSlash, prefExtendedMentions, prefRawPhotos, model.PrefPremiumStickers} {
 		settingRowByKey(t, u, key).run()
 		u.settings.stale = true
 		if b.Pref(key) != "on" || !settingRowByKey(t, u, key).on {
@@ -256,7 +256,7 @@ func TestExtrasOffByDefault(t *testing.T) {
 		t.Error("extras turned on aren't offered")
 	}
 	// A new window remembers them.
-	if u2 := New(b); !u2.slash.on || !u2.extendedMentions || !u2.rawPhotos {
+	if u2 := New(b); !u2.slash.on || !u2.extendedMentions || !u2.rawPhotos || !u2.premiumStickers {
 		t.Error("extras weren't remembered")
 	}
 	// Raw goes when it's turned off.

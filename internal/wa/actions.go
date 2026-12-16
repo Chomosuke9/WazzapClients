@@ -606,6 +606,7 @@ func (b *Backend) sendCopy(src *model.Message, chatID string, forwarded bool, re
 			// Only the sticker's file is uploaded again below.
 			dropSound(msg)
 		}
+		b.markPremium(msg.GetStickerMessage())
 	case raw.Media != model.MediaNone || raw.Kind == model.KindDeleted || raw.Text == "":
 		return false // media we can't resend
 	default:

@@ -1927,6 +1927,18 @@ const PrefStatusSharing = "status_sharing"
 // and screenshots of it aren't blocked.
 const PrefViewOnceReplay = "view_once_replay"
 
+// PrefPremiumStickers is the Pref key of the "Premium stickers" extra
+// feature, on when "on": the sticker picker has a button that sets
+// PrefSendPremium, which does nothing without it.
+const PrefPremiumStickers = "premium_stickers"
+
+// PrefSendPremium is the Pref key of the sticker picker's premium button,
+// on when "on": every sticker sent from here, reactions and forwards too,
+// says it's a premium one, as those of WhatsApp's premium packs do. Phones
+// then show it as premium, and people without premium can't save it. It gets
+// no effect: a premium sticker's is in its file.
+const PrefSendPremium = "send_premium"
+
 // ZapLifetime is how long after it was sent a Zap (Message.Zap) opens:
 // WhatsApp Web's WAWebInstantsExpiry.
 const ZapLifetime = 24 * time.Hour

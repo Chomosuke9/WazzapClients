@@ -34,12 +34,16 @@ func (u *UI) commandOn(c *command.Command) bool { return !c.Gray || u.grayCmds[c
 // extraOn reports whether an extra feature is turned on.
 func extraOn(b model.Backend, key string) bool { return b != nil && b.Pref(key) == "on" }
 
-func setExtra(b model.Backend, key string, on bool) {
+// setExtra saves a switch and reports whether it's stored as asked. When it
+// isn't (the save failed, or reading it back did), the caller keeps the
+// switch as it was.
+func setExtra(b model.Backend, key string, on bool) bool {
 	v := "off"
 	if on {
 		v = "on"
 	}
 	b.SetPref(key, v)
+	return b.Pref(key) == v
 }
 
 // loadExtras reads which extra features are on.
@@ -55,6 +59,8 @@ func (u *UI) loadExtras() {
 	}
 	u.keepDeleted = extraOn(b, model.PrefKeepDeleted)
 	u.viewOnceReplay = extraOn(b, model.PrefViewOnceReplay)
+	u.premiumStickers = extraOn(b, model.PrefPremiumStickers)
+	u.sendPremium = extraOn(b, model.PrefSendPremium)
 	u.loadGIFPrefs()
 	u.grayCmds = map[string]bool{}
 	for _, c := range command.All {
@@ -102,8 +108,9 @@ func commandIcon(name string) *icon.Icon {
 func (u *UI) extraToggle(key, title, sub string, flag *bool, changed func()) settingRow {
 	b, on := u.backend, *flag
 	return settingRow{key: key, kind: setToggle, on: on, title: title, sub: sub, run: func() {
-		*flag = !on
-		setExtra(b, key, !on)
+		if setExtra(b, key, !on) {
+			*flag = !on
+		}
 		if changed != nil {
 			changed()
 		}
@@ -164,6 +171,11 @@ func (u *UI) extrasSettings() []settingsSection {
 						u.attach.quality = model.QualityHD // the pref keeps Raw, for when it's back on
 					}
 				}),
+		}},
+		{title: "Stickers", rows: []settingRow{
+			u.extraToggle(model.PrefPremiumStickers, "Premium stickers",
+				"Add a diamond to the sticker picker that sends your stickers as premium while it's on: people without premium can't save them. They don't get a premium sticker's effect, which is part of its file",
+				&u.premiumStickers, nil),
 		}},
 		u.gifSettings(),
 		u.remoteSettings(),

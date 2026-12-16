@@ -239,7 +239,9 @@ Group commands work in groups where you're an admin. You'll also find **Extended
 `@admin`, which mentions every admin of a group at once, custom mentions, which name a set of
 people you pick in a group (`@Tim frontend`, from the group's ⋮ menu or its info) to mention
 them all at once, and `@` in a private chat, to mention the person you're talking to. And
-**Raw quality**, which sends JPEG and PNG photos exactly as they are.
+**Raw quality**, which sends JPEG and PNG photos exactly as they are. **Premium stickers**
+adds a diamond to the sticker picker: while it's on, the stickers you send are premium ones, which
+people without premium can't save. They don't get a premium sticker's effect, which is part of its file.
 
 </details>
 
