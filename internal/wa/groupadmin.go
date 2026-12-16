@@ -288,6 +288,8 @@ func (b *Backend) sendStickerData(chatID string, jid types.JID, cli *whatsmeow.C
 		Media: model.MediaSticker, Time: b.sendTime(), Receipt: model.Pending, Lottie: e.GetIsLottie(), Sound: sound != nil}
 	e.FileLength = proto.Uint64(uint64(len(webp)))
 	e.ContextInfo = b.draftContext(chatID, model.Draft{Reply: reply}, m)
+	premium := e.Premium // its own, which the recent sticker keeps
+	b.markPremium(e)
 	var audio *waE2E.AudioMessage
 	if sound != nil {
 		audio = soundMessage(sound)
@@ -354,7 +356,7 @@ func (b *Backend) sendStickerData(chatID string, jid types.JID, cli *whatsmeow.C
 			b.sendFailed(chatID, m.ID, "Couldn't send the sticker.")
 			return
 		}
-		blob := marshal(e) // before sending, which may add to it
+		blob := stickerRecord(e, premium) // before sending, which may add to it
 		b.sendAsyncThen(cli, chatID, jid, m.ID, msg, nil, nil, res.Handle, func() {
 			// A recent sticker once it went, and only for the account
 			// that sent it.

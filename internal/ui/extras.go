@@ -55,6 +55,8 @@ func (u *UI) loadExtras() {
 	}
 	u.keepDeleted = extraOn(b, model.PrefKeepDeleted)
 	u.viewOnceReplay = extraOn(b, model.PrefViewOnceReplay)
+	u.premiumStickers = extraOn(b, model.PrefPremiumStickers)
+	u.sendPremium = extraOn(b, model.PrefSendPremium)
 	u.loadGIFPrefs()
 	u.grayCmds = map[string]bool{}
 	for _, c := range command.All {
@@ -164,6 +166,11 @@ func (u *UI) extrasSettings() []settingsSection {
 						u.attach.quality = model.QualityHD // the pref keeps Raw, for when it's back on
 					}
 				}),
+		}},
+		{title: "Stickers", rows: []settingRow{
+			u.extraToggle(model.PrefPremiumStickers, "Premium stickers",
+				"Add a diamond to the sticker picker that sends your stickers as premium while it's on: people without premium can't save them. They don't get a premium sticker's effect, which is part of its file",
+				&u.premiumStickers, nil),
 		}},
 		u.gifSettings(),
 		u.remoteSettings(),

@@ -257,7 +257,7 @@ type UI struct {
 	sched   schedState   // scheduled messages and the send button's menu (scheduled.go)
 	codes   shortcodes   // :emoji: names typed in the composer (shortcode.go)
 	// Extra features turned on (extras.go); slash commands are slash.on.
-	extendedMentions, rawPhotos, editHistory, keepDeleted, viewOnceReplay bool
+	extendedMentions, rawPhotos, editHistory, keepDeleted, viewOnceReplay, premiumStickers, sendPremium bool
 	// Custom mentions (custommention.go): each group's as read from its
 	// preference, and a count of the changes to them.
 	customMentions    map[string][]customMention

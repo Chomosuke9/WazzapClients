@@ -1099,7 +1099,10 @@ internal/ui/       Gio UI: login/QR, nav rail, pages (chats, status, channels, c
                    line as fit, in stickerrow.go; a voice or video call's card (its icon in a circle, "Silenced voice call",
                    "While in "Do Not Disturb"" or how long it lasted) in callcard.go; sticker packs (a shared pack's card, the
                    "View sticker pack" dialog, which sends its stickers and adds the pack to
-                   the picker, and the picker's tabs of added packs) in stickerpack.go, and Your stickers (the
+                   the picker, and the picker's tabs of added packs, with the diamond of the Premium stickers extra
+                   feature: while it's on, `markPremium` (internal/wa/premium.go) gives each sticker sent
+                   `premium: 1`: phones show it as premium and people without premium can't save it, but
+                   it has no effect, that being in the file) in stickerpack.go, and Your stickers (the
                    picker's last tab: the added packs, removed or dragged by a handle into
                    the order of their tabs) in stickermanage.go, and Settings > Performance > Advanced > Stickers (Your stickers, the
                    picker's animation and keeping it open, stickers playing at once, the Lottie

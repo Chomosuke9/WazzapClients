@@ -475,6 +475,8 @@ func (b *Backend) ReactSticker(m *model.Message, sticker *model.Message) {
 	if !ok {
 		return
 	}
+	premium := e.Premium // its own, which the recent sticker keeps
+	b.markPremium(e)
 	msg := stickerReactMessage(e, cli.BuildMessageKey(jid, b.senderOf(m), m.ID))
 	r := stickerReact{sid: cli.GenerateMessageID(), who: meVoter, lottie: e.GetIsLottie(), payload: marshal(msg)}
 	go func() {
@@ -549,7 +551,7 @@ func (b *Backend) ReactSticker(m *model.Message, sticker *model.Message) {
 		for _, key := range dropped {
 			b.reactHolds.release(ctx, &b.store, key, false, op)
 		}
-		b.sameAccount(wipes, func() { b.recentSticker(marshal(e), time.Now(), chat, r.sid) })
+		b.sameAccount(wipes, func() { b.recentSticker(stickerRecord(e, premium), time.Now(), chat, r.sid) })
 		for _, sid := range old {
 			b.revokeStickerReact(ctx, cli, jid, sid)
 		}

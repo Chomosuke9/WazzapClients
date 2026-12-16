@@ -68,15 +68,66 @@ func soundBars() *Icon {
 	return ic
 }
 
+// Diamond and DiamondFill are the sticker picker's premium button, off
+// and on: WhatsApp's premium mark, a cut diamond around a star, and the
+// same filled, the star cut out of it. Its proportions are the phone's.
+var Diamond, DiamondFill = diamond(false), diamond(true)
+
+func diamond(fill bool) *Icon {
+	const w = 0.085 // the outline's width
+	// The outline's middle line, clockwise.
+	gem := []f32.Point{f32.Pt(0.214, 0.186), f32.Pt(0.5, 0.17), f32.Pt(0.786, 0.186),
+		f32.Pt(0.873, 0.38), f32.Pt(0.5, 0.822), f32.Pt(0.127, 0.38)}
+	var star []f32.Point
+	for i := range 10 {
+		a, l := float64(i)*math.Pi/5, 0.187
+		if i%2 == 1 {
+			l *= 0.52
+		}
+		star = append(star, f32.Pt(float32(0.5+l*math.Sin(a)), float32(0.437-l*math.Cos(a))))
+	}
+	// One shape outside and one inside: strokes, which overlap at the
+	// corners, left bumps there.
+	var outer, inner []f32.Point
+	for i, p := range gem {
+		a, b := gem[(i+len(gem)-1)%len(gem)], gem[(i+1)%len(gem)]
+		// The directions out of the sides before and after the corner.
+		from := math.Atan2(float64(p.Y-a.Y), float64(p.X-a.X)) - math.Pi/2
+		turn := math.Remainder(math.Atan2(float64(b.Y-p.Y), float64(b.X-p.X))-math.Pi/2-from, 2*math.Pi)
+		at := func(angle, r float64) f32.Point {
+			return p.Add(f32.Pt(float32(r*math.Cos(angle)), float32(r*math.Sin(angle))))
+		}
+		for k := range 9 {
+			outer = append(outer, at(from+turn*float64(k)/8, w/2))
+		}
+		inner = append(inner, at(from+turn/2, -w/2/math.Cos(turn/2)))
+	}
+	ic := &Icon{}
+	polygon(ic, outer)
+	if fill {
+		hole(ic, star)
+		return ic
+	}
+	hole(ic, inner)
+	polygon(ic, star)
+	return ic
+}
+
 // polygon adds pts as a closed outline, always turned the same way: the
 // rasterizer adds up the windings, so outlines that overlap merge.
-func polygon(ic *Icon, pts []f32.Point) {
+func polygon(ic *Icon, pts []f32.Point) { outline(ic, pts, false) }
+
+// hole cuts the closed outline pts out of the one polygon it's in, by
+// turning the other way.
+func hole(ic *Icon, pts []f32.Point) { outline(ic, pts, true) }
+
+func outline(ic *Icon, pts []f32.Point, back bool) {
 	var area float32
 	for i, p := range pts {
 		q := pts[(i+1)%len(pts)]
 		area += p.X*q.Y - q.X*p.Y
 	}
-	if area < 0 {
+	if (area < 0) != back {
 		rev := make([]f32.Point, len(pts))
 		for i, p := range pts {
 			rev[len(pts)-1-i] = p

@@ -7,6 +7,7 @@ import (
 	"gioui.org/font"
 	"gioui.org/io/event"
 	"gioui.org/io/pointer"
+	"gioui.org/io/semantic"
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/clip"
@@ -321,8 +322,10 @@ func (u *UI) pickerPacks() []*model.StickerPack {
 
 // stickerTabs is the sticker tab's header: recent, favourite and received
 // stickers, then a tab for each pack added, shown by its tray icon. The
-// tabs keep the emoji categories' pitch; when they don't fit, the wheel
-// scrolls them sideways.
+// tabs keep the emoji categories' pitch. When they don't fit, the last one
+// shown is cut in half, to say there are more, and the wheel scrolls them
+// sideways; opening one brings it, and half the next, into view. The
+// premium button (premiumButton) stays at their right end.
 func (u *UI) stickerTabs(gtx C) D {
 	e := &u.picker
 	p := u.pal
@@ -334,10 +337,22 @@ func (u *UI) stickerTabs(gtx C) D {
 	if len(packs) > 0 {
 		n++ // the last opens Your stickers
 	}
-	w := gtx.Constraints.Max.X
-	gtx.Constraints.Min.X = w
-	tabW := w / len(emojiCategories)
+	full := gtx.Constraints.Max.X
+	gtx.Constraints.Min.X = full
+	tabW := full / len(emojiCategories)
 	h := gtx.Dp(57)
+	w, fit := full, len(emojiCategories) // the tabs' room, and how many fit
+	// A sticker placed on a photo isn't sent as one.
+	premium := u.premiumStickers && e.mode != pickMedia
+	if premium {
+		w, fit = full-tabW, fit-1
+		t := op.Offset(image.Pt(w, 0)).Push(gtx.Ops)
+		u.premiumButton(gtx, tabW, h)
+		t.Pop()
+	}
+	if n > fit {
+		tabW = 2 * w / (2*fit - 1)
+	}
 	maxScroll := max(0, n*tabW-w)
 	tag := &e.tabScroll
 	rng := pointer.ScrollRange{Min: -e.tabScroll, Max: maxScroll - e.tabScroll}
@@ -349,6 +364,11 @@ func (u *UI) stickerTabs(gtx C) D {
 		if pe, ok := ev.(pointer.Event); ok && pe.Kind == pointer.Scroll {
 			e.tabScroll += int(pe.Scroll.X + pe.Scroll.Y)
 		}
+	}
+	if e.tabSeek {
+		e.tabSeek = false
+		x := int(e.stickerSet) * tabW
+		e.tabScroll = min(max(e.tabScroll, x+tabW+tabW/2-w), x-tabW/2)
 	}
 	e.tabScroll = min(max(e.tabScroll, 0), maxScroll)
 	area := clip.Rect(image.Rect(0, 0, w, h)).Push(gtx.Ops)
@@ -406,5 +426,42 @@ func (u *UI) stickerTabs(gtx C) D {
 	bw := gtx.Dp(27)
 	fillRRect(gtx, image.Rect(x+(tabW-bw)/2, gtx.Dp(49), x+(tabW+bw)/2, gtx.Dp(52)), gtx.Dp(2), p.Green)
 	area.Pop()
-	return D{Size: image.Pt(w, h)}
+	return D{Size: image.Pt(full, h)}
+}
+
+// premiumButton is the diamond at the end of the sticker tabs, w×h px, with
+// the Premium stickers extra feature: while it's on, stickers are sent
+// marked as premium ones (model.PrefSendPremium).
+func (u *UI) premiumButton(gtx C, w, h int) {
+	p := u.pal
+	cl := u.btn("stpremium")
+	if cl.Clicked(gtx) {
+		u.sendPremium = !u.sendPremium
+		setExtra(u.backend, model.PrefSendPremium, u.sendPremium)
+		if u.sendPremium {
+			u.toast("Stickers are sent marked as premium")
+		} else {
+			u.toast("Stickers are sent as they are")
+		}
+	}
+	gtx.Constraints = layout.Exact(image.Pt(w, h))
+	clickable(gtx, cl, func(gtx C) D {
+		semantic.CheckBox.Add(gtx.Ops)
+		semantic.SelectedOp(u.sendPremium).Add(gtx.Ops)
+		semantic.LabelOp("Send stickers as premium").Add(gtx.Ops)
+		isz, cy := gtx.Dp(26), gtx.Dp(29)
+		r := image.Rect((w-isz)/2, cy-isz/2, (w+isz)/2, cy+isz/2)
+		hv := u.hover(gtx, cl)
+		ic, col := icDiamond, p.Icon
+		if u.sendPremium {
+			ic, col = icDiamondFill, p.Green
+			fillRRect(gtx, r.Inset(-gtx.Dp(6)), gtx.Dp(10), faded(p.Green, 0.18))
+		}
+		if hv > 0 {
+			fillRRect(gtx, r.Inset(-gtx.Dp(6)), gtx.Dp(10), faded(p.PopupHover, hv))
+		}
+		defer op.Offset(r.Min).Push(gtx.Ops).Pop()
+		drawIcon(gtx, ic, 26, col)
+		return D{Size: gtx.Constraints.Max}
+	})
 }
