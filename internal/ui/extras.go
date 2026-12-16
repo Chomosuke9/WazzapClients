@@ -34,15 +34,16 @@ func (u *UI) commandOn(c *command.Command) bool { return !c.Gray || u.grayCmds[c
 // extraOn reports whether an extra feature is turned on.
 func extraOn(b model.Backend, key string) bool { return b != nil && b.Pref(key) == "on" }
 
-// setExtra saves a switch and returns what's stored afterwards, which is the
-// old value when the save failed.
+// setExtra saves a switch and reports whether it's stored as asked. When it
+// isn't (the save failed, or reading it back did), the caller keeps the
+// switch as it was.
 func setExtra(b model.Backend, key string, on bool) bool {
 	v := "off"
 	if on {
 		v = "on"
 	}
 	b.SetPref(key, v)
-	return extraOn(b, key)
+	return b.Pref(key) == v
 }
 
 // loadExtras reads which extra features are on.
@@ -107,7 +108,9 @@ func commandIcon(name string) *icon.Icon {
 func (u *UI) extraToggle(key, title, sub string, flag *bool, changed func()) settingRow {
 	b, on := u.backend, *flag
 	return settingRow{key: key, kind: setToggle, on: on, title: title, sub: sub, run: func() {
-		*flag = setExtra(b, key, !on)
+		if setExtra(b, key, !on) {
+			*flag = !on
+		}
 		if changed != nil {
 			changed()
 		}

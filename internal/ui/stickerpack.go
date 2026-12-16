@@ -436,11 +436,13 @@ func (u *UI) premiumButton(gtx C, w, h int) {
 	p := u.pal
 	cl := u.btn("stpremium")
 	if cl.Clicked(gtx) {
-		u.sendPremium = setExtra(u.backend, model.PrefSendPremium, !u.sendPremium)
-		if u.sendPremium {
-			u.toast("Stickers are sent marked as premium")
-		} else {
-			u.toast("Stickers are sent as they are")
+		if want := !u.sendPremium; setExtra(u.backend, model.PrefSendPremium, want) {
+			u.sendPremium = want
+			if want {
+				u.toast("Stickers are sent marked as premium")
+			} else {
+				u.toast("Stickers are sent as they are")
+			}
 		}
 	}
 	gtx.Constraints = layout.Exact(image.Pt(w, h))
