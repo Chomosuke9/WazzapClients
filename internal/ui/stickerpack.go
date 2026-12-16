@@ -436,8 +436,7 @@ func (u *UI) premiumButton(gtx C, w, h int) {
 	p := u.pal
 	cl := u.btn("stpremium")
 	if cl.Clicked(gtx) {
-		u.sendPremium = !u.sendPremium
-		setExtra(u.backend, model.PrefSendPremium, u.sendPremium)
+		u.sendPremium = setExtra(u.backend, model.PrefSendPremium, !u.sendPremium)
 		if u.sendPremium {
 			u.toast("Stickers are sent marked as premium")
 		} else {
