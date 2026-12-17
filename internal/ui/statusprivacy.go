@@ -14,7 +14,6 @@ import (
 	"gioui.org/op/clip"
 	"gioui.org/text"
 	"gioui.org/widget"
-	"gioui.org/widget/material"
 
 	"github.com/chomosuke9/wazzapclients/internal/model"
 	"github.com/chomosuke9/wazzapclients/internal/ui/icon"
@@ -1053,7 +1052,7 @@ func (u *UI) outlinedField(gtx C, ed *widget.Editor, label string) D {
 	eg.Constraints = layout.Exact(image.Pt(w-gtx.Dp(36), h))
 	vcenter(eg, h, func(gtx C) D {
 		gtx.Constraints.Min.X = gtx.Constraints.Max.X
-		e := material.Editor(u.th, ed, "")
+		e := u.editor(ed, "")
 		e.TextSize = 17
 		e.Color = p.Text
 		return e.Layout(gtx)

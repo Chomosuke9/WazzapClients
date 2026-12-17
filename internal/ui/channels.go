@@ -10,7 +10,6 @@ import (
 	"gioui.org/layout"
 	"gioui.org/text"
 	"gioui.org/widget"
-	"gioui.org/widget/material"
 
 	"github.com/chomosuke9/wazzapclients/internal/model"
 	"github.com/chomosuke9/wazzapclients/internal/ui/icon"
@@ -299,7 +298,7 @@ func (u *UI) searchBox(gtx C, e *widget.Editor, hint string) D {
 						layout.Rigid(iconW(icSearch, 22, p.TextSecondary)),
 						layout.Rigid(layout.Spacer{Width: 12}.Layout),
 						layout.Flexed(1, func(gtx C) D {
-							ed := material.Editor(u.th, e, hint)
+							ed := u.editor(e, hint)
 							ed.TextSize = 15.5
 							ed.Color = p.Text
 							ed.HintColor = p.TextSecondary

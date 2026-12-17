@@ -8,7 +8,6 @@ import (
 	"gioui.org/font"
 	"gioui.org/layout"
 	"gioui.org/widget"
-	"gioui.org/widget/material"
 
 	"github.com/chomosuke9/wazzapclients/internal/model"
 )
@@ -429,7 +428,7 @@ func (u *UI) snippetPanel(gtx C) D {
 				if d.loading {
 					return u.label(15, "Loading…", u.pal.TextSecondary).Layout(gtx)
 				}
-				ed := material.Editor(u.th, &d.body, "")
+				ed := u.editor(&d.body, "")
 				ed.Color = u.pal.Text
 				ed.TextSize = 13
 				ed.Font.Typeface = monoTypeface

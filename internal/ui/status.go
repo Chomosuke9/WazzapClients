@@ -1184,7 +1184,7 @@ func (u *UI) layoutStatusReply(gtx C, cx, top, h int) {
 		layout.Inset{Left: 16, Right: 12}.Layout(gtx, func(gtx C) D {
 			return vcenter(gtx, gtx.Constraints.Max.Y, func(gtx C) D {
 				gtx.Constraints.Min.X = gtx.Constraints.Max.X
-				e := material.Editor(u.th, &v.reply, "Type a reply…")
+				e := u.editor(&v.reply, "Type a reply…")
 				e.TextSize = 16
 				e.Color = white
 				e.HintColor = argb(0xffffff, 0xb0)

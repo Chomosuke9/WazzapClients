@@ -287,28 +287,26 @@ func (u *UI) searchResultText(gtx C, c *model.Chat, m *model.Message, q string, 
 }
 
 // matchRects returns the boxes of the text between rune ranges, one per
-// line a range is on, from the text's carets.
+// contiguous visual run a range covers, from the text's carets.
 func matchRects(cs []styledtext.Caret, ranges [][2]int) []image.Rectangle {
 	var out []image.Rectangle
 	for _, rg := range ranges {
-		var cur image.Rectangle
 		for i := 0; i+1 < len(cs); i++ {
 			a, b := cs[i], cs[i+1]
-			if a.Top != b.Top || a.Rune < rg[0] || a.Rune >= rg[1] {
+			if a.Top != b.Top || a.Run != b.Run || a.Rune >= b.Rune || a.Rune >= rg[1] || b.Rune <= rg[0] {
 				continue
 			}
-			r := image.Rect(a.X, a.Top, b.X, a.Bottom)
-			if cur.Empty() || cur.Min.Y != r.Min.Y {
-				if !cur.Empty() {
-					out = append(out, cur)
-				}
-				cur = r
-			} else {
-				cur = cur.Union(r)
+			x0, x1 := min(a.X, b.X), max(a.X, b.X)
+			if x1 <= x0 {
+				continue
 			}
-		}
-		if !cur.Empty() {
-			out = append(out, cur)
+			r := image.Rect(x0, a.Top, x1, a.Bottom)
+			if n := len(out); n > 0 && out[n-1].Min.Y == r.Min.Y && out[n-1].Max.Y == r.Max.Y &&
+				out[n-1].Min.X <= r.Max.X && r.Min.X <= out[n-1].Max.X {
+				out[n-1] = out[n-1].Union(r)
+				continue
+			}
+			out = append(out, r)
 		}
 	}
 	return out

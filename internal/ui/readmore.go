@@ -49,13 +49,14 @@ func (u *UI) cutLines(gtx C, c lineCut, size unit.Sp, room int) (string, bool) {
 	v := lineCuts.get(c, func() lineCutVal {
 		// The room is spaces after the ellipsis.
 		u.th.Shaper.LayoutString(text.Parameters{
-			Font:       font.Font{Typeface: typeface, Weight: c.weight},
-			PxPerEm:    fixed.I(c.px),
-			MaxLines:   c.lines,
-			Truncator:  "…" + strings.Repeat(" ", c.padding),
-			MaxWidth:   c.w,
-			Locale:     gtx.Locale,
-			WrapPolicy: c.policy,
+			Font:          font.Font{Typeface: typeface, Weight: c.weight},
+			PxPerEm:       fixed.I(c.px),
+			MaxLines:      c.lines,
+			Truncator:     "…" + strings.Repeat(" ", c.padding),
+			MaxWidth:      c.w,
+			Locale:        gtx.Locale,
+			WrapPolicy:    c.policy,
+			AutoDirection: true,
 		}, c.text)
 		hidden := 0
 		for g, ok := u.th.Shaper.NextGlyph(); ok; g, ok = u.th.Shaper.NextGlyph() {

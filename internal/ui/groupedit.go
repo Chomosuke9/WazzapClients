@@ -11,7 +11,6 @@ import (
 	"gioui.org/text"
 	"gioui.org/unit"
 	"gioui.org/widget"
-	"gioui.org/widget/material"
 
 	"github.com/chomosuke9/wazzapclients/internal/filepick"
 	"github.com/chomosuke9/wazzapclients/internal/model"
@@ -242,7 +241,7 @@ func (u *UI) groupFieldEditor(gtx C, size unit.Sp) D {
 	e := &u.info.edit
 	d := layout.Flex{Alignment: layout.End}.Layout(gtx,
 		layout.Flexed(1, func(gtx C) D {
-			ed := material.Editor(u.th, &e.editor, "")
+			ed := u.editor(&e.editor, "")
 			ed.TextSize = size
 			ed.Color = p.Text
 			ed.SelectionColor = faded(p.Green, 0.35)

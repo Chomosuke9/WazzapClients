@@ -15,7 +15,6 @@ import (
 	"gioui.org/op"
 	"gioui.org/text"
 	"gioui.org/widget"
-	"gioui.org/widget/material"
 
 	"github.com/chomosuke9/wazzapclients/internal/klipy"
 	"github.com/chomosuke9/wazzapclients/internal/model"
@@ -660,7 +659,7 @@ func (u *UI) pickerSearch(gtx C, ed *widget.Editor, hint string) D {
 				layout.Rigid(iconW(icSearch, 22, p.TextSecondary)),
 				layout.Rigid(layout.Spacer{Width: 16}.Layout),
 				layout.Flexed(1, func(gtx C) D {
-					e := material.Editor(u.th, ed, hint)
+					e := u.editor(ed, hint)
 					e.TextSize = 15.5
 					e.Color = p.Text
 					e.HintColor = p.TextSecondary

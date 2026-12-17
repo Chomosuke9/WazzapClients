@@ -661,7 +661,7 @@ func (u *UI) layoutCanvas(gtx C, f *attachFile, area image.Rectangle) {
 		at := tr.Transform(m.at).Round()
 		box := record(gtx, func(gtx C) D {
 			gtx.Constraints = layout.Constraints{Max: image.Pt(area.Dx(), area.Dy())}
-			es := material.Editor(u.th, &ed.textEd, "Type text")
+			es := u.editor(&ed.textEd, "Type text")
 			es.TextSize = unit.Sp(m.size * scale / gtx.Metric.PxPerSp)
 			es.Color, es.HintColor, es.Font.Weight = m.col, faded(m.col, 0.6), font.Bold
 			es.SelectionColor = argb(0x53bdeb, 0x60)

@@ -10,7 +10,6 @@ import (
 	"gioui.org/op/clip"
 	"gioui.org/unit"
 	"gioui.org/widget"
-	"gioui.org/widget/material"
 
 	"github.com/chomosuke9/wazzapclients/internal/model"
 )
@@ -399,7 +398,7 @@ func (u *UI) replyComposer(gtx C) D {
 					return layout.Inset{Top: 9, Bottom: 9, Right: 8}.Layout(gtx, func(gtx C) D {
 						gtx.Constraints.Min.X = gtx.Constraints.Max.X
 						gtx.Constraints.Max.Y = gtx.Dp(110)
-						e := material.Editor(u.th, &s.ed, "Reply to announcement")
+						e := u.editor(&s.ed, "Reply to announcement")
 						e.TextSize = unit.Sp(15.5)
 						e.Color, e.HintColor = p.Text, p.ComposerHint
 						e.SelectionColor = argb(0x53bdeb, 0x60)
