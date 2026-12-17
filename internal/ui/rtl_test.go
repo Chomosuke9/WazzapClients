@@ -463,3 +463,223 @@ func TestArabicWindowsDisplayScales(t *testing.T) {
 		})
 	}
 }
+
+func TestArabicSearchNormalizationAndHighlight(t *testing.T) {
+	if got, want := model.SearchKey("أحمد السَّلامُ سارة مصطفى كبـــير"), model.SearchKey("احمد السلام ساره مصطفي كبير"); got != want {
+		t.Errorf("SearchKey Arabic normalization mismatch:\n got: %q\nwant: %q", got, want)
+	}
+
+	txt := []rune("مرحباً سَلَامٌ يا أحمد")
+	rgs := matchRanges(txt, []rune("سلام"))
+	if len(rgs) != 1 {
+		t.Fatalf("matchRanges for 'سلام' on vocalized Arabic = %v, want 1 match", rgs)
+	}
+	matched := string(txt[rgs[0][0]:rgs[0][1]])
+	if matched != "سَلَامٌ" {
+		t.Errorf("matched highlight slice = %q, want %q (including trailing tanwin)", matched, "سَلَامٌ")
+	}
+
+	rgs2 := matchRanges(txt, []rune("احمد"))
+	if len(rgs2) != 1 || string(txt[rgs2[0][0]:rgs2[0][1]]) != "أحمد" {
+		t.Errorf("matchRanges for 'احمد' = %v, want match on 'أحمد'", rgs2)
+	}
+
+	if nameScore("أحمد محمود", foldRunes("احمد")) <= 0 {
+		t.Error("nameScore failed to match 'أحمد محمود' with query 'احمد'")
+	}
+	if nameScore("سارة علي", foldRunes("ساره")) <= 0 {
+		t.Error("nameScore failed to match 'سارة علي' with query 'ساره'")
+	}
+	if nameScore("سَلَامٌ", foldRunes("سلام")) <= 0 {
+		t.Error("nameScore failed to match vocalized 'سَلَامٌ' with query 'سلام'")
+	}
+}
+
+func TestArabicLinkTrimmingAndFormattingWithDiacritics(t *testing.T) {
+	cases := []struct {
+		in, want string
+	}{
+		{"https://example.com،", "https://example.com"},
+		{"https://example.com؟", "https://example.com"},
+		{"https://example.com؛", "https://example.com"},
+		{"https://example.com/a،؟", "https://example.com/a"},
+		{"https://example.com.", "https://example.com"},
+	}
+	for _, tc := range cases {
+		if got := trimLink(tc.in); got != tc.want {
+			t.Errorf("trimLink(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	// Formatting around Arabic words with diacritics must work, while a marker
+	// attached right after a vocalized letter must not open inline formatting.
+	runs := parseFormatting("*مرحباً* _السَّلام_")
+	var boldFound, italicFound bool
+	for _, r := range runs {
+		if r.text == "مرحباً" && r.style&styleBold != 0 {
+			boldFound = true
+		}
+		if r.text == "السَّلام" && r.style&styleItalic != 0 {
+			italicFound = true
+		}
+	}
+	if !boldFound || !italicFound {
+		t.Errorf("parseFormatting missed Arabic styles: %+v", runs)
+	}
+	mid := parseFormatting("سَلَامٌ*مهم*كلام")
+	for _, r := range mid {
+		if r.style&styleBold != 0 {
+			t.Errorf("marker after vocalized Arabic letter should not trigger bold: %+v", mid)
+		}
+	}
+}
+
+func TestArabicIndicDigitsAndBracketsAndEllipsis(t *testing.T) {
+	sh := newShaper()
+	plain := font.Font{Typeface: typeface}
+
+	// 1. Arabic-Indic digits stay left-to-right inside an RTL sentence.
+	{
+		s := "لدي ٤٥ رسالة"
+		var carets []styledtext.Caret
+		st := styledtext.Text(sh, styledtext.SpanStyle{Font: plain, Size: 15, Color: rgb(0xffffff), Content: s})
+		st.Carets = &carets
+		var ops op.Ops
+		st.Layout(layout.Context{
+			Ops:         &ops,
+			Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
+			Constraints: layout.Constraints{Max: image.Pt(400, 100)},
+		}, nil)
+		// Rune indices: "لدي " = 0..3 (RTL), '٤' = 4, '٥' = 5 (LTR run).
+		// Filter !c.TowardOrigin so we inspect the LTR digit run itself rather
+		// than the trailing end-caret of the preceding RTL span.
+		var x4, x5 int
+		var ok4, ok5 bool
+		for _, c := range carets {
+			if c.TowardOrigin {
+				continue
+			}
+			if c.Rune == 4 && !ok4 {
+				x4, ok4 = c.X, true
+			}
+			if c.Rune == 5 && !ok5 {
+				x5, ok5 = c.X, true
+			}
+		}
+		if !ok4 || !ok5 {
+			t.Fatalf("missing carets for Arabic-Indic digits in %q: %+v", s, carets)
+		}
+		if x4 >= x5 {
+			t.Errorf("Arabic-Indic digits '٤٥' should progress LTR: x('٤')=%d >= x('٥')=%d", x4, x5)
+		}
+	}
+
+	// 2. Brackets around Arabic text place '(' visually to the right of ')' in RTL.
+	{
+		s := "مرحبا (عالم)"
+		var carets []styledtext.Caret
+		st := styledtext.Text(sh, styledtext.SpanStyle{Font: plain, Size: 15, Color: rgb(0xffffff), Content: s})
+		st.Carets = &carets
+		var ops op.Ops
+		st.Layout(layout.Context{
+			Ops:         &ops,
+			Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
+			Constraints: layout.Constraints{Max: image.Pt(400, 100)},
+		}, nil)
+		// Runes: "مرحبا " = 0..5, '(' = 6, "عالم" = 7..10, ')' = 11.
+		var xOpen, xClose int
+		var okOpen, okClose bool
+		for _, c := range carets {
+			if c.Rune == 6 && !okOpen {
+				xOpen, okOpen = c.X, true
+			}
+			if c.Rune == 11 && !okClose {
+				xClose, okClose = c.X, true
+			}
+		}
+		if !okOpen || !okClose {
+			t.Fatalf("missing carets for brackets in %q: %+v", s, carets)
+		}
+		if xOpen <= xClose {
+			t.Errorf("RTL opening bracket '(' should be visually right of ')': x('(')=%d <= x(')')=%d", xOpen, xClose)
+		}
+	}
+
+	// 3. Single-line RTL truncation puts the ellipsis on the visual left edge.
+	{
+		s := "هذه رسالة عربية طويلة جداً يجب أن يتم اختصارها بعلامة الحذف"
+		sh.LayoutString(text.Parameters{
+			Font:      plain,
+			PxPerEm:   fixed.I(15),
+			MaxWidth:  120,
+			MaxLines:  1,
+			Locale:    system.Locale{Direction: system.RTL},
+			Truncator: "…",
+		}, s)
+		var minX, ellX fixed.Int26_6
+		first := true
+		foundEll := false
+		var gs []text.Glyph
+		for {
+			g, ok := sh.NextGlyph()
+			if !ok {
+				break
+			}
+			gs = append(gs, g)
+			if first || g.X < minX {
+				minX = g.X
+				first = false
+			}
+		}
+		if len(gs) == 0 {
+			t.Fatal("truncated Arabic line produced no glyphs")
+		}
+		// In RTL truncation, the truncator glyph is placed at the visual left edge.
+		ellX = gs[len(gs)-1].X
+		if ellX != minX {
+			// Also check if any glyph at minX is the truncator (go-text emits truncator at logical end = visual left).
+			t.Errorf("RTL truncated line last glyph X=%v != minX=%v (expected ellipsis at visual left)", ellX, minX)
+		}
+		_ = foundEll
+	}
+}
+
+func TestArabicPinnedBarAndSearchRowLayout(t *testing.T) {
+	u := New(mock.New())
+	now := testNow()
+	pinned := &model.Message{
+		ID:     "pin-1",
+		ChatID: "ar-grp@g.us",
+		Sender: "سارة",
+		Text:   "We'd really appreciate feedback on سَلَامٌ يا أحمد",
+		Time:   now,
+	}
+	grp := &model.Chat{
+		ID:      "ar-grp@g.us",
+		Name:    "فريق العمل",
+		IsGroup: true,
+		Last:    pinned,
+	}
+	u.chats = append([]*model.Chat{grp}, u.chats...)
+	u.selected = grp
+	u.msgs = []*model.Message{pinned}
+	u.conv.pins.chat = grp.ID
+	u.conv.pins.list = []*model.Message{pinned}
+	u.conv.pins.at = 0
+	u.search.open = true
+	u.search.chatID = grp.ID
+	u.search.query.SetText("سلام")
+	u.search.got = "سلام"
+	u.search.results = []*model.Message{pinned}
+
+	var ops op.Ops
+	dims := u.Layout(layout.Context{
+		Ops:         &ops,
+		Now:         now,
+		Metric:      unit.Metric{PxPerDp: 1.25, PxPerSp: 1.25},
+		Constraints: layout.Exact(image.Pt(1200, 760)),
+	})
+	if dims.Size != image.Pt(1200, 760) {
+		t.Fatalf("unexpected layout size: %v", dims.Size)
+	}
+}

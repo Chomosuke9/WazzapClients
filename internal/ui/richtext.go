@@ -70,7 +70,9 @@ func parseFormatting(s string) []run {
 	return out
 }
 
-func isWordRune(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
+func isWordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.Is(unicode.Mn, r)
+}
 
 func parseInline(out []run, s string, style textStyle) []run {
 	start := 0
@@ -690,8 +692,9 @@ func addLinks(s string, f font.Font, col color.NRGBA, add func(string, font.Font
 // a link found in text ("see https://example.com." or "(www.example.com)").
 func trimLink(s string) string {
 	for len(s) > 0 {
-		switch s[len(s)-1] {
-		case '.', ',', ';', ':', '!', '?', '\'', '"':
+		r, n := utf8.DecodeLastRuneInString(s)
+		switch r {
+		case '.', ',', ';', ':', '!', '?', '\'', '"', '،', '؛', '؟':
 		case ')':
 			if strings.Count(s, "(") >= strings.Count(s, ")") {
 				return s // part of the link, like Wikipedia's
@@ -699,7 +702,7 @@ func trimLink(s string) string {
 		default:
 			return s
 		}
-		s = s[:len(s)-1]
+		s = s[:len(s)-n]
 	}
 	return s
 }

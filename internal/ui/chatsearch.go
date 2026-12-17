@@ -227,9 +227,12 @@ func (u *UI) searchResultText(gtx C, c *model.Chat, m *model.Message, q string, 
 		glyph(iconW(mediaIcon(m.Media), 18, p.TextSecondary))
 	}
 	plain := font.Font{Typeface: typeface}
-	var prefix string
 	if c != nil && c.IsGroup && !m.FromMe && m.Sender != "" {
-		prefix = shortName(displayText(m.Sender)) + ": "
+		who := shortName(displayText(m.Sender))
+		row = append(row,
+			layout.Rigid(u.label(size, who, p.TextSecondary, labelOpts{maxLines: 1}).Layout),
+			layout.Rigid(u.label(size, ": ", p.TextSecondary, labelOpts{maxLines: 1}).Layout),
+		)
 	}
 	txt := []rune(strings.Join(strings.Fields(displayText(plainText(m.Text))), " "))
 	ranges := matchRanges(txt, []rune(q))
@@ -248,15 +251,8 @@ func (u *UI) searchResultText(gtx C, c *model.Chat, m *model.Message, q string, 
 			ranges[i][1] -= cut - 1
 		}
 	}
-	// The ranges count the prefix too, as carets do.
-	base := len([]rune(prefix))
-	for i := range ranges {
-		ranges[i][0] += base
-		ranges[i][1] += base
-	}
 	spans := func(col color.NRGBA) []styledtext.SpanStyle {
 		return []styledtext.SpanStyle{
-			{Font: plain, Size: size, Color: p.TextSecondary, Content: prefix},
 			{Font: plain, Size: size, Color: col, Content: string(txt)},
 		}
 	}
@@ -312,23 +308,43 @@ func matchRects(cs []styledtext.Caret, ranges [][2]int) []image.Rectangle {
 	return out
 }
 
-// matchRanges finds every place q appears in s, ignoring case like
-// message search (model.SearchKey), as rune
-// index ranges.
+// matchRanges finds every place q appears in s, ignoring case and Arabic
+// diacritics/tatweel like message search (model.SearchKey), as rune index
+// ranges in s.
 func matchRanges(s, q []rune) [][2]int {
-	if len(q) == 0 {
+	qf := make([]rune, 0, len(q))
+	for _, r := range q {
+		if !model.IsArabicSearchIgnored(r) {
+			qf = append(qf, model.FoldRune(r))
+		}
+	}
+	if len(qf) == 0 {
 		return nil
 	}
-	fold := model.FoldRune
+	type foldedRune struct {
+		r   rune
+		idx int
+	}
+	sf := make([]foldedRune, 0, len(s))
+	for i, r := range s {
+		if !model.IsArabicSearchIgnored(r) {
+			sf = append(sf, foldedRune{r: model.FoldRune(r), idx: i})
+		}
+	}
 	var out [][2]int
-	for i := 0; i+len(q) <= len(s); {
+	for i := 0; i+len(qf) <= len(sf); {
 		j := 0
-		for j < len(q) && fold(s[i+j]) == fold(q[j]) {
+		for j < len(qf) && sf[i+j].r == qf[j] {
 			j++
 		}
-		if j == len(q) {
-			out = append(out, [2]int{i, i + len(q)})
-			i += len(q)
+		if j == len(qf) {
+			start := sf[i].idx
+			end := sf[i+len(qf)-1].idx + 1
+			for end < len(s) && model.IsArabicSearchIgnored(s[end]) {
+				end++
+			}
+			out = append(out, [2]int{start, end})
+			i += len(qf)
 			continue
 		}
 		i++
