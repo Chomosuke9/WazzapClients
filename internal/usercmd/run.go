@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	stdtime "time"
 
 	"github.com/dop251/goja"
@@ -48,6 +49,7 @@ type run struct {
 	timers  chan func() // for the script's
 	done    chan error
 	ended   chan struct{} // closed once the script ended
+	reading sync.Mutex    // held by the ctx.readFile reading, one at a time
 
 	// The script goroutine's.
 	*engine
@@ -298,6 +300,12 @@ func (r *run) value(v any) goja.Value {
 			vs[i] = r.value(x)
 		}
 		return r.vm.NewArray(vs...)
+	case uint8s:
+		a, err := r.vm.New(r.vm.Get("Uint8Array"), r.vm.ToValue(r.vm.NewArrayBuffer(v)))
+		if err != nil {
+			panic(err)
+		}
+		return a
 	case jsonText:
 		x, err := r.parse(goja.Undefined(), r.vm.ToValue(string(v)))
 		if err != nil {
@@ -564,6 +572,7 @@ func (r *run) object(ctx *goja.Object) {
 	}))
 	add("copy", text(func(s string) (any, error) { r.c.Copy(s); return nil, nil }))
 	add("ask", r.askButtons)
+	add("readFile", r.readFile)
 	add("members", func([]goja.Value) (task, error) {
 		return now(func() (any, error) {
 			switch {

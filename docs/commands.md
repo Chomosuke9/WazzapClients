@@ -65,6 +65,7 @@ member has `id`, `name`, `mention` (put it in a message to mention them), `admin
 | `await ctx.send(text)` | Sends a message in this chat, as a reply if you were replying, and gives it; at most 4096 bytes (`sock.sendMessage` takes 64 KB) |
 | `await ctx.members()` | The group's members |
 | `await ctx.ask(text, buttons)` | Shows a note with 1 to 5 buttons; the one clicked, or `null` when dismissed |
+| `await ctx.readFile(file, encoding)` | What a file from `sock.pickFile()` holds, at most 16 MB: a `Uint8Array`, or text with `"base64"` or `"utf8"` |
 | `await ctx.note(text)` | Shows a note only you see |
 | `await ctx.copy(text)` | Puts text on the clipboard |
 | `ctx.quoted` | The message you reply to (`text`, `sender`, `fromMe`...), or `null` |
@@ -109,7 +110,7 @@ All but `user` need `await`.
 | `fetchMessages(jid, limit)` | A chat's newest stored messages, oldest first: 20, or `limit` (at most 500) |
 | `chats()`, `contacts()`, `user` | Your chats, your contacts, and you (`id`, `lid`, `name`) |
 | `onWhatsApp(...phones)` | `[{ jid, exists, name }]`, for at most 50 numbers |
-| `pickFile(title)` | Asks you for a file to send, or `null` |
+| `pickFile(title)` | Asks you for a file to send or to read (`ctx.readFile`), or `null` |
 | `readMessages(keys)` | Marks the chats they're in as read; takes jids too |
 | `chatModify(changes, jid)` | `{ archive: true }`, `pin`, `markRead`, `mute` (milliseconds, or `null`) and `star` |
 | `star(jid, messages, star)` | Stars messages |
@@ -154,7 +155,8 @@ Where a message is wanted, its key does too.
   printable characters, no spaces), but no `additionalNodes`, `participant` or `statusJidList`.
 - **Media comes only from `pickFile()`**: no `{ url }`, buffer or stream. The app works out
   the type, name and thumbnail, so `mimetype`, `fileName`, `jpegThumbnail`, `ptt` and `ptv`
-  are errors, and so is any other key that isn't listed above.
+  are errors, and so is any other key that isn't listed above. What `ctx.readFile` gives goes
+  into `relayMessage`'s bytes (a `jpegThumbnail` of your own), not into `sendMessage`.
 - **`contacts` is a list of jids**, not vCards. For a vCard of your own, relay a `contactMessage`.
 - **A send resolves once it's queued**, not once WhatsApp has it. A message can be edited only
   after that, so editing one right after sending it fails: `await sleep(1000)` first, or more
@@ -194,5 +196,6 @@ REVOKE for one: WhatsApp takes it for a chat message's, and the status stays up.
 A file is at most 64 KB. A run sends at most 30 messages (`ctx.send`, `relayMessage` and every
 `sendMessage`, even a `react`, `edit`, `delete` or `pin`, or one that fails later), makes at
 most 500 calls, goes on at most 10 seconds without waiting for anything, and stops after 5
-minutes, the time you take to answer `ask` or `pickFile` included. Scripts reach no files and
-no network. Their memory isn't capped: a hostile one could use enough to crash the app.
+minutes, the time you take to answer `ask` or `pickFile` included. Scripts reach no network,
+and no files but those you pick: `pickFile` gives a file's name, never its path. Their memory
+isn't capped: a hostile one could use enough to crash the app.
