@@ -298,6 +298,12 @@ func (r *run) value(v any) goja.Value {
 			vs[i] = r.value(x)
 		}
 		return r.vm.NewArray(vs...)
+	case uint8s:
+		a, err := r.vm.New(r.vm.Get("Uint8Array"), r.vm.ToValue(r.vm.NewArrayBuffer(v)))
+		if err != nil {
+			panic(err)
+		}
+		return a
 	case jsonText:
 		x, err := r.parse(goja.Undefined(), r.vm.ToValue(string(v)))
 		if err != nil {
@@ -564,6 +570,7 @@ func (r *run) object(ctx *goja.Object) {
 	}))
 	add("copy", text(func(s string) (any, error) { r.c.Copy(s); return nil, nil }))
 	add("ask", r.askButtons)
+	add("readFile", r.readFile)
 	add("members", func([]goja.Value) (task, error) {
 		return now(func() (any, error) {
 			switch {

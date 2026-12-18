@@ -60,6 +60,9 @@ interface Ctx {
   note(text: string | number): Promise<null>;
   /** Shows a note with 1 to 5 buttons, and gives the one clicked; null when dismissed. */
   ask(text: string, buttons: string[]): Promise<string | null>;
+  /** What a file from sock.pickFile() holds, at most 16 MB: its bytes, or its text as base64 or UTF-8. */
+  readFile(file: PickedFile): Promise<Uint8Array>;
+  readFile(file: PickedFile, encoding: "base64" | "utf8"): Promise<string>;
   sock: Sock;
 }
 
@@ -138,7 +141,7 @@ interface Sock {
   chats(): Promise<{ id: string; name: string; group: boolean; unread: number; archived: boolean; pinned: boolean; muted: boolean }[]>;
   contacts(): Promise<{ id: string; name: string; phone: string }[]>;
   onWhatsApp(...phones: string[]): Promise<{ jid: string | null; exists: boolean; name: string }[]>;
-  /** Asks you for a file to send. */
+  /** Asks you for a file, to send or to read with ctx.readFile. */
   pickFile(title?: string): Promise<PickedFile | null>;
   /** Marks the chats these are in as read. */
   readMessages(keys: (MessageOrKey | string)[]): Promise<null>;
