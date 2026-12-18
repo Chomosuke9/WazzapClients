@@ -1,6 +1,8 @@
 package usercmd
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,14 +11,19 @@ import (
 	"github.com/chomosuke9/wazzapclients/internal/model"
 )
 
-// pickHost picks the file at path whenever a script asks for one.
+// pickHost picks the file at path whenever a script asks for one, then
+// runs picked, if set.
 type pickHost struct {
 	*testHost
-	path string
+	path   string
+	picked func()
 }
 
 func (h *pickHost) PickFile(_ string, done func(model.Attachment)) {
 	done(model.Attachment{Path: h.path})
+	if h.picked != nil {
+		h.picked()
+	}
 }
 
 // newPicker runs body with path as the file sock.pickFile() picks.
@@ -72,6 +79,9 @@ func TestReadFileRefuses(t *testing.T) {
 	if err := os.Truncate(big, maxRead+1); err != nil {
 		t.Fatal(err)
 	}
+	// The system's own words for a missing file.
+	_, err := os.Open(filepath.Join(dir, "gone.jpg"))
+	notExist := pathless(err).Error()
 	const pick = "const f = await ctx.sock.pickFile('x');\n"
 	for _, c := range []struct{ body, path, want string }{
 		{"await ctx.readFile('/etc/passwd')", path, "give a file from sock.pickFile()"},
@@ -79,12 +89,59 @@ func TestReadFileRefuses(t *testing.T) {
 		{pick + "await ctx.readFile(f, 'hex')", path, `"base64" or "utf8"`},
 		{pick + "await ctx.readFile(f, 'utf8')", path, "isn't UTF-8"},
 		{pick + "await ctx.readFile(f)", big, "couldn't read big.mp4: it's over 16 MB"},
-		{pick + "await ctx.readFile(f)", filepath.Join(dir, "gone.jpg"), "couldn't read gone.jpg: no such file"},
+		{pick + "await ctx.readFile(f)", filepath.Join(dir, "gone.jpg"), "couldn't read gone.jpg: " + notExist},
 	} {
 		r := newPicker(t, c.body, c.path)
 		r.run()
 		if got := r.failed(); !strings.Contains(got, c.want) || strings.Contains(got, dir) {
 			t.Errorf("%s: %q, want %q without the path", c.body, got, c.want)
 		}
+	}
+}
+
+// A file that changes after it's picked is no longer the one the user chose.
+func TestReadFileChanged(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "cover.jpg")
+	if err := os.WriteFile(path, []byte("hi"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(dir, "other.jpg")
+	if err := os.WriteFile(other, []byte("hi"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func() error{
+		"written":    func() error { return os.WriteFile(path, []byte("secret"), 0o600) },
+		"moved over": func() error { return os.Rename(other, path) },
+	} {
+		r := newPicker(t, "const f = await ctx.sock.pickFile('x'); await ctx.readFile(f)", path)
+		r.c.Host.(*pickHost).picked = func() {
+			if err := change(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r.run()
+		if got := r.failed(); !strings.Contains(got, "couldn't read cover.jpg: it changed since it was picked") {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+}
+
+// A read of a run that has ended reads nothing.
+func TestReadFileStopped(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "cover.jpg")
+	if err := os.WriteFile(path, []byte("hi"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	f := &file{Name: "cover.jpg", a: model.Attachment{Path: path}, picked: fi}
+	if _, err := readPicked(ctx, f, ""); !errors.Is(err, errStopped) {
+		t.Errorf("read %v, want %v", err, errStopped)
 	}
 }

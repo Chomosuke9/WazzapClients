@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	stdtime "time"
 
 	"github.com/dop251/goja"
@@ -48,6 +49,7 @@ type run struct {
 	timers  chan func() // for the script's
 	done    chan error
 	ended   chan struct{} // closed once the script ended
+	reading sync.Mutex    // held by the ctx.readFile reading, one at a time
 
 	// The script goroutine's.
 	*engine

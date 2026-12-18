@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"os"
 	"slices"
 	"strings"
 	stdtime "time"
@@ -72,11 +73,14 @@ func (r *run) message(m *model.Message) fields {
 		"media", mediaNames[m.Media], "fileName", m.FileName}
 }
 
-// file is a file the user picked, which scripts can only send: they can't
-// make one of their own.
+// file is a file the user picked, which scripts can only send or read:
+// they can't make one of their own.
 type file struct {
 	Name string
 	a    model.Attachment
+	// picked is what the file was when it was picked, which ctx.readFile
+	// holds it to: nil if it couldn't be read then.
+	picked os.FileInfo
 }
 
 // refOf reads a message, or the key of one.
@@ -736,7 +740,13 @@ func (r *run) sockPickFile(args []goja.Value) (task, error) {
 				answer(nil, nil)
 				return
 			}
-			answer(&file{Name: a.Path[strings.LastIndexAny(a.Path, `/\`)+1:], a: a}, nil)
+			// Off the UI goroutine: a network drive can be slow to answer.
+			r.c.Do(func() func() {
+				fi, _ := os.Stat(a.Path)
+				return func() {
+					answer(&file{Name: a.Path[strings.LastIndexAny(a.Path, `/\`)+1:], a: a, picked: fi}, nil)
+				}
+			})
 		})
 	}, nil
 }

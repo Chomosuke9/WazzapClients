@@ -1,6 +1,7 @@
 package usercmd
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -37,12 +38,15 @@ func (r *run) readFile(args []goja.Value) (task, error) {
 			return nil, errors.New(`the encoding is "base64" or "utf8"`)
 		}
 	}
-	path, name := f.a.Path, f.Name
+	ctx, name := r.ctx, f.Name
 	return func(answer func(any, error)) {
 		// Read off the UI goroutine: a file can be slow to come (a network
-		// drive, a cloud folder's placeholder).
+		// drive, a cloud folder's placeholder). One read at a time, so a
+		// script's reads hold 16 MB at most, and none once it has ended.
 		r.c.Do(func() func() {
-			v, err := readPicked(path, enc)
+			r.reading.Lock()
+			v, err := readPicked(ctx, f, enc)
+			r.reading.Unlock()
 			if err != nil {
 				err = fmt.Errorf("couldn't read %s: %w", name, err)
 			}
@@ -51,15 +55,26 @@ func (r *run) readFile(args []goja.Value) (task, error) {
 	}, nil
 }
 
-// readPicked reads the file at path, as Uint8Array bytes or as text in
-// enc.
-func readPicked(path, enc string) (any, error) {
-	fh, err := os.Open(path)
+// readPicked reads the picked file f, as Uint8Array bytes or as text in
+// enc, until ctx ends. A file that isn't the one picked any more (moved
+// over, written to) is refused: the user chose what it was.
+func readPicked(ctx context.Context, f *file, enc string) (any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, errStopped
+	}
+	fh, err := os.Open(f.a.Path)
 	if err != nil {
 		return nil, pathless(err)
 	}
 	defer fh.Close()
-	data, err := io.ReadAll(io.LimitReader(fh, maxRead+1))
+	fi, err := fh.Stat()
+	if err != nil {
+		return nil, pathless(err)
+	}
+	if p := f.picked; p == nil || !os.SameFile(p, fi) || p.Size() != fi.Size() || !p.ModTime().Equal(fi.ModTime()) {
+		return nil, errors.New("it changed since it was picked")
+	}
+	data, err := io.ReadAll(io.LimitReader(ctxReader{ctx, fh}, maxRead+1))
 	if err != nil {
 		return nil, pathless(err)
 	}
@@ -86,4 +101,17 @@ func pathless(err error) error {
 		return pe.Err
 	}
 	return err
+}
+
+// ctxReader reads from r until ctx ends.
+type ctxReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c ctxReader) Read(p []byte) (int, error) {
+	if c.ctx.Err() != nil {
+		return 0, errStopped
+	}
+	return c.r.Read(p)
 }
