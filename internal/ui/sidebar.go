@@ -13,7 +13,6 @@ import (
 	"gioui.org/op/clip"
 	"gioui.org/unit"
 	"gioui.org/widget"
-	"gioui.org/widget/material"
 
 	"github.com/chomosuke9/wazzapclients/internal/model"
 	"github.com/chomosuke9/wazzapclients/internal/ui/icon"
@@ -105,7 +104,7 @@ func (u *UI) layoutSearch(gtx C) D {
 						layout.Rigid(iconW(icSearch, 22, p.TextSecondary)),
 						layout.Rigid(layout.Spacer{Width: 12}.Layout),
 						layout.Flexed(1, func(gtx C) D {
-							e := material.Editor(u.th, &u.sidebar.search, "Search or start a new chat")
+							e := u.editor(&u.sidebar.search, "Search or start a new chat")
 							e.TextSize = 15.5
 							e.Color = p.Text
 							e.HintColor = p.TextSecondary
@@ -855,7 +854,10 @@ func (u *UI) previewParts(c *model.Chat, last *model.Message) []layout.FlexChild
 			fg = p.Text
 		}
 		if c.IsGroup && !last.FromMe && last.Sender != "" && last.Kind != model.KindSystem {
-			children = append(children, layout.Rigid(u.label(size, shortName(last.Sender)+": ", fg).Layout))
+			children = append(children,
+				layout.Rigid(u.label(size, shortName(last.Sender), fg).Layout),
+				layout.Rigid(u.label(size, ": ", fg).Layout),
+			)
 		}
 		if last.FromMe && last.Kind != model.KindDeleted && last.Kind != model.KindSystem && last.Call == nil {
 			ic, col := receiptIcon(last.Receipt, p, false)

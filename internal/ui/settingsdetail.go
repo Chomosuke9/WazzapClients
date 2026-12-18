@@ -13,7 +13,6 @@ import (
 	"gioui.org/layout"
 	"gioui.org/unit"
 	"gioui.org/widget"
-	"gioui.org/widget/material"
 
 	"github.com/chomosuke9/wazzapclients/internal/desktop"
 	"github.com/chomosuke9/wazzapclients/internal/filepick"
@@ -531,7 +530,7 @@ func (u *UI) profileEditor(gtx C) D {
 	return layout.Inset{Left: 29.5, Right: 22, Top: 4, Bottom: 8}.Layout(gtx, func(gtx C) D {
 		d := layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 			layout.Flexed(1, func(gtx C) D {
-				ed := material.Editor(u.th, &s.editor, "")
+				ed := u.editor(&s.editor, "")
 				ed.TextSize = 17
 				ed.Color = p.Text
 				return layout.Inset{Top: 8, Bottom: 8}.Layout(gtx, ed.Layout)

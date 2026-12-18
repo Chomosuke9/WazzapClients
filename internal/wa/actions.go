@@ -1148,7 +1148,7 @@ func createDownload(name string) (*os.File, error) {
 		return nil, err
 	}
 	name = strings.Map(func(r rune) rune {
-		if strings.ContainsRune(`<>:"/\|?*`, r) || r < 32 {
+		if strings.ContainsRune(`<>:"/\|?*`, r) || r < 32 || isBidiFormatRune(r) {
 			return '_'
 		}
 		return r
@@ -1164,6 +1164,12 @@ func createDownload(name string) (*os.File, error) {
 		}
 		return f, err
 	}
+}
+
+func isBidiFormatRune(r rune) bool {
+	return r == 0x061C || r == 0x200E || r == 0x200F ||
+		(r >= 0x202A && r <= 0x202E) ||
+		(r >= 0x2066 && r <= 0x2069)
 }
 
 func itoa(n int) string {

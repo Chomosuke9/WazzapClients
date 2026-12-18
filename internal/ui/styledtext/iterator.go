@@ -1,6 +1,5 @@
 // Copied from gioui.org/x/styledtext v0.10.3 (SPDX-License-Identifier: Unlicense OR MIT)
-// with one change: bitmap glyphs (color emoji) are painted, or drawn by
-// TextStyle.Bitmap.
+// with changes for bitmap emoji hooks, RTL/BiDi glyph positioning and caret tracking.
 
 package styledtext
 
@@ -8,13 +7,13 @@ import (
 	"image"
 	"image/color"
 
+	"gioui.org/f32"
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/clip"
 	"gioui.org/op/paint"
 	"gioui.org/text"
 	"golang.org/x/exp/constraints"
-	"golang.org/x/image/math/fixed"
 )
 
 // textIterator computes the bounding box of and paints text. This iterator is
@@ -28,12 +27,6 @@ type textIterator struct {
 
 	// linesSeen tracks the number of FlagLineBreak glyphs we have seen.
 	linesSeen int
-	// init tracks whether the iterator has processed any glyphs.
-	init bool
-	// firstX tracks the x offset of the first processed glyph. This is subtracted
-	// from all glyph x offsets in order to ensure that the text is rendered at
-	// x=0.
-	firstX fixed.Int26_6
 	// hasNewline tracks whether the processed glyphs contained a synthetic newline
 	// character.
 	hasNewline bool
@@ -53,11 +46,20 @@ type textIterator struct {
 	first bool
 	// baseline tracks the location of the first line of text's baseline.
 	baseline int
-	// carets, if not nil, collects the end of each cluster (see TextStyle.Carets).
+	// runID increments on every FlagRunBreak so carets record which BiDi run
+	// they belong to.
+	runID int
+	// needRunStart is set after a FlagRunBreak so the next glyph emits a
+	// start caret for the new run.
+	needRunStart bool
+	// carets, if not nil, collects the boundaries of each cluster (see TextStyle.Carets).
 	carets []Caret
 	// color paints the outline glyphs. It is set again for every batch:
 	// a batch's color emoji leave their image as the current material.
 	color color.NRGBA
+	// syntheticItalic slants outline glyphs when the requested style is Italic
+	// and the font lacks an italic face (e.g. Tajawal).
+	syntheticItalic bool
 	// bitmap is TextStyle.Bitmap.
 	bitmap func(gtx layout.Context, g text.Glyph, r image.Rectangle) bool
 }
@@ -116,7 +118,6 @@ func (it *textIterator) processGlyph(g text.Glyph, ok bool) (_ text.Glyph, visib
 		it.bounds.Max.Y = max(it.bounds.Max.Y, logicalBounds.Max.Y)
 	}
 	return g, ok && !below
-
 }
 
 func min[T constraints.Ordered](a, b T) T {
@@ -133,6 +134,26 @@ func max[T constraints.Ordered](a, b T) T {
 	return b
 }
 
+// startCaretForGlyph returns the logical start of a cluster.
+func startCaretForGlyph(g text.Glyph, runes, runID int) Caret {
+	towardOrigin := g.Flags&text.FlagTowardOrigin != 0
+	x := g.X
+	if towardOrigin {
+		x += g.Advance
+	}
+	return Caret{Rune: runes, X: x.Round(), TowardOrigin: towardOrigin, Run: runID}
+}
+
+// caretForGlyph returns the logical end of the cluster represented by g.
+func caretForGlyph(g text.Glyph, runes, runID int) Caret {
+	towardOrigin := g.Flags&text.FlagTowardOrigin != 0
+	x := g.X + g.Advance
+	if towardOrigin {
+		x = g.X
+	}
+	return Caret{Rune: runes, X: x.Round(), TowardOrigin: towardOrigin, Run: runID}
+}
+
 // paintGlyph buffers up and paints text glyphs. It should be invoked iteratively upon each glyph
 // until it returns false. The line parameter should be a slice with
 // a backing array of sufficient size to buffer multiple glyphs.
@@ -142,29 +163,50 @@ func max[T constraints.Ordered](a, b T) T {
 // to the heap.
 func (it *textIterator) paintGlyph(gtx layout.Context, shaper *text.Shaper, glyph text.Glyph, line []text.Glyph) ([]text.Glyph, bool) {
 	runes := it.runes
+	firstGlyph := !it.first
 	_, visibleOrBefore := it.processGlyph(glyph, true)
-	if it.visible {
-		if !it.init {
-			it.firstX = glyph.X
-			it.init = true
+	if it.carets != nil && glyph.Flags&text.FlagTruncator == 0 {
+		if firstGlyph && len(it.carets) > 0 {
+			it.carets[0] = startCaretForGlyph(glyph, runes, it.runID)
+		} else if it.needRunStart {
+			it.carets = append(it.carets, startCaretForGlyph(glyph, runes, it.runID))
 		}
+		it.needRunStart = false
+	}
+	if it.visible {
 		if len(line) == 0 {
-			it.lineOff = image.Point{X: (glyph.X - it.firstX).Floor(), Y: int(glyph.Y)}.Sub(it.viewport.Min)
+			// Keep the shaper's actual X origin. Subtracting the first glyph's
+			// X works for LTR, but shifts RTL glyphs left out of their bounds.
+			it.lineOff = image.Point{X: glyph.X.Floor(), Y: int(glyph.Y)}.Sub(it.viewport.Min)
 		}
 		line = append(line, glyph)
 	}
-	if it.carets != nil && it.init && it.runes > runes && glyph.Flags&text.FlagClusterBreak != 0 {
-		it.carets = append(it.carets, Caret{Rune: it.runes, X: (glyph.X + glyph.Advance - it.firstX).Round()})
+	if it.carets != nil && it.runes > runes && glyph.Flags&text.FlagClusterBreak != 0 {
+		it.carets = append(it.carets, caretForGlyph(glyph, it.runes, it.runID))
+	}
+	if glyph.Flags&text.FlagRunBreak != 0 {
+		it.runID++
+		it.needRunStart = true
 	}
 	if glyph.Flags&text.FlagLineBreak > 0 || cap(line)-len(line) == 0 || !visibleOrBefore {
-		t := op.Offset(it.lineOff).Push(gtx.Ops)
-		outline := clip.Outline{Path: shaper.Shape(line)}.Op().Push(gtx.Ops)
-		paint.ColorOp{Color: it.color}.Add(gtx.Ops)
-		paint.PaintOp{}.Add(gtx.Ops)
-		outline.Pop()
-		// Color emoji are bitmap glyphs, painted separately (as widget.Label does).
-		it.paintBitmaps(gtx, shaper, line)
-		t.Pop()
+		if len(line) > 0 {
+			var t op.TransformStack
+			if it.syntheticItalic {
+				tr := f32.AffineId().Shear(f32.Point{}, -0.18, 0).Offset(f32.Pt(float32(it.lineOff.X), float32(it.lineOff.Y)))
+				t = op.Affine(tr).Push(gtx.Ops)
+			} else {
+				t = op.Offset(it.lineOff).Push(gtx.Ops)
+			}
+			outline := clip.Outline{Path: shaper.Shape(line)}.Op().Push(gtx.Ops)
+			paint.ColorOp{Color: it.color}.Add(gtx.Ops)
+			paint.PaintOp{}.Add(gtx.Ops)
+			outline.Pop()
+			t.Pop()
+			// Color emoji are bitmap glyphs, painted separately without italic shear.
+			bt := op.Offset(it.lineOff).Push(gtx.Ops)
+			it.paintBitmaps(gtx, shaper, line)
+			bt.Pop()
+		}
 		line = line[:0]
 	}
 	return line, visibleOrBefore

@@ -11,6 +11,7 @@ import (
 
 	"gioui.org/f32"
 	"gioui.org/font"
+	"gioui.org/io/system"
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/clip"
@@ -19,6 +20,7 @@ import (
 	"gioui.org/unit"
 
 	"github.com/chomosuke9/wazzapclients/internal/model"
+	"github.com/chomosuke9/wazzapclients/internal/textdirection"
 	"github.com/chomosuke9/wazzapclients/internal/ui/styledtext"
 )
 
@@ -1202,6 +1204,14 @@ func (u *UI) layoutBubble(gtx C, c *model.Chat, m *model.Message, tail bool, max
 	if lead != nil {
 		leadW = gtx.Dp(25)
 	}
+	var (
+		bodyOpts     richOpts
+		bodyGtx      C
+		bodyHasRTL   bool
+		bodyLastRTL  bool
+		bodyDeferred bool
+		metaBelow    bool
+	)
 	if text != "" {
 		nbsp := u.nbspWidth(gtx, textSize)
 		prefix := ""
@@ -1216,18 +1226,33 @@ func (u *UI) layoutBubble(gtx C, c *model.Chat, m *model.Message, tail bool, max
 		if isImg {
 			tgtx.Constraints.Max.X = imgW - 2*textInset
 		}
-		suffix := ""
-		if footerText == "" {
-			// The meta sits at the end of the last line, or of the footer.
-			suffix = u.metaSpacer(gtx, textSize, meta.size.X)
-		}
-		o := richOpts{italic: italic, prefix: prefix, suffix: suffix}
+		o := richOpts{italic: italic, prefix: prefix}
 		if lead == nil {
 			text = u.textOpts(gtx, c, m, text, &o)
 		}
-		body = record(tgtx, func(gtx C) D {
-			return u.layoutRich(gtx, text, textSize, textCol, secondary, o)
-		})
+		plainBody := displayText(plainText(text))
+		bodyLastRTL = textdirection.LastParagraphDirection(plainBody, gtx.Locale.Direction) == system.RTL
+		bodyHasRTL = bodyLastRTL || hasRTLParagraph(plainBody, gtx.Locale.Direction)
+		if footerText == "" && !bodyLastRTL {
+			// The meta sits at the end of the last line, or of the footer.
+			o.suffix = u.metaSpacer(gtx, textSize, meta.size.X)
+		}
+		bodyOpts, bodyGtx = o, tgtx
+		// When the bubble has RTL text and elements below that may widen
+		// contentW, probe width without consuming pointer/selection events
+		// so the final right-aligned pass registers them at the true position.
+		bodyDeferred = bodyHasRTL && (m.Quote != nil || hasLinkCard(m) || m.StatusMention != nil || len(buttons) > 0 || footerText != "" || isImg || contentW > 2*textInset)
+		if bodyDeferred {
+			probe := o
+			probe.sel, probe.links, probe.more = "", "", nil
+			body = record(tgtx, func(gtx C) D {
+				return u.layoutRich(gtx, text, textSize, textCol, secondary, probe)
+			})
+		} else {
+			body = record(tgtx, func(gtx C) D {
+				return u.layoutRich(gtx, text, textSize, textCol, secondary, o)
+			})
+		}
 		contentW = max(contentW, body.size.X+2*textInset)
 	} else if !isImg {
 		contentW = max(contentW, meta.size.X)
@@ -1338,6 +1363,33 @@ func (u *UI) layoutBubble(gtx C, c *model.Chat, m *model.Message, tail bool, max
 	}
 	if link.size.X > 0 && link.size.X < contentW {
 		link = record(cgtx, func(gtx C) D { return u.layoutLinkCard(gtx, m, contentW, 7, quoteBg, textCol, secondary) })
+	}
+	if text != "" && bodyHasRTL {
+		singleLineH := gtx.Sp(max(22, textSize*1.3)) + gtx.Dp(4)
+		inlineRTL := bodyLastRTL && footerText == "" && lead == nil && !isImg &&
+			body.size.Y <= singleLineH &&
+			body.size.X+gtx.Dp(8)+meta.size.X <= bodyGtx.Constraints.Max.X &&
+			contentW <= body.size.X+gtx.Dp(8)+meta.size.X+2*textInset
+		if inlineRTL {
+			contentW = max(contentW, body.size.X+gtx.Dp(8)+meta.size.X+2*textInset)
+			if bodyDeferred {
+				body = record(bodyGtx, func(gtx C) D {
+					return u.layoutRich(gtx, text, textSize, textCol, secondary, bodyOpts)
+				})
+			}
+		} else {
+			if bodyLastRTL && footerText == "" {
+				metaBelow = true
+			}
+			minBodyW := max(0, contentW-2*textInset)
+			if bodyDeferred || minBodyW > body.size.X {
+				agtx := bodyGtx
+				agtx.Constraints.Min.X = min(minBodyW, agtx.Constraints.Max.X)
+				body = record(agtx, func(gtx C) D {
+					return u.layoutRich(gtx, text, textSize, textCol, secondary, bodyOpts)
+				})
+			}
+		}
 	}
 	u.quoteClicked(gtx, m)
 	if cl := u.btn("img:" + m.ID); cl.Clicked(gtx) {
@@ -1462,6 +1514,9 @@ func (u *UI) layoutBubble(gtx C, c *model.Chat, m *model.Message, tail bool, max
 		}
 		y += body.size.Y
 		if footerText == "" {
+			if metaBelow {
+				y += meta.size.Y - gtx.Dp(2)
+			}
 			meta.at(gtx, contentW-meta.size.X-textInset, y-meta.size.Y+gtx.Dp(4))
 			if isImg {
 				y += gtx.Dp(5)
@@ -1569,6 +1624,15 @@ func (u *UI) textOpts(gtx C, c *model.Chat, m *model.Message, text string, o *ri
 func (u *UI) metaSpacer(gtx C, size unit.Sp, meta int) string {
 	n := int(float32(meta+gtx.Dp(8))/u.nbspWidth(gtx, size)) + 1
 	return " " + strings.Repeat("\u00a0", n)
+}
+
+func hasRTLParagraph(s string, fallback system.TextDirection) bool {
+	for _, line := range strings.Split(s, "\n") {
+		if textdirection.ParagraphDirection(line, fallback) == system.RTL {
+			return true
+		}
+	}
+	return false
 }
 
 // paintBubble paints the bubble body and its tail (plus a 1px shadow in light mode).

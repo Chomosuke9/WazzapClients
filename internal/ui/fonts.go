@@ -23,9 +23,25 @@ import (
 	"github.com/chomosuke9/wazzapclients/internal/mapfile"
 )
 
-// Keep the patched face distinct from any unpatched Noto Color Emoji installed
-// on the system. Gio loads system faces first and may select them on a tie.
-const emojiTypeface font.Typeface = "WazzapClients Emoji"
+// Keep the patched faces distinct from any unpatched copies installed on
+// the system. Gio loads system faces first and may select them on a tie.
+const (
+	arabicTypeface font.Typeface = "WazzapClients Tajawal"
+	emojiTypeface  font.Typeface = "WazzapClients Emoji"
+)
+
+// Tajawal (github.com/googlefonts/tajawal, fonts/Tajawal-OFL.txt) is the
+// default Arabic font across the app (Regular 400 for general text, Medium
+// 500 for names and buttons, Bold 700 for headings). Its cmap iterator only
+// advertises Arabic code points so English/Latin text keeps Segoe UI / Roboto.
+var (
+	//go:embed fonts/Tajawal-Regular.ttf
+	tajawalRegular []byte
+	//go:embed fonts/Tajawal-Medium.ttf
+	tajawalMedium []byte
+	//go:embed fonts/Tajawal-Bold.ttf
+	tajawalBold []byte
+)
 
 // Roboto (github.com/googlefonts/roboto-3-classic, the static web fonts;
 // fonts/Roboto-OFL.txt) draws the text where Segoe UI isn't installed, as
@@ -59,11 +75,21 @@ type emojiFontSet struct {
 	font  *fontapi.Font
 }
 
-// bundledFonts returns Roboto, the Go fonts (the last fallback) and, once
-// it is loaded, the color emoji font. They are parsed once and shared by
-// every shaper.
+// bundledFonts returns Tajawal (for Arabic), Roboto, the Go fonts (the last
+// fallback) and, once it is loaded, the color emoji font. They are parsed
+// once and shared by every shaper.
 func bundledFonts() []font.FontFace {
 	textFontsOnce.Do(func() {
+		for _, ttf := range [][]byte{tajawalRegular, tajawalMedium, tajawalBold} {
+			tajawalLineHeight(ttf)
+			faces := parseInPlace(ttf)
+			for i := range faces {
+				faces[i].Font.Typeface = arabicTypeface
+				f := faces[i].Face.(memFace).font
+				f.Cmap = arabicOnlyCmap{f.Cmap}
+			}
+			textFonts = append(textFonts, faces...)
+		}
 		for _, ttf := range [][]byte{robotoRegular, robotoMedium, robotoBold, robotoItalic, robotoBoldItalic} {
 			robotoLineHeight(ttf)
 			textFonts = append(textFonts, parseInPlace(ttf)...)
@@ -179,6 +205,62 @@ func parseInPlace(data []byte) []font.FontFace {
 		out = append(out, font.FontFace{Font: opentype.DescriptionToFont(ft.Describe()), Face: memFace{ft}})
 	}
 	return out
+}
+
+// arabicOnlyCmap advertises only Arabic code points in its coverage iterator
+// so FontMap selects Tajawal for Arabic runs while leaving Latin, digits,
+// punctuation and symbols to Segoe UI / Roboto. Lookup still delegates to
+// the full cmap so spaces, ZWJ/ZWNJ and marks kept inside an Arabic run by
+// go-text's segmenter resolve to Tajawal's own glyphs.
+type arabicOnlyCmap struct{ fontapi.Cmap }
+
+func (c arabicOnlyCmap) Iter() fontapi.CmapIter { return &arabicOnlyIter{it: c.Cmap.Iter()} }
+
+type arabicOnlyIter struct {
+	it fontapi.CmapIter
+	r  rune
+	g  fontapi.GID
+}
+
+func (it *arabicOnlyIter) Next() bool {
+	for it.it.Next() {
+		if it.r, it.g = it.it.Char(); isArabicFontRune(it.r) {
+			return true
+		}
+	}
+	return false
+}
+
+func (it *arabicOnlyIter) Char() (rune, fontapi.GID) { return it.r, it.g }
+
+// isArabicFontRune reports whether r belongs to the Arabic Unicode blocks
+// (letters, diacritics/tashkeel, tatweel, Arabic punctuation, Arabic-Indic
+// digits and presentation forms).
+func isArabicFontRune(r rune) bool {
+	return (r >= 0x0600 && r <= 0x06FF) ||
+		(r >= 0x0750 && r <= 0x077F) ||
+		(r >= 0x0870 && r <= 0x08FF) ||
+		(r >= 0xFB50 && r <= 0xFDFF) ||
+		(r >= 0xFE70 && r <= 0xFEFE)
+}
+
+// tajawalLineHeight aligns Tajawal's hhea vertical metrics with Segoe UI's
+// 1.33 em line height in place. Upstream Tajawal sets hhea ascender to 0.643 em
+// with a 0.200 em line gap even though tall Arabic letters and diacritics
+// reach ~1.0 em above the baseline, which clipped top diacritics on the first
+// line and made Arabic lines shorter than English lines.
+func tajawalLineHeight(data []byte) {
+	const segoe = 1.33 // ascent and descent, in em
+	head, ok1 := tableOffset(data, "head")
+	hhea, ok2 := tableOffset(data, "hhea")
+	if !ok1 || !ok2 || head+20 > len(data) || hhea+10 > len(data) {
+		return
+	}
+	em := int(binary.BigEndian.Uint16(data[head+18:]))
+	desc := int(int16(binary.BigEndian.Uint16(data[hhea+6:]))) // negative (-357)
+	asc := int(float64(em)*segoe) + desc                       // 1330 - 357 = 973
+	binary.BigEndian.PutUint16(data[hhea+4:], uint16(int16(asc)))
+	binary.BigEndian.PutUint16(data[hhea+8:], 0) // clear lineGap
 }
 
 // robotoLineHeight makes a Roboto font's lines as tall as Segoe UI's

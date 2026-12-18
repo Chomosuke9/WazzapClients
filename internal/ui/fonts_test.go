@@ -116,6 +116,76 @@ func TestFallbackAnywhere(t *testing.T) {
 	}
 }
 
+// TestTajawalDefaultArabicFont checks that Arabic letters, diacritics,
+// punctuation and Arabic-Indic digits always resolve to the bundled Tajawal
+// font at Regular (400), Medium (500) and Bold (700) weights while Latin,
+// Western digits and emoji keep their existing fonts.
+func TestTajawalDefaultArabicFont(t *testing.T) {
+	sh := newShaper()
+	fm := fontscan.NewFontMap(nil)
+	if err := fm.UseSystemFonts(""); err != nil {
+		t.Logf("system fonts unavailable: %v", err)
+	}
+	for i, f := range bundledFonts() {
+		fm.AddFace(f.Face.Face(), fontscan.Location{File: fmt.Sprintf("bundled-%d", i)},
+			opentype.FontToDescription(f.Font))
+	}
+	families := strings.Split(string(typeface), ", ")
+	wantArabic := strings.ReplaceAll(strings.ToLower(string(arabicTypeface)), " ", "")
+
+	for _, w := range []struct {
+		name   string
+		weight font.Weight
+		wantW  float32
+	}{
+		{"regular", font.Normal, 400},
+		{"medium", font.Medium, 500},
+		{"bold", font.Bold, 700},
+	} {
+		t.Run(w.name, func(t *testing.T) {
+			fm.SetQuery(fontscan.Query{
+				Families: families,
+				Aspect:   opentype.FontToDescription(font.Font{Weight: w.weight}).Aspect,
+			})
+			for _, r := range "مرحباَُِّْـ،؛؟٠٥٩" {
+				face := fm.ResolveFace(r)
+				if face == nil {
+					t.Fatalf("no face for %U", r)
+				}
+				fam, asp := fm.FontMetadata(face.Font)
+				if fam != wantArabic {
+					t.Errorf("rune %U (%c) resolved to %q, want %q", r, r, fam, wantArabic)
+				}
+				if float32(asp.Weight) != w.wantW {
+					t.Errorf("rune %U (%c) weight = %v, want %v", r, r, asp.Weight, w.wantW)
+				}
+			}
+			// English letters, digits, punctuation and spaces must NOT use Tajawal.
+			for _, r := range "Hello0123456789!?,." {
+				face := fm.ResolveFace(r)
+				fam, _ := fm.FontMetadata(face.Font)
+				if fam == wantArabic {
+					t.Errorf("non-Arabic rune %U (%c) hijacked by Tajawal", r, r)
+				}
+			}
+		})
+	}
+	// Verify Tajawal's patched line height matches Segoe UI's ~1.33em so
+	// diacritics are never clipped.
+	var ops op.Ops
+	gtx := layout.Context{
+		Ops:         &ops,
+		Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
+		Constraints: layout.Constraints{Max: image.Pt(400, 200)},
+	}
+	u := New(nil)
+	arD := u.label(16, "الْحَمْدُ لِلَّهِ", u.pal.Text).Layout(gtx)
+	enD := u.label(16, "Hello World", u.pal.Text).Layout(gtx)
+	if arD.Size.Y < enD.Size.Y-2 || arD.Size.Y > enD.Size.Y+2 {
+		t.Errorf("Arabic label height %d differs from English %d (shaper %v)", arD.Size.Y, enD.Size.Y, sh != nil)
+	}
+}
+
 func checkEmojiSpaces(t *testing.T, u *UI) {
 	t.Helper()
 	gtx := layout.Context{Ops: new(op.Ops), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1},

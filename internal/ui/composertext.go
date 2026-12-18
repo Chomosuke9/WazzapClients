@@ -169,11 +169,16 @@ func (u *UI) paintComposerText(gtx C, e material.EditorStyle, txt string, sz ima
 	sh := u.th.Shaper
 	em := float32(gtx.Sp(e.TextSize))
 	sh.LayoutString(text.Parameters{
-		Font:     e.Font,
-		PxPerEm:  fixed.I(gtx.Sp(e.TextSize)),
-		MaxWidth: gtx.Constraints.Max.X,
-		MinWidth: gtx.Constraints.Min.X,
-		Locale:   gtx.Locale,
+		Font:             e.Font,
+		PxPerEm:          fixed.I(gtx.Sp(e.TextSize)),
+		Alignment:        e.Editor.Alignment,
+		MaxWidth:         gtx.Constraints.Max.X,
+		MinWidth:         gtx.Constraints.Min.X,
+		Locale:           gtx.Locale,
+		LineHeight:       fixed.I(gtx.Sp(e.LineHeight)),
+		LineHeightScale:  e.LineHeightScale,
+		DisableSpaceTrim: true,
+		AutoDirection:    e.Editor.AutoDirection,
 	}, txt)
 	// Shape it all first: the editor may be scrolled, which shows in
 	// where it puts the caret compared to where the caret's rune is here.
@@ -233,7 +238,7 @@ func (u *UI) paintComposerText(gtx C, e material.EditorStyle, txt string, sz ima
 		if bi < len(fl) {
 			f = fl[bi]
 		}
-		if len(run) > 0 && (f != runFl || run[0].Y != g.Y) {
+		if len(run) > 0 && (f != runFl || run[0].Y != g.Y || (run[0].Flags&text.FlagTowardOrigin) != (g.Flags&text.FlagTowardOrigin)) {
 			flush()
 		}
 		if bulletAt(txt, fl, bi) {
@@ -265,10 +270,13 @@ func (u *UI) paintComposerRun(gtx C, run []text.Glyph, f uint8, scroll int, em f
 	p := u.pal
 	sh := u.th.Shaper
 	g0 := run[0]
-	last := run[len(run)-1]
-	x0 := g0.X.Floor()
+	origin := float32(g0.X) / 64
+	left, right := g0.X.Floor(), (g0.X + g0.Advance).Ceil()
+	for _, g := range run[1:] {
+		left = min(left, g.X.Floor())
+		right = max(right, (g.X + g.Advance).Ceil())
+	}
 	base := int(g0.Y) - scroll
-	w := (last.X + last.Advance).Ceil() - x0
 	col := p.Text
 	switch {
 	case f&cMark != 0:
@@ -284,19 +292,19 @@ func (u *UI) paintComposerRun(gtx C, run []text.Glyph, f uint8, scroll int, em f
 		// A command's name is bold, on a chip.
 		st = styleBold
 		pad := gtx.Dp(3)
-		r := image.Rect(x0-pad, base-int(em*0.98+0.5), x0+w+pad, base+int(em*0.3+0.5))
+		r := image.Rect(left-pad, base-int(em*0.98+0.5), right+pad, base+int(em*0.3+0.5))
 		fillRRect(gtx, r, gtx.Dp(5), p.CodeBg)
 	}
 	if st&(styleCode|styleMono) != 0 {
-		r := image.Rect(x0, base-int(em*0.98+0.5), x0+w, base+int(em*0.26+0.5))
+		r := image.Rect(left, base-int(em*0.98+0.5), right, base+int(em*0.26+0.5))
 		fillRRect(gtx, r, gtx.Dp(4), p.CodeBg)
 	}
 	path := sh.Shape(run)
 	draw := func(dx float32) {
-		tr := f32.AffineId().Offset(f32.Pt(float32(x0)+dx, float32(base)))
+		tr := f32.AffineId().Offset(f32.Pt(origin+dx, float32(base)))
 		if st&styleItalic != 0 {
 			// Slant around the baseline: x moves right as y goes up.
-			tr = f32.AffineId().Shear(f32.Point{}, -0.2, 0).Offset(f32.Pt(float32(x0)+dx, float32(base)))
+			tr = f32.AffineId().Shear(f32.Point{}, -0.2, 0).Offset(f32.Pt(origin+dx, float32(base)))
 		}
 		t := op.Affine(tr).Push(gtx.Ops)
 		cl := clip.Outline{Path: path}.Op().Push(gtx.Ops)
@@ -316,7 +324,7 @@ func (u *UI) paintComposerRun(gtx C, run []text.Glyph, f uint8, scroll int, em f
 	}
 	if st&styleStrike != 0 {
 		y := base - int(em*0.3+0.5)
-		fillRect(gtx, image.Rect(x0, y, x0+w, y+max(1, gtx.Dp(1))), col)
+		fillRect(gtx, image.Rect(left, y, right, y+max(1, gtx.Dp(1))), col)
 	}
 }
 

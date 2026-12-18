@@ -39,6 +39,8 @@ var bundled = []struct {
 		[]string{"internal/ui/testdata/LICENSE-NotoColorEmoji"}},
 	{"Roboto", "https://github.com/googlefonts/roboto-3-classic", "font, for text where Segoe UI isn't installed",
 		[]string{"internal/ui/fonts/Roboto-OFL.txt"}},
+	{"Tajawal", "https://github.com/googlefonts/tajawal", "font, default Arabic typeface",
+		[]string{"internal/ui/fonts/Tajawal-OFL.txt"}},
 	{"Anton", "https://github.com/googlefonts/AntonFont", "font, for sticker text",
 		[]string{"internal/sticker/fonts/Anton-OFL.txt"}},
 	{"Material Symbols", "https://github.com/marella/material-symbols", "icons and wallpaper doodles",
