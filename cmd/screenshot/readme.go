@@ -28,6 +28,9 @@ type readmeShot struct {
 	// the open chat's info panel, "login" for the QR code, or "".
 	scene string
 	at    image.Point // where a menu opens, in px at the README's scale
+	// scheme is a palette, or palette:hue, as -scheme takes it; "" for
+	// WhatsApp's colors.
+	scheme string
 }
 
 // readmeShots are every picture in README.md but the hero (heroShot). Add
@@ -52,6 +55,9 @@ var readmeShots = []readmeShot{
 	{name: "edits.png", chat: "rina", scene: "edits"},
 	{name: "privacy.png", dark: true, chat: "rina", scene: "privacy"},
 	{name: "ghost.png", dark: true, chat: "work", scene: "ghost"},
+	{name: "translate.png", chat: "work", scene: "translated"},
+	{name: "stickers.png", chat: "rina", scene: "stickerreact"},
+	{name: "palette.png", dark: true, chat: "rina", scheme: "catppuccin"},
 }
 
 // renderReadme writes the hero and every readmeShot into out, w×h px.
@@ -84,6 +90,9 @@ func renderReadme(out string, w, h int, scale float32) error {
 			u.SetConn(model.ConnEvent{State: model.StateQR, QR: demoQR})
 		} else {
 			u.Start(func() {})
+		}
+		if id, hue, _ := strings.Cut(s.scheme, ":"); id != "" {
+			u.SetScheme(id, hue)
 		}
 		u.SetDark(s.dark)
 		if s.chat != "" {
