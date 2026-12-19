@@ -164,6 +164,7 @@ var (
 	icBedtime         = icon.Bedtime
 	icVisibilityOff   = icon.VisibilityOff
 	icVisibility      = icon.Visibility
+	icVisibilityFill  = icon.VisibilityFill
 	icPersonCheck     = icon.HowToReg
 
 	// Emoji picker categories.

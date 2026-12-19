@@ -414,6 +414,7 @@ type statusViewer struct {
 	video    videoView     // the video update playing
 	vidHeld  bool          // the video is paused while the timer waits
 	reply    widget.Editor
+	rich     richEdit // how the reply box draws its formatting
 	send     widget.Clickable
 	// The reply bar's emoji button opens the quick reactions (reacts), and
 	// its heart sends ❤️.
@@ -913,7 +914,7 @@ func (u *UI) layoutStatusViewer(gtx C) {
 	}
 
 	if reply {
-		u.layoutStatusReply(gtx, frame.Min.X+frame.Dx()/2, barTop, barH)
+		u.layoutStatusReply(gtx, frame, barTop, barH)
 	}
 	if t.Mine && !t.Group {
 		u.layoutStatusViews(gtx, up, frame)
@@ -1126,14 +1127,20 @@ func (u *UI) confirmReshare() {
 // offers, as WhatsApp's phones do: one sends it as a reply.
 var statusQuickReactions = []string{"😂", "😮", "😍", "😢", "👏", "🔥", "🎉", "💯"}
 
-// layoutStatusReply draws the reply bar centered on cx, h px tall from
-// top: the quick reactions' button, the "Type a reply…" box, and the
-// heart that likes the update, or the send button once there is text.
-func (u *UI) layoutStatusReply(gtx C, cx, top, h int) {
+// statusInlineReactions are the emojis at the end of the empty reply box,
+// as on WhatsApp Web: a click sends one as a reply.
+var statusInlineReactions = []string{"😍", "😂", "😮"}
+
+// layoutStatusReply draws the reply bar across the update's frame, h px
+// tall from top, as WhatsApp Web does: the button for more reactions, the
+// "Type a reply…" box with three quick reactions at its end, then reshare
+// (when its poster allows it) and the heart that likes the update, which
+// turns into the send button once there is text.
+func (u *UI) layoutStatusReply(gtx C, frame image.Rectangle, top, h int) {
 	v := &u.status.viewer
 	p := u.pal
 	white := rgb(0xffffff)
-	sz := gtx.Constraints.Max
+	typed := trimSpace(v.reply.Text()) != ""
 	if v.isOpen() {
 		if v.emojiBtn.Clicked(gtx) {
 			v.reacts = !v.reacts
@@ -1150,27 +1157,35 @@ func (u *UI) layoutStatusReply(gtx C, cx, top, h int) {
 				u.sendStatusText(em)
 			}
 		}
+		for i, em := range statusInlineReactions {
+			if u.btn("st:iqr:"+itoa(i)).Clicked(gtx) && !typed {
+				u.sendStatusText(em)
+			}
+		}
 	}
-	btn := gtx.Dp(44)
+	btn := gtx.Dp(40)
 	up := v.thread.Updates[v.index]
-	// Reshare, after the heart, when its poster allows it.
-	extra := 0
-	if up.Reshare {
-		extra = gtx.Dp(4) + btn
-	}
-	inputW := max(gtx.Dp(120), min(gtx.Dp(760), sz.X-gtx.Dp(32)-2*btn-gtx.Dp(24)-extra))
-	rowW := btn + gtx.Dp(16) + inputW + gtx.Dp(8) + btn + extra
-	x0 := max(gtx.Dp(16), cx-rowW/2)
+	edge := gtx.Dp(6)
 	place := func(x int, w func(gtx C) D) {
 		defer op.Offset(image.Pt(x, top+(h-btn)/2)).Push(gtx.Ops).Pop()
 		bg := gtx
 		bg.Constraints = layout.Constraints{Max: image.Pt(btn, btn)}
 		w(bg)
 	}
-	place(x0, func(gtx C) D { return u.iconButton(gtx, &v.emojiBtn, icEmoji, 44, 26, white) })
+	x0 := frame.Min.X + edge
+	place(x0, func(gtx C) D { return u.iconButton(gtx, &v.emojiBtn, icStickerSmiley, 40, 24, white) })
 
-	r := image.Rect(x0+btn+gtx.Dp(16), top, x0+btn+gtx.Dp(16)+inputW, top+h)
-	fillRRect(gtx, r, gtx.Dp(8), argb(0x262626, 0xd8))
+	// The heart (or send) on the right, and reshare before it.
+	hx := frame.Max.X - edge - btn
+	rx := hx
+	if up.Reshare {
+		rx = hx - btn
+	}
+	r := image.Rect(x0+btn+gtx.Dp(2), top, rx-gtx.Dp(4), top+h)
+	if r.Dx() < gtx.Dp(80) {
+		r.Max.X = r.Min.X + gtx.Dp(80)
+	}
+	fillRRect(gtx, r, gtx.Dp(10), argb(0x2a2a2a, 0xe8))
 	func() {
 		defer op.Offset(r.Min).Push(gtx.Ops).Pop()
 		gtx := gtx
@@ -1181,25 +1196,51 @@ func (u *UI) layoutStatusReply(gtx C, cx, top, h int) {
 			gtx.Execute(key.FocusCmd{Tag: &v.reply})
 		}
 		noFocus(box).Layout(gtx, func(gtx C) D { return D{Size: gtx.Constraints.Max} })
-		layout.Inset{Left: 16, Right: 12}.Layout(gtx, func(gtx C) D {
-			return vcenter(gtx, gtx.Constraints.Max.Y, func(gtx C) D {
-				gtx.Constraints.Min.X = gtx.Constraints.Max.X
-				e := u.editor(&v.reply, "Type a reply…")
-				e.TextSize = 16
-				e.Color = white
-				e.HintColor = argb(0xffffff, 0xb0)
-				e.SelectionColor = argb(0x53bdeb, 0x60)
-				return e.Layout(gtx)
-			})
+		layout.Inset{Left: 12, Right: 4}.Layout(gtx, func(gtx C) D {
+			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+				layout.Flexed(1, func(gtx C) D {
+					return vcenter(gtx, gtx.Constraints.Max.Y, func(gtx C) D {
+						gtx.Constraints.Min.X = gtx.Constraints.Max.X
+						e := u.editor(&v.reply, "Type a reply…")
+						e.TextSize = 15
+						e.Color = white
+						e.HintColor = argb(0xffffff, 0xb0)
+						e.SelectionColor = argb(0x53bdeb, 0x60)
+						return u.layoutRichEditor(gtx, e, &v.rich)
+					})
+				}),
+				layout.Rigid(func(gtx C) D {
+					if typed {
+						return D{}
+					}
+					cell := gtx.Dp(32)
+					var children []layout.FlexChild
+					for i, em := range statusInlineReactions {
+						c := u.btn("st:iqr:" + itoa(i))
+						children = append(children, layout.Rigid(func(gtx C) D {
+							gtx.Constraints = layout.Exact(image.Pt(cell, cell))
+							return clickable(gtx, c, func(gtx C) D {
+								if hv := u.hover(gtx, c); hv > 0 {
+									fillCircle(gtx, image.Pt(cell/2, cell/2), cell/2, faded(argb(0xffffff, 0x30), hv))
+								}
+								return centerIn(gtx, cell, u.label(19, em, white, labelOpts{maxLines: 1}).Layout)
+							})
+						}))
+					}
+					return layout.Flex{Alignment: layout.Middle}.Layout(gtx, children...)
+				}),
+			)
 		})
 	}()
 
-	hx := r.Max.X + gtx.Dp(8)
-	if trimSpace(v.reply.Text()) != "" {
+	if up.Reshare {
+		place(rx, func(gtx C) D { return u.iconButton(gtx, &v.reshareBtn, icRepeat, 40, 24, white) })
+	}
+	if typed {
 		place(hx, func(gtx C) D {
 			return clickable(gtx, &v.send, func(gtx C) D {
 				fillCircle(gtx, image.Pt(btn/2, btn/2), btn/2, p.Green)
-				return centerIn(gtx, btn, iconW(icSend, 21, p.OnGreen))
+				return centerIn(gtx, btn, iconW(icSend, 20, p.OnGreen))
 			})
 		})
 	} else {
@@ -1207,10 +1248,7 @@ func (u *UI) layoutStatusReply(gtx C, cx, top, h int) {
 		if up.Liked {
 			ic, col = icHeartFill, likeRed
 		}
-		place(hx, func(gtx C) D { return u.iconButton(gtx, &v.heartBtn, ic, 44, 26, col) })
-	}
-	if up.Reshare {
-		place(hx+btn+gtx.Dp(4), func(gtx C) D { return u.iconButton(gtx, &v.reshareBtn, icRepeat, 44, 26, white) })
+		place(hx, func(gtx C) D { return u.iconButton(gtx, &v.heartBtn, ic, 40, 24, col) })
 	}
 
 	// The quick reactions, in a pill over the emoji button.
@@ -1221,6 +1259,9 @@ func (u *UI) layoutStatusReply(gtx C, cx, top, h int) {
 	cell := gtx.Dp(44)
 	pad := gtx.Dp(6)
 	pill := image.Rect(x0, top-gtx.Dp(10)-cell-2*pad, x0+len(statusQuickReactions)*cell+2*pad, top-gtx.Dp(10))
+	if over := pill.Max.X - (frame.Max.X - edge); over > 0 {
+		pill = pill.Sub(image.Pt(min(over, pill.Min.X-frame.Min.X), 0))
+	}
 	pill = pill.Add(image.Pt(0, int(float32(gtx.Dp(8))*(1-easeOut(a)))))
 	withOpacity(gtx, easeOut(a), func() {
 		fillRRect(gtx, pill, pill.Dy()/2, argb(0x262626, 0xf0))

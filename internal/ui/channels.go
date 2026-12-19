@@ -25,11 +25,25 @@ type channelState struct {
 	// creating is set while the channel it asked for is being made.
 	newName, newDesc widget.Editor
 	creating         bool
+	// privacyGone are the channels whose preview's privacy bar was closed.
+	privacyGone map[string]bool
 }
 
 // followers formats a follower count the way WhatsApp does: 17K, 736K,
 // 1.4M. Counts are truncated, with one decimal below 10.
 func followers(n int) string {
+	switch {
+	case n <= 0:
+		return "Channel"
+	case n == 1:
+		return "1 follower"
+	}
+	return compactCount(n) + " followers"
+}
+
+// compactCount formats a count the way WhatsApp does: 28, 5.8K, 736K,
+// 1.4M. Counts are truncated, with one decimal below 10.
+func compactCount(n int) string {
 	short := func(v float64, unit string) string {
 		if v < 10 {
 			return strings.TrimSuffix(fmt.Sprintf("%.1f", math.Floor(v*10)/10), ".0") + unit
@@ -37,16 +51,12 @@ func followers(n int) string {
 		return fmt.Sprintf("%d", int(v)) + unit
 	}
 	switch {
-	case n <= 0:
-		return "Channel"
 	case n >= 1_000_000:
-		return short(float64(n)/1e6, "M") + " followers"
+		return short(float64(n)/1e6, "M")
 	case n >= 1_000:
-		return short(float64(n)/1e3, "K") + " followers"
-	case n == 1:
-		return "1 follower"
+		return short(float64(n)/1e3, "K")
 	}
-	return fmt.Sprintf("%d followers", n)
+	return fmt.Sprintf("%d", max(n, 0))
 }
 
 func isChannelID(id string) bool { return strings.HasSuffix(id, "@newsletter") }

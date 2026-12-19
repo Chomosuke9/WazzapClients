@@ -19,11 +19,13 @@ import (
 // info panel's place beside the conversation. With votes set, it is a
 // poll's votes or an event's answers instead (votes.go).
 type msgInfoState struct {
-	open     bool
-	chatID   string
-	msg      *model.Message
-	data     *model.MessageInfo
-	votes    bool
+	open   bool
+	chatID string
+	msg    *model.Message
+	data   *model.MessageInfo
+	votes  bool
+	// sched shows the chat's scheduled messages instead (scheduled.go).
+	sched    bool
 	voteList []model.Vote
 	list     widget.List
 	closeBtn widget.Clickable
@@ -43,7 +45,7 @@ func (u *UI) openMsgInfo(m *model.Message) {
 		u.hideChatTheme()
 		s.anim.snap(true)
 	}
-	s.open, s.chatID, s.msg, s.votes = true, m.ChatID, m, false
+	s.open, s.chatID, s.msg, s.votes, s.sched = true, m.ChatID, m, false, false
 	s.data = u.backend.MessageInfo(m)
 	s.list.Position = layout.Position{}
 }
@@ -61,7 +63,7 @@ func (u *UI) msgInfoReceipt(e model.ReceiptEvent) {
 	if !s.open || s.chatID != e.ChatID {
 		return
 	}
-	if s.votes {
+	if s.votes || s.sched {
 		return
 	}
 	for _, id := range e.IDs {
@@ -77,6 +79,9 @@ func (u *UI) layoutMsgInfo(gtx C) D {
 	s := &u.msgInfo
 	if s.closeBtn.Clicked(gtx) {
 		s.open = false
+	}
+	if s.sched {
+		return u.layoutPanel(gtx, &s.closeBtn, icBack, scheduledChip, u.scheduledPanel)
 	}
 	// The loaded copy of the message is the one receipts and edits update.
 	for _, m := range u.msgs {
@@ -300,4 +305,26 @@ func (u *UI) msgInfoTime(ic *icon.Icon, blue bool, title string, at time.Time) l
 func (u *UI) receiptTime(t time.Time) string {
 	s := u.versionTime(t)
 	return strings.ToUpper(s[:1]) + s[1:]
+}
+
+// layoutPanel is a side panel with a header of its own: a button that
+// closes it (ic), its title, and body under them.
+func (u *UI) layoutPanel(gtx C, closeBtn *widget.Clickable, ic *icon.Icon, title string, body layout.Widget) D {
+	p := u.pal
+	dims := fill(gtx, p.Panel)
+	layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+		layout.Rigid(func(gtx C) D {
+			return vcenter(gtx, gtx.Dp(64), func(gtx C) D {
+				return layout.Inset{Left: 11.5}.Layout(gtx, func(gtx C) D {
+					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+						layout.Rigid(func(gtx C) D { return u.iconButton(gtx, closeBtn, ic, 40, 25, p.IconStrong) }),
+						layout.Rigid(layout.Spacer{Width: 10}.Layout),
+						layout.Flexed(1, u.label(16.5, title, p.Text, labelOpts{maxLines: 1}).Layout),
+					)
+				})
+			})
+		}),
+		layout.Flexed(1, body),
+	)
+	return dims
 }

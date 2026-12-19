@@ -27,7 +27,8 @@ type repliesPopup struct {
 	msgs     []*model.Message // list's, as bubbles show them
 	at       image.Point      // where the pill was clicked
 	ed       widget.Editor
-	edFor    string // the announcement ed's text is for
+	rich     richEdit // how ed draws its formatting
+	edFor    string   // the announcement ed's text is for
 	send     widget.Clickable
 	rows     widget.List
 	wall     wallpaper
@@ -402,7 +403,7 @@ func (u *UI) replyComposer(gtx C) D {
 						e.TextSize = unit.Sp(15.5)
 						e.Color, e.HintColor = p.Text, p.ComposerHint
 						e.SelectionColor = argb(0x53bdeb, 0x60)
-						return e.Layout(gtx)
+						return u.layoutRichEditor(gtx, e, &s.rich)
 					})
 				}),
 				layout.Rigid(func(gtx C) D {

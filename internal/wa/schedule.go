@@ -325,7 +325,7 @@ func revealGCM(key []byte) (cipher.AEAD, error) {
 
 // Scheduled implements model.Backend.
 func (b *Backend) Scheduled(chatID string) []*model.Scheduled {
-	q := `SELECT s.chat, s.id, s.at, s.draft, s.payload, k.key FROM wz_scheduled s
+	q := `SELECT s.chat, s.id, s.at, s.created, s.draft, s.payload, k.key FROM wz_scheduled s
 		LEFT JOIN wz_reveal_keys k ON k.rkid = s.rkid
 		WHERE s.from_me = 1 AND s.at > ?`
 	args := []any{b.now().Add(-time.Minute).Unix()}
@@ -341,13 +341,16 @@ func (b *Backend) Scheduled(chatID string) []*model.Scheduled {
 	var out []*model.Scheduled
 	for rows.Next() {
 		var s model.Scheduled
-		var at int64
+		var at, created int64
 		var draft string
 		var payload, key []byte
-		if rows.Scan(&s.ChatID, &s.ID, &at, &draft, &payload, &key) != nil {
+		if rows.Scan(&s.ChatID, &s.ID, &at, &created, &draft, &payload, &key) != nil {
 			continue
 		}
 		s.At = time.Unix(at, 0)
+		if created > 0 {
+			s.Created = time.Unix(created, 0)
+		}
 		var sd schedDraft
 		if draft != "" && json.Unmarshal([]byte(draft), &sd) == nil {
 			s.Draft = model.Draft{Text: sd.Text, Mentions: sd.Mentions, MentionAll: sd.MentionAll,

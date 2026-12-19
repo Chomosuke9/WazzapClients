@@ -966,11 +966,11 @@ func (u *UI) layoutComposerBox(gtx C) D {
 									// only seen while it slides.
 									txt, col := c.composer.Text(), p.Text
 									if txt == "" {
-										txt, col = "Type a message", p.ComposerHint
+										txt, col = composerHint(u.selected), p.ComposerHint
 									}
 									return vcenter(gtx, gtx.Constraints.Min.Y, u.label(16, txt, col).Layout)
 								}
-								return u.layoutComposerEditor(gtx, "Type a message")
+								return u.layoutComposerEditor(gtx, composerHint(u.selected))
 							}),
 							layout.Rigid(layout.Spacer{Width: 8}.Layout),
 							layout.Rigid(func(gtx C) D {
@@ -1260,4 +1260,13 @@ func runeDirectionsRTL(s string, n int) []bool {
 		off += utf8.RuneCountInString(para) + 1
 	}
 	return out
+}
+
+// composerHint is the empty composer's placeholder: an update in your own
+// channel, as on WhatsApp.
+func composerHint(c *model.Chat) string {
+	if c != nil && isChannelID(c.ID) {
+		return "Type an update"
+	}
+	return "Type a message"
 }

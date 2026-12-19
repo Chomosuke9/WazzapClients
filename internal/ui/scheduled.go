@@ -27,10 +27,12 @@ import (
 // once), and Ctrl+Shift+Enter opens Schedule message at once. The dialog
 // offers a few times with a click and takes any other typed.
 //
-// A chat's scheduled messages show after its newest message, as bubbles
-// of yours with the time they go at; clicking one offers to send it now,
-// edit it or cancel it. Editing puts it back in the composer, under a bar
-// saying so: sending it again reschedules it.
+// As on WhatsApp Web, the chat notes each one where it was scheduled:
+// "You scheduled a message. View". View opens the chat's Scheduled
+// messages in the info panel's place, each under the time it goes at, as
+// a bubble of yours; clicking one offers to send it now, edit it, copy it
+// or delete it. Editing puts it back in the composer, under a bar saying
+// so: sending it again reschedules it.
 //
 // While you're AFK (/afk), a bar above the chat list says so and ends it
 // (u.auto, package auto).
@@ -61,21 +63,122 @@ type schedState struct {
 // holdDelay is how long holding the send button takes to open its menu.
 const holdDelay = 450 * time.Millisecond
 
-// scheduledChip heads a chat's scheduled messages.
+// scheduledChip heads the panel of a chat's scheduled messages.
 const scheduledChip = "Scheduled messages"
 
-// appendScheduled adds chat c's scheduled messages to its rows, under a
-// chip of their own.
-func (u *UI) appendScheduled(rows []convRow, c *model.Chat) []convRow {
-	list := u.backend.Scheduled(c.ID)
+// scheduledNotes are chat c's scheduled messages in the order they were
+// scheduled, those with no known time last.
+func (u *UI) scheduledNotes(c *model.Chat) []*model.Scheduled {
+	list := slices.Clone(u.backend.Scheduled(c.ID))
+	slices.SortStableFunc(list, func(a, b *model.Scheduled) int {
+		switch {
+		case a.Created.IsZero() != b.Created.IsZero():
+			if a.Created.IsZero() {
+				return 1
+			}
+			return -1
+		}
+		return a.Created.Compare(b.Created)
+	})
+	return list
+}
+
+// layoutScheduledNote is the chip a scheduled message leaves in its chat:
+// "You scheduled a message. View", which opens Scheduled messages.
+func (u *UI) layoutScheduledNote(gtx C, c *model.Chat, s *model.Scheduled, maxW int) D {
+	p := u.pal
+	key := "schednote:" + s.ID
+	btn := u.btn(key)
+	if btn.Clicked(gtx) {
+		u.openScheduledPanel(c.ID)
+	}
+	gtx.Constraints.Min = image.Point{}
+	gtx.Constraints.Max.X = min(gtx.Constraints.Max.X, maxW)
+	return clickable(gtx, btn, func(gtx C) D {
+		bg := mix(p.DateChip, p.Text, 0.05*u.hover(gtx, btn))
+		return u.card(gtx, 7.5, bg, func(gtx C) D {
+			return layout.Inset{Left: 12, Right: 12, Top: 5, Bottom: 6}.Layout(gtx, func(gtx C) D {
+				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+					layout.Rigid(iconW(icClock, 15, p.DateChipText)),
+					layout.Rigid(layout.Spacer{Width: 6}.Layout),
+					layout.Rigid(u.label(12.5, "You scheduled a message.", p.DateChipText, labelOpts{maxLines: 1}).Layout),
+					layout.Rigid(layout.Spacer{Width: 4}.Layout),
+					layout.Rigid(u.label(12.5, "View", p.DateChipText, labelOpts{weight: font.Bold, maxLines: 1}).Layout),
+				)
+			})
+		})
+	})
+}
+
+// openScheduledPanel shows chat's scheduled messages in the info panel's
+// place (Message info's panel, in its scheduled mode).
+func (u *UI) openScheduledPanel(chat string) {
+	s := &u.msgInfo
+	if u.info.open || u.search.open || u.themeUI.open || s.open {
+		u.hideInfo()
+		u.hideChatSearch()
+		u.hideChatTheme()
+		s.anim.snap(true)
+	}
+	s.open, s.chatID, s.msg, s.votes, s.sched = true, chat, nil, false, true
+	s.data = nil
+	s.list.Position = layout.Position{}
+}
+
+// scheduledPanel is the Scheduled messages panel's content: the chat's
+// scheduled messages on its wallpaper, each under the time it goes at.
+func (u *UI) scheduledPanel(gtx C) D {
+	s := &u.msgInfo
+	c := u.chatByID(s.chatID)
+	if c == nil {
+		c = &model.Chat{ID: s.chatID}
+	}
+	if tp := u.chatPalette(c); tp != u.pal {
+		old := u.pal
+		u.pal = tp
+		defer func() { u.pal = old }()
+	}
+	sz := gtx.Constraints.Max
+	u.layoutWallpaper(gtx)
+	list := u.backend.Scheduled(s.chatID)
 	if len(list) == 0 {
-		return rows
+		layout.N.Layout(gtx, func(gtx C) D {
+			return layout.Inset{Top: 24}.Layout(gtx, func(gtx C) D { return u.systemChip(gtx, "No scheduled messages") })
+		})
+		return D{Size: sz}
 	}
-	rows = append(rows, convRow{kind: rowDate, date: scheduledChip})
-	for i, s := range list {
-		rows = append(rows, convRow{kind: rowScheduled, job: s, first: i == 0})
+	w := sz.X
+	padX := gtx.Dp(16)
+	maxW := max(w-2*padX-gtx.Dp(40), gtx.Dp(120))
+	u.scrollList(gtx, &s.list, len(list), func(gtx C, i int) D {
+		j := list[i]
+		top := gtx.Dp(10)
+		if i == 0 {
+			top = gtx.Dp(16)
+		}
+		bottom := 0
+		if i == len(list)-1 {
+			bottom = gtx.Dp(16)
+		}
+		chip := record(gtx, func(gtx C) D { return u.systemChip(gtx, "Scheduled for "+lowerFirst(scheduledAt(j.At, u.now()))) })
+		chip.at(gtx, (w-chip.size.X)/2, top)
+		y := top + chip.size.Y + gtx.Dp(10)
+		bgtx := gtx
+		bgtx.Constraints = layout.Constraints{Max: image.Pt(w-padX-gtx.Dp(8), gtx.Constraints.Max.Y)}
+		t := op.Offset(image.Pt(0, y)).Push(gtx.Ops)
+		b := u.layoutScheduled(bgtx, j, true, false, maxW)
+		t.Pop()
+		return D{Size: image.Pt(w, y+b.Size.Y+bottom)}
+	})
+	return D{Size: sz}
+}
+
+// lowerFirst lowers the first letter of s: "today at 17:00".
+func lowerFirst(s string) string {
+	if s == "" {
+		return s
 	}
-	return rows
+	return strings.ToLower(s[:1]) + s[1:]
 }
 
 // scheduledText is what a scheduled message's bubble says.
@@ -95,9 +198,10 @@ func scheduledFile(s *model.Scheduled) string {
 	return mediaLabel(&model.Message{Media: s.Media})
 }
 
-// layoutScheduled draws a scheduled message: your bubble, with a clock
-// and when it goes instead of the time and ticks. The first has a tail.
-func (u *UI) layoutScheduled(gtx C, s *model.Scheduled, tail bool, maxW int) D {
+// layoutScheduled draws a scheduled message: your bubble, with (when meta
+// is set) a clock and when it goes instead of the time and ticks.
+func (u *UI) layoutScheduled(gtx C, s *model.Scheduled, tail, meta bool, maxW int) D {
+	showMeta := meta
 	p := u.pal
 	key := "sched:" + s.ID
 	cl := u.btn(key)
@@ -125,12 +229,15 @@ func (u *UI) layoutScheduled(gtx C, s *model.Scheduled, tail bool, maxW int) D {
 		}
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx, kids...)
 	})
-	meta := record(cgtx, func(gtx C) D {
+	mt := record(cgtx, func(gtx C) D {
 		var kids []layout.FlexChild
 		if s.Draft.ViewOnce {
 			kids = append(kids,
 				layout.Rigid(func(gtx C) D { return u.viewOnceMark(gtx, 15, p.MetaOut) }),
 				layout.Rigid(layout.Spacer{Width: 6}.Layout))
+		}
+		if !showMeta {
+			return layout.Flex{Alignment: layout.Middle}.Layout(gtx, kids...)
 		}
 		kids = append(kids,
 			layout.Rigid(iconW(icClock, 14, p.MetaOut)),
@@ -138,9 +245,12 @@ func (u *UI) layoutScheduled(gtx C, s *model.Scheduled, tail bool, maxW int) D {
 			layout.Rigid(u.label(12, scheduledAt(s.At, u.now()), p.MetaOut, labelOpts{maxLines: 1}).Layout))
 		return layout.Flex{Alignment: layout.Middle}.Layout(gtx, kids...)
 	})
-	w := max(body.size.X, meta.size.X) + 2*inset
+	w := max(body.size.X, mt.size.X) + 2*inset
 	top, gap, bottom := gtx.Dp(6), gtx.Dp(3), gtx.Dp(6)
-	h := top + body.size.Y + gap + meta.size.Y + bottom
+	if mt.size.Y == 0 {
+		gap, top, bottom = 0, gtx.Dp(7), gtx.Dp(8)
+	}
+	h := top + body.size.Y + gap + mt.size.Y + bottom
 	sz := image.Pt(w, h)
 	defer op.Offset(image.Pt(gtx.Constraints.Max.X-w, 0)).Push(gtx.Ops).Pop()
 	u.paintBubble(gtx, w, h, p.BubbleOut, true, tail)
@@ -148,7 +258,7 @@ func (u *UI) layoutScheduled(gtx C, s *model.Scheduled, tail bool, maxW int) D {
 		fillRRect(gtx, image.Rectangle{Max: sz}, gtx.Dp(8), faded(p.Hover, hv))
 	}
 	body.at(gtx, inset, top)
-	meta.at(gtx, w-inset-meta.size.X, top+body.size.Y+gap)
+	mt.at(gtx, w-inset-mt.size.X, top+body.size.Y+gap)
 	clickable(gtx, cl, func(gtx C) D { return D{Size: sz} })
 	if u.rightClick(gtx, key, sz) {
 		u.openScheduledMenu(s)
@@ -221,7 +331,7 @@ func (u *UI) scheduledMenuItems(chat, id string) []menuItem {
 	if t := s.Text(); t != "" {
 		items = append(items, menuItem{key: "copy", ic: icCopy, label: "Copy", run: func() { u.copyText(stripIsolates(plainText(t))) }})
 	}
-	items = append(items, menuItem{key: "cancel", ic: icDelete, label: "Cancel", col: u.pal.Danger, run: func() {
+	items = append(items, menuItem{key: "cancel", ic: icDelete, label: "Delete", col: u.pal.Danger, run: func() {
 		if u.backend.Unschedule(s.ChatID, s.ID) && u.sched.editing != nil && u.sched.editing.ID == s.ID {
 			u.sched.editing = nil
 		}

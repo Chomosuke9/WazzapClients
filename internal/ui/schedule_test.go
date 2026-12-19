@@ -172,13 +172,19 @@ func TestScheduledBubbles(t *testing.T) {
 		t.Fatalf("%d scheduled", len(list))
 	}
 	id := list[0].ID
-	// It shows after the newest message, under its chip.
+	// The chat notes it after the newest message, when it was scheduled,
+	// and its note opens Scheduled messages.
 	rows := st.u.rows(st.u.selected)
-	if n := len(rows); rows[n-1].kind != rowScheduled || rows[n-1].job.ID != id || rows[n-2].date != scheduledChip {
+	if n := len(rows); rows[n-1].kind != rowScheduled || rows[n-1].job.ID != id {
 		t.Fatalf("last rows %+v", rows[n-2:])
 	}
+	st.u.btn("schednote:" + id).Click()
+	st.frame()
+	if !st.u.msgInfo.open || !st.u.msgInfo.sched || st.u.msgInfo.chatID != "work" {
+		t.Fatal("View didn't open Scheduled messages")
+	}
 	items := st.u.scheduledMenuItems("work", id)
-	if len(items) != 4 || items[0].label != "Send now" || items[1].label != "Edit" || items[3].label != "Cancel" {
+	if len(items) != 4 || items[0].label != "Send now" || items[1].label != "Edit" || items[3].label != "Delete" {
 		t.Fatalf("menu %+v", items)
 	}
 	// Edit puts it back in the composer, mention and all; Enter picks
@@ -218,7 +224,7 @@ func TestScheduledBubbles(t *testing.T) {
 	}
 	st.u.applyEvents()
 	for _, r := range st.u.rows(st.u.selected) {
-		if r.kind == rowScheduled || r.date == scheduledChip {
+		if r.kind == rowScheduled {
 			t.Fatal("a cancelled message still shows")
 		}
 	}

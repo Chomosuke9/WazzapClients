@@ -40,7 +40,8 @@ type sideButtons struct {
 func (u *UI) sideHover(gtx C, c *model.Chat, m *model.Message, bub image.Point, x, w, margin int, buttons bool) (bool, sideButtons) {
 	var sb sideButtons
 	if buttons {
-		sb.before = m.FromMe
+		// A channel's updates sit down the middle: the button goes after.
+		sb.before = m.FromMe && !isChannelID(c.ID)
 		room := w + margin - x - bub.X
 		if sb.before {
 			room = x + margin
@@ -70,6 +71,11 @@ func (u *UI) sideButtonsFor(gtx C, c *model.Chat, m *model.Message, before bool,
 		react: u.sendBlocked(c) == "" &&
 			!(m.FromMe && (m.Receipt == model.Pending || m.Receipt == model.Failed)),
 		forward: m.Kind != model.KindViewOnce && (forwardsBeside(m) || hasLinkCard(m) || u.jumbo(c, m) != nil),
+	}
+	if isChannelID(c.ID) {
+		// Forward is a pill under the update; only followers react.
+		sb.forward = false
+		sb.react = sb.react && u.followedChannel(c.ID) != nil
 	}
 	sb.stays = sb.forward && forwardStays(m)
 	if sb.width(gtx) > room {

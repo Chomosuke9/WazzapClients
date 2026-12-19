@@ -103,7 +103,7 @@ func (u *UI) reactionPill(gtx C, dims D, ms []*model.Message, out, under bool, a
 					}
 					if total > 1 {
 						children = append(children, layout.Rigid(func(gtx C) D {
-							return layout.Inset{Left: 3, Right: 1}.Layout(gtx, u.label(13, itoa(total), p.TextSecondary).Layout)
+							return layout.Inset{Left: 3, Right: 1}.Layout(gtx, u.label(13, compactCount(total), p.TextSecondary).Layout)
 						}))
 					}
 					return layout.Flex{Alignment: layout.Middle}.Layout(gtx, children...)

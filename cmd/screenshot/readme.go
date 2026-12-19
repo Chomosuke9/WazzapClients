@@ -48,7 +48,7 @@ var readmeShots = []readmeShot{
 	{name: "filter.png", dark: true, chat: "rina", scene: "sendfilter"},
 	{name: "slash.png", dark: true, chat: "work", scene: "slash"},
 	{name: "calc.png", chat: "work", scene: "slashcalc"},
-	{name: "scheduled.png", dark: true, chat: "work", scene: "scheduled"},
+	{name: "scheduled.png", dark: true, chat: "work", scene: "schedpanel"},
 	{name: "edits.png", chat: "rina", scene: "edits"},
 	{name: "privacy.png", dark: true, chat: "rina", scene: "privacy"},
 	{name: "ghost.png", dark: true, chat: "work", scene: "ghost"},

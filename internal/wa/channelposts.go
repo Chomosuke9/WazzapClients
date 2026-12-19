@@ -32,7 +32,53 @@ CREATE TABLE IF NOT EXISTS wz_channel_posts (
 	PRIMARY KEY (chat, id)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS wz_channel_posts_sid ON wz_channel_posts (chat, server_id);
+CREATE TABLE IF NOT EXISTS wz_post_stats (
+	pchat    TEXT NOT NULL,
+	pid      TEXT NOT NULL,
+	views    INTEGER NOT NULL DEFAULT 0,
+	forwards INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (pchat, pid)
+) WITHOUT ROWID;
 `
+
+// postStatsColumn is a post's views and forwards, "views TAB forwards" or
+// "". wz_post_stats's columns are named apart from wz_messages', so that
+// it can sit in any query of messages (like commentColumn).
+const postStatsColumn = `COALESCE((SELECT views || char(9) || forwards FROM wz_post_stats WHERE pchat = chat AND pid = id), '')`
+
+// putPostStats keeps what the server counted of a post: its views and
+// forwards, each only when the server said it.
+func (s *msgStore) putPostStats(ctx context.Context, chat, id string, nm *types.NewsletterMessage) (bool, error) {
+	if !nm.ViewsCountPresent && !nm.ForwardsCountPresent {
+		return false, nil
+	}
+	var views, forwards int
+	_ = s.db.QueryRowContext(ctx, `SELECT views, forwards FROM wz_post_stats WHERE pchat = ? AND pid = ?`,
+		chat, id).Scan(&views, &forwards)
+	nv, nf := views, forwards
+	if nm.ViewsCountPresent {
+		nv = nm.ViewsCount
+	}
+	if nm.ForwardsCountPresent {
+		nf = nm.ForwardsCount
+	}
+	if nv == views && nf == forwards {
+		return false, nil
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO wz_post_stats (pchat, pid, views, forwards) VALUES (?1, ?2, ?3, ?4)
+		ON CONFLICT (pchat, pid) DO UPDATE SET views = ?3, forwards = ?4`, chat, id, nv, nf)
+	return err == nil, err
+}
+
+// fillPostStats reads postStatsColumn into m.
+func fillPostStats(m *model.Message, s string) {
+	v, f, ok := strings.Cut(s, "\t")
+	if !ok {
+		return
+	}
+	m.Views, _ = strconv.Atoi(v)
+	m.Forwards, _ = strconv.Atoi(f)
+}
 
 // channelPostPage is how many posts a channel's page fetch asks for.
 const channelPostPage = 50
@@ -217,6 +263,9 @@ func (b *Backend) fetchChannelPosts(ctx context.Context, cli *whatsmeow.Client, 
 			changed = true
 		}
 		_ = b.store.putPost(ctx, chat, id, nm.MessageServerID, counts)
+		if more, _ := b.store.putPostStats(ctx, chat, id, nm); more {
+			changed = true
+		}
 		if changed && before == 0 {
 			// An older page shows through OlderEvent instead.
 			b.emitMessage(chat, id)
@@ -367,11 +416,17 @@ func (b *Backend) onChannelUpdate(e *events.NewsletterLiveUpdate) {
 	chat := e.JID.String()
 	for _, nm := range e.Messages {
 		id, ok := b.store.postBySID(ctx, chat, nm.MessageServerID)
-		if !ok || nm.ReactionCounts == nil {
+		if !ok {
 			continue
 		}
-		_ = b.store.putPost(ctx, chat, id, 0, nm.ReactionCounts)
-		b.emitMessage(chat, id)
+		changed, _ := b.store.putPostStats(ctx, chat, id, nm)
+		if nm.ReactionCounts != nil {
+			_ = b.store.putPost(ctx, chat, id, 0, nm.ReactionCounts)
+			changed = true
+		}
+		if changed {
+			b.emitMessage(chat, id)
+		}
 	}
 }
 
@@ -560,6 +615,7 @@ func (b *Backend) DeleteChannel(id string) {
 		}
 		_, err := b.db.ExecContext(ctx, `DELETE FROM wz_channels WHERE jid = ?1;
 			DELETE FROM wz_channel_posts WHERE chat = ?1;
+			DELETE FROM wz_post_stats WHERE pchat = ?1;
 			DELETE FROM wz_transcripts WHERE chat = ?1;
 			DELETE FROM wz_translations WHERE chat = ?1;
 			DELETE FROM wz_messages WHERE chat = ?1;

@@ -33,7 +33,7 @@ const (
 	rowTyping    // someone typing, after the newest message
 	rowNote      // a slash command's note, which only you see (slash.go)
 	rowUnread    // "N unread messages", above the first of them (unread.go)
-	rowScheduled // a message you scheduled, after the newest (scheduled.go)
+	rowScheduled // "You scheduled a message", when you did (scheduled.go)
 	rowSystem    // a system message: "Alice added Bob" (system.go)
 )
 
@@ -84,6 +84,17 @@ func (u *UI) rows(c *model.Chat) []convRow {
 	// Ones older than the loaded messages wait for their page, unless the
 	// chat's start is loaded (messages can be dated ahead of this clock).
 	notes := u.slash.chatNotes(c.ID)
+	// So do the notes of the messages you scheduled, at the time you
+	// scheduled them; one whose time isn't known goes after the newest.
+	jobs := u.scheduledNotes(c)
+	var last time.Time // of the last row with a day
+	addJob := func(s *model.Scheduled) {
+		if t := s.Created; !t.IsZero() && (last.IsZero() || !sameDay(last, t)) {
+			rows = append(rows, convRow{kind: rowDate, date: dateChip(t, now)})
+			last = t
+		}
+		rows = append(rows, convRow{kind: rowScheduled, job: s, first: true})
+	}
 	albums := map[string]int{} // the row of each album's grid
 	for _, m := range u.msgs {
 		// A picture of an album joins its grid, whatever came in between.
@@ -104,10 +115,17 @@ func (u *UI) rows(c *model.Chat) []convRow {
 			}
 			notes = notes[1:]
 		}
-		newDay := prev == nil || !sameDay(prev.Time, m.Time)
+		for len(jobs) > 0 && !jobs[0].Created.IsZero() && jobs[0].Created.Before(m.Time) {
+			if prev != nil || !u.conv.olderMore {
+				addJob(jobs[0])
+			}
+			jobs = jobs[1:]
+		}
+		newDay := last.IsZero() || !sameDay(last, m.Time)
 		if newDay {
 			rows = append(rows, convRow{kind: rowDate, date: dateChip(m.Time, now)})
 		}
+		last = m.Time
 		if m.Kind == model.KindSystem {
 			if m.Text != "" {
 				rows = append(rows, convRow{kind: rowSystem, msg: m})
@@ -118,7 +136,7 @@ func (u *UI) rows(c *model.Chat) []convRow {
 		}
 		// Announcements each have a card of their own. A run goes on, however
 		// long the sender waited, until someone else writes or the day changes.
-		first := ann || newDay || prev.Kind == model.KindSystem || prev.FromMe != m.FromMe || prev.SenderID != m.SenderID
+		first := ann || newDay || prev == nil || rows[len(rows)-1].kind == rowScheduled || prev.Kind == model.KindSystem || prev.FromMe != m.FromMe || prev.SenderID != m.SenderID
 		if u.unreadRow(c, m) {
 			rows = append(rows, convRow{kind: rowUnread})
 			first = true
@@ -142,7 +160,9 @@ func (u *UI) rows(c *model.Chat) []convRow {
 		for _, n := range notes {
 			rows = append(rows, convRow{kind: rowNote, note: n, first: true})
 		}
-		rows = u.appendScheduled(rows, c)
+		for _, s := range jobs {
+			addJob(s)
+		}
 	}
 	u.conv.rows, u.conv.rowsFor, u.conv.rowsVer, u.conv.rowsJobs = rows, c, u.msgsVer, jobsVer
 	return rows
@@ -339,7 +359,12 @@ func (u *UI) layoutConvHeader(gtx C, c *model.Chat) D {
 					layout.Rigid(layout.Spacer{Width: gap}.Layout),
 					layout.Rigid(divider),
 					layout.Rigid(layout.Spacer{Width: gap}.Layout),
-					layout.Rigid(func(gtx C) D { return u.iconButton(gtx, &u.conv.search, icSearch, 40, 26, p.IconStrong) }),
+					layout.Rigid(func(gtx C) D {
+						if isChannelID(c.ID) {
+							return u.channelHeaderButton(gtx, c)
+						}
+						return u.iconButton(gtx, &u.conv.search, icSearch, 40, 26, p.IconStrong)
+					}),
 					layout.Rigid(layout.Spacer{Width: 8}.Layout),
 					layout.Rigid(func(gtx C) D { return u.iconButton(gtx, &u.conv.menu, icMenu, 40, 26, p.IconStrong) }),
 				)
@@ -462,7 +487,7 @@ func (u *UI) layoutMessages(gtx C, c *model.Chat) D {
 	if typingV > 0 {
 		// After the newest message: above the scheduled ones.
 		at := len(rows)
-		for at > 0 && (rows[at-1].kind == rowScheduled || rows[at-1].kind == rowDate && rows[at-1].date == scheduledChip) {
+		for at > 0 && rows[at-1].kind == rowScheduled {
 			at--
 		}
 		rows = slices.Insert(rows[:len(rows):len(rows)], at, convRow{kind: rowTyping, first: true})
@@ -542,7 +567,7 @@ func (u *UI) layoutMessages(gtx C, c *model.Chat) D {
 				case r.kind == rowNote:
 					return u.layoutNote(gtx, r.note, maxBubble)
 				case r.kind == rowScheduled:
-					return u.layoutScheduled(gtx, r.job, r.first, maxBubble)
+					return layout.N.Layout(gtx, func(gtx C) D { return u.layoutScheduledNote(gtx, c, r.job, maxBubble) })
 				case r.album:
 					d := u.layoutAlbumRow(gtx, c, r, maxBubble, margin)
 					u.focusMessage(gtx, r.msg.ID, image.Rectangle{Max: d.Size})
@@ -600,12 +625,15 @@ func (u *UI) layoutMessages(gtx C, c *model.Chat) D {
 func convInset(rows []convRow, i, msgRows int) layout.Inset {
 	var in layout.Inset
 	switch r := rows[i]; {
-	case r.kind == rowDate, r.kind == rowEncryption, r.kind == rowUnread, r.kind == rowSystem:
+	case r.kind == rowDate, r.kind == rowEncryption, r.kind == rowUnread, r.kind == rowSystem, r.kind == rowScheduled:
 		in.Top, in.Bottom = 10, 6
 	case r.kind == rowTyping:
 		// The newest message keeps its bottom space, so the gap above
 		// the bubble doesn't jump as it grows in.
 		in.Top, in.Bottom = 2, 8
+	case r.msg != nil && isChannelID(r.msg.ChatID):
+		// A channel's updates stand apart, their pills under them.
+		in.Top = 16
 	case r.first:
 		in.Top = 10
 	default:
@@ -683,8 +711,12 @@ func (u *UI) layoutMessageRow(gtx C, c *model.Chat, r convRow, maxW, margin int)
 	w := gtx.Constraints.Max.X
 	sel := u.conv.selecting
 	ann := u.announcementsOf(c) != nil
-	if ann {
+	channel := isChannelID(c.ID)
+	switch {
+	case ann:
 		maxW = annWidth(gtx, w)
+	case channel:
+		maxW = postWidth(gtx, w)
 	}
 	rowKey := "row:" + m.ID
 	if sel && u.btn(rowKey).Clicked(gtx) {
@@ -703,7 +735,7 @@ func (u *UI) layoutMessageRow(gtx C, c *model.Chat, r convRow, maxW, margin int)
 	cardH := u.conv.cardH
 	x := 0
 	switch {
-	case ann:
+	case ann, channel:
 		x = (w - bubble.size.X) / 2 // down the middle, whoever sent it
 	case m.FromMe:
 		x = w - bubble.size.X
@@ -953,11 +985,23 @@ func (u *UI) layoutMeta(gtx C, m *model.Message, col color.NRGBA, tickCol *color
 			layout.Rigid(u.label(12.5, s, col).Layout),
 			layout.Rigid(layout.Spacer{Width: 4}.Layout))
 	}
+	channel := isChannelID(m.ChatID)
+	if channel && u.ownsChannel(m.ChatID) && m.Kind != model.KindDeleted {
+		// Its admins see how many saw each update, as on WhatsApp:
+		// "👁 28 • 10:35".
+		children = append(children,
+			layout.Rigid(iconW(icVisibilityFill, 14, col)),
+			layout.Rigid(layout.Spacer{Width: 4}.Layout),
+			layout.Rigid(u.label(12.5, compactCount(m.Views)+" • ", col).Layout))
+	}
 	children = append(children, layout.Rigid(u.label(12.5, m.Time.Format("15:04"), col).Layout))
-	// A channel's updates have no receipts: only one still going shows.
-	if m.FromMe && m.Kind != model.KindDeleted && m.Call == nil &&
-		(!isChannelID(m.ChatID) || m.Receipt == model.Pending || m.Receipt == model.Failed) {
-		ic, tc := receiptIcon(m.Receipt, u.pal, true)
+	// A channel's updates have no receipts: one that went shows one tick.
+	if m.FromMe && m.Kind != model.KindDeleted && m.Call == nil {
+		r := m.Receipt
+		if channel && r != model.Pending && r != model.Failed {
+			r = model.Sent
+		}
+		ic, tc := receiptIcon(r, u.pal, true)
 		if m.Receipt != model.Read && m.Receipt != model.Failed {
 			tc = col
 			if tickCol != nil {
@@ -1021,10 +1065,16 @@ func (u *UI) layoutMessage(gtx C, c *model.Chat, r convRow, maxW int) D {
 	u.conv.cardH = dims.Size.Y
 	bubble := dims.Size
 	var replies part
-	if ann {
+	out := m.FromMe
+	switch {
+	case ann:
 		replies = u.repliesPill(gtx, m)
+	case isChannelID(c.ID):
+		// A channel's pills start at the card's left, the forward one
+		// after the reactions.
+		replies, out = u.forwardsPill(gtx, m), false
 	}
-	dims = u.reactionPill(gtx, dims, []*model.Message{m}, m.FromMe, ann && sticker, replies, pop)
+	dims = u.reactionPill(gtx, dims, []*model.Message{m}, out, ann && sticker, replies, pop)
 	return u.stickerReactions(gtx, []*model.Message{m}, bubble, dims, m.FromMe)
 }
 
@@ -1066,8 +1116,9 @@ func (u *UI) layoutBubble(gtx C, c *model.Chat, m *model.Message, tail bool, max
 		}
 	}
 
-	// An announcement's card is as wide as it may be, headed by its sender.
-	ann := u.announcementsOf(c) != nil
+	// An announcement's card is as wide as it may be, headed by its
+	// sender; a channel's update is the same card without the header.
+	ann := u.announcementsOf(c) != nil || isChannelID(c.ID)
 	if ann {
 		tail = false
 	}
@@ -1103,7 +1154,7 @@ func (u *UI) layoutBubble(gtx C, c *model.Chat, m *model.Message, tail bool, max
 	}
 	var head part
 	headX := gtx.Dp(9) - padL // the header lines up with text
-	if ann && (out || m.Sender != "") {
+	if ann && !isChannelID(c.ID) && (out || m.Sender != "") {
 		hgtx := cgtx
 		hgtx.Constraints.Max.X = inner - 2*headX
 		hgtx.Constraints.Min.X = hgtx.Constraints.Max.X

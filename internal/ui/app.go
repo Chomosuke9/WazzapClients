@@ -17,7 +17,6 @@ import (
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/clip"
-	"gioui.org/text"
 	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
@@ -401,14 +400,7 @@ type UI struct {
 		fmtRegions []widget.Region
 		fmtActive  [numFmt]bool // the styles the selection has
 		// The composer's text as paintComposerText draws it.
-		richFor      string
-		richFlags    []uint8
-		richGlyphs   []text.Glyph
-		richRegions  []widget.Region
-		richRun      []text.Glyph
-		caretKey     [3]int // selection and length, to restart the blink
-		caretSince   time.Time
-		caretFocused bool
+		richEdit
 		// composerArea takes clicks around the composer's text.
 		composerArea  struct{}
 		composerFrom  int // the caret where a press in composerArea started
@@ -2364,7 +2356,7 @@ func (u *UI) ShowOverlay(name string, x, y int) {
 			u.attach.anim.snap(true)
 			u.conv.composer.SetText("Sunday at the beach")
 		}
-	case "slash", "slashkick", "slashcalc", "slashrun", "scheduled", "ghost":
+	case "slash", "slashkick", "slashcalc", "slashrun", "scheduled", "schedpanel", "ghost":
 		// Slash commands (open a group with -ochat): the picker of
 		// commands, /kick's options, /calc's answer, the notes of commands
 		// run, a scheduled message and the AFK bar, or ghost mode turned on
@@ -2401,11 +2393,17 @@ func (u *UI) ShowOverlay(name string, x, y int) {
 				u.sendComposer()
 			}
 			u.applyEvents()
-		case "scheduled":
+		case "scheduled", "schedpanel":
+			// Scheduled messages: their notes in the chat, and (schedpanel)
+			// the panel View opens.
 			if c := u.selected; c != nil {
 				at := u.now().Truncate(time.Minute).Add(2 * time.Hour)
 				_ = u.backend.Schedule(c.ID, model.Draft{Text: "Don't forget the demo"}, "", at)
 				_ = u.backend.Schedule(c.ID, model.Draft{Text: "Demo in 10 minutes!", ViewOnce: true}, "", at.Add(22*time.Hour))
+				if name == "schedpanel" {
+					u.openScheduledPanel(c.ID)
+					u.msgInfo.anim.snap(true)
+				}
 			}
 			set("/afk lunch, back at 2")
 			u.sendComposer()
@@ -2436,6 +2434,12 @@ func (u *UI) ShowOverlay(name string, x, y int) {
 			}
 			ed.Insert("see you soon")
 		}
+	case "formatting":
+		// The composer drawing WhatsApp's formatting as it's typed.
+		ed := &u.conv.composer
+		ed.SetText("~test~ *bold* _italic_ `code`\n> test\n- test\n- test\n1. test\n2. ~_test_~")
+		ed.SetCaret(ed.Len(), ed.Len())
+		u.requestFocus(ed)
 	case "shortcode":
 		// The emoji shortcode picker (shortcode.go).
 		ed := &u.conv.composer

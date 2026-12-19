@@ -852,7 +852,7 @@ type rawMsg struct {
 
 // msgColumns are what scanMessage reads.
 const msgColumns = `chat, id, sender_jid, sender_push, from_me, ts, kind, media, text, receipt, reaction, starred, pinned, pin_until,
-	edited, revoked, revoked_by, opened, whisper, kept, ` + stickerColumn + `, ` + commentColumn + `, raw_payload, edit_payload, copy_payload, restricted`
+	edited, revoked, revoked_by, opened, whisper, kept, ` + stickerColumn + `, ` + commentColumn + `, ` + postStatsColumn + `, raw_payload, edit_payload, copy_payload, restricted`
 
 type scanner interface{ Scan(dest ...any) error }
 
@@ -866,10 +866,10 @@ func scanMessage(sc scanner) (rawMsg, error) {
 		fromMe, starred, opened bool
 		kept, restricted        bool
 		raw, edit, cp           []byte
-		react, stickers         string
+		react, stickers, stats  string
 	)
 	err := sc.Scan(&m.ChatID, &m.ID, &r.senderJID, &r.senderPush, &fromMe, &ts, &kind, &media, &m.Text, &receipt,
-		&react, &starred, &pinned, &pinUntil, &edited, &revoked, &r.revokedBy, &opened, &r.whisper, &kept, &stickers, &m.Replies, &raw, &edit, &cp, &restricted)
+		&react, &starred, &pinned, &pinUntil, &edited, &revoked, &r.revokedBy, &opened, &r.whisper, &kept, &stickers, &m.Replies, &stats, &raw, &edit, &cp, &restricted)
 	if err != nil {
 		return r, err
 	}
@@ -881,6 +881,7 @@ func scanMessage(sc scanner) (rawMsg, error) {
 	m.Starred, m.Kept = starred, kept
 	m.Pinned = pinned != 0 && (pinUntil == 0 || pinUntil > time.Now().Unix())
 	fillReactions(&m, react)
+	fillPostStats(&m, stats)
 	if kind != int(model.KindDeleted) {
 		m.Stickers = readStickers(stickers)
 	}

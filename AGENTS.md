@@ -111,7 +111,9 @@ Gotchas already found in the pinned version (v0.10.x):
   there yourself, as the picker's `panelMouse` does for its tone menu.
 - `widget.Editor` paints all its text, and its caret, in one color and one font. When the
   composer's text has formatting or @mentions, the editor paints it transparent and
-  `paintComposerText` (`composertext.go`) draws the text and caret itself. Bold and italic
+  `paintComposerText` (`composertext.go`) draws the text and caret itself (other boxes
+  that take formatting, the status reply's and an announcement's reply's, go through
+  `layoutRichEditor`, with a `richEdit` of their own). Bold and italic
   are faked (outline drawn twice, slant) so glyphs keep the advances the editor's caret
   and selection use. Color-emoji bitmaps ignore the text color, so the editor still
   paints them. `Editor.Regions` reuses the slice you pass it, so don't use it to append.
@@ -998,7 +1000,9 @@ internal/ui/       Gio UI: login/QR, nav rail, pages (chats, status, channels, c
                    picker over the composer and the notes only you see) in slash.go; emoji
                    shortcodes (":mo" offers matching emojis over the composer, a typed
                    ":moai:" becomes 🗿, Discord style) in shortcode.go; scheduled
-                   messages as bubbles after a chat's newest (send now, edit, cancel) and
+                   messages ("You scheduled a message. View" where each was scheduled, and
+                   the Scheduled messages panel View opens, Message info's panel in its
+                   `sched` mode: send now, edit, copy, delete) and
                    the AFK bar above the chat list, the send button's menu (Schedule message,
                    View once) and the Schedule message dialog in scheduled.go; saved messages (Settings > Extra features >
                    Snippets, the snippets /snippet send offers in the slash picker, their {variables}
@@ -1131,8 +1135,11 @@ internal/ui/       Gio UI: login/QR, nav rail, pages (chats, status, channels, c
                    `u.label`, `layoutSpans`, `drawAvatar` and `messageImage` read;
                    channels (channels.go: the list, suggestions that open as a preview,
                    Discover more) and what you do with one (channelinfo.go: its menus, info
-                   panel, the Follow bar, Create channel; mute, unfollow, delete, reacting to
-                   updates, posting in your own);
+                   panel, the header's Follow or Copy link, a preview's privacy bar, Create
+                   channel; mute, unfollow, delete, reacting to updates, posting in your own);
+                   its updates as WhatsApp Web draws them (channelposts.go: cards down the
+                   middle, their Forward pill with the forwards, and the views its admins see,
+                   kept in `wz_post_stats`);
                    the accounts that run in the background (connected, or checked every
                    few minutes) in background.go, and the account switcher, its background
                    mode menu and the accounts' settings pages (Settings > Account) in
@@ -1484,7 +1491,7 @@ go run ./cmd/screenshot -compare shot.webp -crop 0,0,2000,1250 -scale 1.22 -view
 # A crop of the right edge of a 2560x1600 window, with the info panel scrolled:
 go run ./cmd/screenshot -compare info.png -crop 0,0,795,1597 -win 2560,1600 -right \
     -scale 1.5616 -view info -infoscroll 7 -infooffset 40
-# Render one overlay with demo data (menu, albummenu (-ochat family), accounts, loginaccounts, acctmode (an account's background modes, over the switcher: -at 1170,455), slash, slashkick, slashcalc, slashrun, scheduled (scheduled messages and the AFK bar), catchup (missed messages being counted), syncbar (the history sync's banner), syncing, syncwaiting, syncdone and syncstopped (its dialog), sendmenu (the send button's menu: -at 1858,1078 with -ochat work), schedule (Schedule message), ghost (/ghost; open a
+# Render one overlay with demo data (menu, albummenu (-ochat family), accounts, loginaccounts, acctmode (an account's background modes, over the switcher: -at 1170,455), slash, slashkick, slashcalc, slashrun, scheduled (scheduled messages' notes and the AFK bar), schedpanel (the Scheduled messages panel), formatting (the composer drawing formatting), catchup (missed messages being counted), syncbar (the history sync's banner), syncing, syncwaiting, syncdone and syncstopped (its dialog), sendmenu (the send button's menu: -at 1858,1078 with -ochat work), schedule (Schedule message), ghost (/ghost; open a
 # group: -ochat work), membertag, membertagtyped and membertaginfo (your member tag's dialog, empty
 # and with one typed, and the member list with tags: -ochat work), statusviews (your status's Viewed by sheet), statusshared and statussharedphoto (a channel's post shared to your status: its card), statusmention and statusmentioned (a status mention's card, and the status it opens: -ochat work), chatmenu, mute, lists, msgmenu, stickermenu, emoji, sticker, gifs (the GIF tab with demo results), viewer, forward, forwardpick (two chats picked), reply, replyphoto, linkpreview, linkloading (its card while it loads), invite,
 # delete, select, edit, edits, recording, recordingpaused (a voice message being recorded, paused), reactions (who reacted: -ochat work), replies (an announcement's: -ochat work-ann), stickerreact (sticker reactions on the chat's last messages), stickerring (20 of them around a bubble), stickerreactors (who gave them), stickersound (stickers with a sound, and reactions: -ochat work), soundpicker (the picker with some), reactpicker (the reaction picker, with its Sticker tab), transfers (files uploading and downloading: -ochat mom -h 2400), mention, mentioned, shortcode (the :emoji: picker), votes (a poll's or event's votes: -ochat design or family), search (WAZZAP_DEMO_SEARCH=<query>), membersearch, listsearch (the chat list's search, the same variable), listchip, newlist, selectchats, applock, applockon, lockscreen, linkbar (the bar asking to open WhatsApp links here), pack and packtab (a sticker pack's dialog, and the picker with the chat's packs added: -ochat clara), mypacks and mypacksdrag (Your stickers with them, and its first pack dragged), channellink (a channel's link, to follow), sharelink (a share link's chat picker), zoombubble, zoommenu, privacy (also

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"image"
+	"image/color"
 	"strings"
 	"time"
 	"unicode"
@@ -13,6 +14,7 @@ import (
 	"gioui.org/op/clip"
 	"gioui.org/op/paint"
 	"gioui.org/text"
+	"gioui.org/widget"
 	"gioui.org/widget/material"
 	"golang.org/x/image/math/fixed"
 
@@ -35,10 +37,56 @@ const (
 	cMention = 1 << 7 // a picked @mention
 )
 
+// richEdit is what paintRichText keeps of an editor whose text it draws:
+// the composer's, or another box that takes WhatsApp's formatting (the
+// status reply box).
+type richEdit struct {
+	richFor      string
+	richFlags    []uint8
+	richGlyphs   []text.Glyph
+	richRegions  []widget.Region
+	richRun      []text.Glyph
+	caretKey     [3]int // selection and length, to restart the blink
+	caretSince   time.Time
+	caretFocused bool
+	// composer is set for the composer's, which also shows mentions and
+	// slash commands.
+	composer bool
+	// The text's color and the marks', for the frame being drawn.
+	col, mark color.NRGBA
+}
+
+// formatted reports whether txt has formatting to draw: marks, lists or
+// quotes.
+func formatted(txt string) bool {
+	return strings.ContainsAny(txt, "*_~`") || strings.HasPrefix(txt, "- ") || strings.Contains(txt, "\n- ") ||
+		strings.HasPrefix(txt, "> ") || strings.Contains(txt, "\n> ")
+}
+
 // composerRich reports whether the composer text needs paintComposerText.
 func (u *UI) composerRich(txt string) bool {
-	return strings.ContainsAny(txt, "*_~`") || strings.HasPrefix(txt, "- ") || strings.Contains(txt, "\n- ") ||
-		len(u.mentionRanges(txt)) > 0 || u.commandName(txt) > 0
+	return formatted(txt) || len(u.mentionRanges(txt)) > 0 || u.commandName(txt) > 0
+}
+
+// quoteAt reports whether the byte at i of txt starts a quoted line: "> "
+// at the start of a line, outside a code block.
+func quoteAt(txt string, fl []uint8, i int) bool {
+	return strings.HasPrefix(txt[i:], "> ") && (i == 0 || txt[i-1] == '\n') && fl[i]&uint8(styleMono) == 0
+}
+
+// layoutRichEditor lays out an editor other than the composer, drawing
+// WhatsApp's formatting over it as the composer does: e's text color is
+// the text's, its hint color the marks'.
+func (u *UI) layoutRichEditor(gtx C, e material.EditorStyle, r *richEdit) D {
+	txt := e.Editor.Text()
+	if !formatted(txt) {
+		return e.Layout(gtx)
+	}
+	r.col, r.mark = e.Color, e.HintColor
+	e.Color = color.NRGBA{}
+	d := e.Layout(gtx)
+	u.paintRichText(gtx, r, e, txt, d.Size)
+	return d
 }
 
 // bulletAt reports whether the byte at i of txt is a list item's "-" or
@@ -66,10 +114,13 @@ func (u *UI) commandName(txt string) int {
 	return n
 }
 
-// composerFlags returns the style of each byte of txt, cached for the last
-// text.
-func (u *UI) composerFlags(txt string) []uint8 {
-	c := &u.conv
+// composerFlags returns the style of each byte of the composer's txt,
+// cached for the last text.
+func (u *UI) composerFlags(txt string) []uint8 { return u.richFlags(&u.conv.richEdit, txt) }
+
+// richFlags returns the style of each byte of txt, cached in c for the
+// last text.
+func (u *UI) richFlags(c *richEdit, txt string) []uint8 {
 	if c.richFor == txt && c.richFlags != nil {
 		return c.richFlags
 	}
@@ -97,6 +148,10 @@ func (u *UI) composerFlags(txt string) []uint8 {
 			markInline(p, off, 0, fl)
 		}
 		off += len(p) + 3
+	}
+	if !c.composer {
+		c.richFor, c.richFlags = txt, fl
+		return fl
 	}
 	// Mentions, from rune to byte offsets.
 	if rs := u.mentionRanges(txt); len(rs) > 0 {
@@ -163,9 +218,16 @@ func markInline(s string, base int, style textStyle, fl []uint8) {
 // paintComposerText draws the composer's text with its formatting, and
 // its caret, over the editor laid out with e in gtx, of size sz.
 func (u *UI) paintComposerText(gtx C, e material.EditorStyle, txt string, sz image.Point) {
-	c := &u.conv
+	c := &u.conv.richEdit
+	c.composer, c.col, c.mark = true, u.pal.Text, u.pal.ComposerHint
+	u.paintRichText(gtx, c, e, txt, sz)
+}
+
+// paintRichText draws an editor's text with its formatting, and its caret,
+// over the editor laid out with e in gtx, of size sz.
+func (u *UI) paintRichText(gtx C, c *richEdit, e material.EditorStyle, txt string, sz image.Point) {
 	ed := e.Editor
-	fl := u.composerFlags(txt)
+	fl := u.richFlags(c, txt)
 	sh := u.th.Shaper
 	em := float32(gtx.Sp(e.TextSize))
 	sh.LayoutString(text.Parameters{
@@ -222,9 +284,10 @@ func (u *UI) paintComposerText(gtx C, e material.EditorStyle, txt string, sz ima
 
 	run := c.richRun[:0]
 	var runFl uint8
+	var runQuote, quote bool
 	flush := func() {
 		if len(run) > 0 {
-			u.paintComposerRun(gtx, run, runFl, scroll, em)
+			u.paintComposerRun(gtx, c, run, runFl, runQuote, scroll, em)
 		}
 		run = run[:0]
 	}
@@ -238,17 +301,28 @@ func (u *UI) paintComposerText(gtx C, e material.EditorStyle, txt string, sz ima
 		if bi < len(fl) {
 			f = fl[bi]
 		}
-		if len(run) > 0 && (f != runFl || run[0].Y != g.Y || (run[0].Flags&text.FlagTowardOrigin) != (g.Flags&text.FlagTowardOrigin)) {
+		if bi < len(txt) && (bi == 0 || txt[bi-1] == '\n') {
+			quote = quoteAt(txt, fl, bi)
+		}
+		if len(run) > 0 && (f != runFl || quote != runQuote || run[0].Y != g.Y || (run[0].Flags&text.FlagTowardOrigin) != (g.Flags&text.FlagTowardOrigin)) {
 			flush()
 		}
-		if bulletAt(txt, fl, bi) {
+		if quote && bi < len(txt) && txt[bi] == '>' && (bi == 0 || txt[bi-1] == '\n') {
+			// A quote's ">" shows as the bar it will be sent with.
+			flush()
+			g0 := glyphs[cs]
+			x := (g0.X + (g.X+g.Advance-g0.X)/2).Round()
+			bw := max(2, gtx.Dp(3))
+			y := int(g.Y) - scroll
+			fillRRect(gtx, image.Rect(x-bw/2, y-int(em*0.85+0.5), x-bw/2+bw, y+int(em*0.25+0.5)), bw/2, c.mark)
+		} else if bulletAt(txt, fl, bi) {
 			// A list item's dash shows as the bullet it will be sent as.
 			flush()
 			g0 := glyphs[cs]
 			x := (g0.X + (g.X+g.Advance-g0.X)/2).Round()
-			fillCircle(gtx, image.Pt(x, int(g.Y)-scroll-int(em*0.34+0.5)), max(1, int(em*0.15+0.5)), u.pal.Text)
+			fillCircle(gtx, image.Pt(x, int(g.Y)-scroll-int(em*0.34+0.5)), max(1, int(em*0.15+0.5)), c.col)
 		} else {
-			runFl = f
+			runFl, runQuote = f, quote
 			run = append(run, glyphs[cs:i+1]...)
 		}
 		cs = i + 1
@@ -262,11 +336,11 @@ func (u *UI) paintComposerText(gtx C, e material.EditorStyle, txt string, sz ima
 	flush()
 	c.richRun = run
 
-	u.paintComposerCaret(gtx, asc, desc)
+	u.paintComposerCaret(gtx, c, ed, asc, desc)
 }
 
 // paintComposerRun draws glyphs of one line that share their flags f.
-func (u *UI) paintComposerRun(gtx C, run []text.Glyph, f uint8, scroll int, em float32) {
+func (u *UI) paintComposerRun(gtx C, c *richEdit, run []text.Glyph, f uint8, quote bool, scroll int, em float32) {
 	p := u.pal
 	sh := u.th.Shaper
 	g0 := run[0]
@@ -277,10 +351,12 @@ func (u *UI) paintComposerRun(gtx C, run []text.Glyph, f uint8, scroll int, em f
 		right = max(right, (g.X + g.Advance).Ceil())
 	}
 	base := int(g0.Y) - scroll
-	col := p.Text
+	col := c.col
 	switch {
 	case f&cMark != 0:
-		col = p.ComposerHint
+		col = c.mark
+	case quote:
+		col = mix(c.col, c.mark, 0.45) // a quote's text is grayed, as WhatsApp shows it
 	case f&cMention != 0:
 		col = p.Green
 	}
@@ -330,9 +406,7 @@ func (u *UI) paintComposerRun(gtx C, run []text.Glyph, f uint8, scroll int, em f
 
 // paintComposerCaret draws the caret the editor's transparent text color
 // hides, blinking as the editor's would: steadily for 10 s after it moves.
-func (u *UI) paintComposerCaret(gtx C, asc, desc int) {
-	c := &u.conv
-	ed := &c.composer
+func (u *UI) paintComposerCaret(gtx C, c *richEdit, ed *widget.Editor, asc, desc int) {
 	if !gtx.Focused(ed) {
 		c.caretFocused = false
 		return
@@ -353,7 +427,7 @@ func (u *UI) paintComposerCaret(gtx C, asc, desc int) {
 	}
 	pt := ed.CaretCoords().Round()
 	hw := max(gtx.Dp(1)/2, 1)
-	fillRect(gtx, image.Rect(pt.X-hw, pt.Y-asc, pt.X+hw, pt.Y+desc), u.pal.Text)
+	fillRect(gtx, image.Rect(pt.X-hw, pt.Y-asc, pt.X+hw, pt.Y+desc), c.col)
 }
 
 // A list in the composer: Shift+Enter (or Enter, when it adds a line) on a

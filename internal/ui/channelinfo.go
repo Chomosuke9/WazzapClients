@@ -5,10 +5,10 @@ import (
 
 	"gioui.org/font"
 	"gioui.org/layout"
-	"gioui.org/op"
 	"gioui.org/text"
 
 	"github.com/chomosuke9/wazzapclients/internal/model"
+	"github.com/chomosuke9/wazzapclients/internal/ui/styledtext"
 )
 
 // A channel's menus (its row's right click and the open channel's ⋮),
@@ -95,34 +95,89 @@ func (u *UI) confirmDeleteChannel(ch *model.Channel) {
 }
 
 // channelFooter is what takes the composer's place in a channel: nothing
-// in one you follow, the composer in your own, a Follow button in one you
-// don't follow yet. It returns nil when the composer goes there.
+// in one you follow, the composer in your own, and in one you don't follow
+// yet WhatsApp's note that it hides your number, until it's closed (its
+// Follow button is in the header). It returns nil when the composer goes
+// there.
 func (u *UI) channelFooter(c *model.Chat) layout.Widget {
 	ch := u.channelByID(c.ID)
 	switch {
 	case ch != nil && ch.Owner && ch.Following:
 		return nil
-	case ch != nil && ch.Following:
+	case ch != nil && ch.Following, u.channel.privacyGone[c.ID]:
 		return func(gtx C) D { return D{} }
 	}
 	id := c.ID
 	return func(gtx C) D {
 		p := u.pal
-		if u.btn("channel-follow").Clicked(gtx) {
-			u.backend.FollowChannel(id)
+		if u.btn("channel-privacy-x").Clicked(gtx) {
+			if u.channel.privacyGone == nil {
+				u.channel.privacyGone = map[string]bool{}
+			}
+			u.channel.privacyGone[id] = true
+		}
+		if u.btn("channel-privacy-more").Clicked(gtx) {
+			openURL(channelPrivacyHelp)
 		}
 		w := gtx.Constraints.Max.X
-		h := gtx.Dp(76)
+		h := gtx.Dp(62)
 		fillRect(gtx, image.Rect(0, 0, w, h), p.Panel)
-		fillRect(gtx, image.Rect(0, 0, w, max(1, gtx.Dp(1))), p.Divider)
-		bw := min(w-gtx.Dp(32), gtx.Dp(320))
-		t := op.Offset(image.Pt((w-bw)/2, (h-gtx.Dp(44))/2)).Push(gtx.Ops)
-		bg := gtx
-		bg.Constraints = layout.Exact(image.Pt(bw, gtx.Dp(44)))
-		u.wideButton(bg, "channel-follow", "Follow", false)
-		t.Pop()
+		x := record(gtx, func(gtx C) D { return u.iconButton(gtx, u.btn("channel-privacy-x"), icClose, 36, 24, p.IconStrong) })
+		x.at(gtx, w-x.size.X-gtx.Dp(12), (h-x.size.Y)/2)
+		tgtx := gtx
+		tgtx.Constraints = layout.Constraints{Max: image.Pt(max(0, w-2*(x.size.X+gtx.Dp(20))), h)}
+		tgtx.Constraints.Min.X = tgtx.Constraints.Max.X
+		txt := record(tgtx, func(gtx C) D {
+			f := font.Font{Typeface: typeface}
+			link := f
+			link.Weight = font.Medium
+			spans := []styledtext.SpanStyle{
+				{Font: f, Size: 14.5, Color: p.TextSecondary, Content: "This channel has added privacy for your profile and phone number. "},
+				{Font: link, Size: 14.5, Color: p.Green, Content: "Learn more"},
+			}
+			return u.layoutSpansAligned(gtx, spans, nil, 20, text.Middle, func(gtx C, idx int, d D) {
+				if idx == 1 {
+					clickable(gtx, u.btn("channel-privacy-more"), func(gtx C) D { return D{Size: d.Size} })
+				}
+			}, nil)
+		})
+		txt.at(gtx, (w-txt.size.X)/2, (h-txt.size.Y)/2)
 		return D{Size: image.Pt(w, h)}
 	}
+}
+
+// channelPrivacyHelp is the preview bar's Learn more page.
+const channelPrivacyHelp = "https://faq.whatsapp.com/549900560675125"
+
+// channelHeaderButton is what a channel's header has before its menu, in
+// the place of a chat's search: Copy link in your own, Follow in one you
+// don't follow yet, search in the others.
+func (u *UI) channelHeaderButton(gtx C, c *model.Chat) D {
+	p := u.pal
+	ch := u.channelByID(c.ID)
+	switch {
+	case ch != nil && ch.Owner && ch.Following:
+		b := u.btn("channel-head-link")
+		if b.Clicked(gtx) {
+			u.pendingCopy = model.ChannelLink(ch.Invite)
+			u.toast("Link copied")
+		}
+		return u.iconButton(gtx, b, icLink, 40, 26, p.IconStrong)
+	case ch == nil || !ch.Following:
+		b := u.btn("channel-follow")
+		if b.Clicked(gtx) {
+			u.backend.FollowChannel(c.ID)
+		}
+		return clickable(gtx, b, func(gtx C) D {
+			gtx.Constraints.Min = image.Point{}
+			lbl := record(gtx, u.label(15, "Follow", p.OnGreen, labelOpts{weight: font.Medium, maxLines: 1}).Layout)
+			w, h := lbl.size.X+gtx.Dp(44), gtx.Dp(38)
+			fillRRect(gtx, image.Rect(0, 0, w, h), h/2, mix(p.Green, p.Text, 0.08*u.hover(gtx, b)))
+			lbl.at(gtx, (w-lbl.size.X)/2, (h-lbl.size.Y)/2)
+			return D{Size: image.Pt(w, h)}
+		})
+	}
+	return u.iconButton(gtx, &u.conv.search, icSearch, 40, 26, p.IconStrong)
 }
 
 // channelInfoRows are a channel's info panel: its picture, name and

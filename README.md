@@ -119,7 +119,7 @@ WhatsApp already lets every linked device do, and they run from your own account
     <td><img src="docs/screenshots/edits.png" alt="Edit history"></td>
   </tr>
   <tr>
-    <td><b><code>/afk</code></b> replies for you while you're away. The scheduled messages under it are WhatsApp's own and need no switch: right-click or hold the send button.</td>
+    <td><b><code>/afk</code></b> replies for you while you're away. Scheduled messages are WhatsApp's own and need no switch: right-click or hold the send button, then View them beside the chat.</td>
     <td><b>Edit history</b> shows what an edited message said before each edit.</td>
   </tr>
   <tr>

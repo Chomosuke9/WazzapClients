@@ -296,6 +296,9 @@ type Message struct {
 	// Replies counts the replies to an announcement of a community, which
 	// show under it instead of in the chat (Backend.Replies).
 	Replies int
+	// Views and Forwards are how many people saw a channel's post and
+	// forwarded it, as the server counts them; 0 when it hasn't said.
+	Views, Forwards int
 	// Opened is set on a view once message (KindViewOnce) once it was
 	// opened on this computer, and OnPhone while its media never came to
 	// it: WhatsApp sends view once media only to the phone, so it shows
@@ -778,6 +781,9 @@ type Draft struct {
 type Scheduled struct {
 	ID, ChatID string
 	At         time.Time
+	// Created is when it was scheduled (or came here), zero when not
+	// known: the chat notes it then ("You scheduled a message").
+	Created time.Time
 	// Draft is what it sends, as Schedule took it (Reply holds the ID of
 	// the message it answers, and nothing else), and Shown its text as
 	// typed, mentions as "@Name". Both are empty for one scheduled on

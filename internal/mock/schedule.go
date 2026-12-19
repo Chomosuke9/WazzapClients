@@ -52,7 +52,7 @@ func (b *Backend) schedule(chatID string, d model.Draft, shown string, at time.T
 	if d.Reply != nil {
 		d.Reply = &model.Message{ID: d.Reply.ID, ChatID: d.Reply.ChatID, Whole: d.Reply.Whole}
 	}
-	s := &model.Scheduled{ID: fmt.Sprintf("sched-%d", b.schedSeq), ChatID: chatID, At: at, Draft: d, Shown: shown}
+	s := &model.Scheduled{ID: fmt.Sprintf("sched-%d", b.schedSeq), ChatID: chatID, At: at, Draft: d, Shown: shown, Created: b.now()}
 	i, _ := slices.BinarySearchFunc(b.scheduled, at, func(s *model.Scheduled, at time.Time) int {
 		if s.At.After(at) {
 			return 1

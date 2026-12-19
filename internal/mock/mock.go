@@ -179,6 +179,8 @@ func (b *Backend) addChannelPosts() {
 func demoPosts(id string, at time.Time) []*model.Message {
 	var texts []string
 	var reacts [][]model.ReactionCount
+	var views, forwards []int
+	mine := false
 	switch id {
 	case "techdaily@newsletter":
 		texts = []string{"Good morning! Here's what we're following today ☕",
@@ -189,11 +191,22 @@ func demoPosts(id string, at time.Time) []*model.Message {
 		texts = []string{"FULL TIME: 2-1! What a comeback in the second half ⚽",
 			"Transfer window: three signings confirmed so far. Thread below 👇"}
 		reacts = [][]model.ReactionCount{{{Emoji: "⚽", Count: 5200}, {Emoji: "❤️", Count: 1300}}, nil}
+		forwards = []int{1300, 0}
+	case "wazzapnews@newsletter":
+		texts = []string{"Status replies now show who saw your update", "Scheduled messages are WhatsApp's own now"}
+		reacts = [][]model.ReactionCount{nil, {{Emoji: "👍", Count: 3}}}
+		views, forwards, mine = []int{28, 22}, []int{0, 2}, true
 	}
 	out := make([]*model.Message, len(texts))
 	for i, t := range texts {
 		out[i] = &model.Message{ID: fmt.Sprintf("%s-p%d", id, i), ChatID: id, Kind: model.KindText, Text: t,
-			Time: at.Add(-time.Duration(len(texts)-i) * 2 * time.Hour), Receipt: model.Read, Reactions: reacts[i]}
+			Time: at.Add(-time.Duration(len(texts)-i) * 2 * time.Hour), Receipt: model.Read, Reactions: reacts[i], FromMe: mine}
+		if i < len(views) {
+			out[i].Views = views[i]
+		}
+		if i < len(forwards) {
+			out[i].Forwards = forwards[i]
+		}
 	}
 	return out
 }
