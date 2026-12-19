@@ -169,9 +169,13 @@ func (u *UI) selectionKeys(gtx C, id string) {
 }
 
 // hitCaret returns the rune position of the caret nearest to p: on the
-// line under p (or the nearest line), the closest one. With under, it is
-// the last caret left of p instead, which starts the character under p.
+// line under p (or the nearest line), the closest one. With under, it returns
+// the starting rune of the cluster covering p.X (or the closest cluster on
+// that line), handling LTR, RTL and mixed-direction BiDi runs.
 func hitCaret(cs []styledtext.Caret, p image.Point, under bool) int {
+	if len(cs) == 0 {
+		return 0
+	}
 	top, bestDy := 0, -1
 	for _, c := range cs {
 		dy := 0
@@ -186,16 +190,30 @@ func hitCaret(cs []styledtext.Caret, p image.Point, under bool) int {
 		}
 	}
 	best, bestDx := 0, -1
-	for i, c := range cs {
-		if c.Top != top {
-			continue
-		}
-		if under {
-			// The line's last caret starts no character on it.
-			last := i+1 == len(cs) || cs[i+1].Top != top
-			if bestDx < 0 || (c.X <= p.X && !last) {
-				best, bestDx = c.Rune, 0
+	if under {
+		for i := 0; i+1 < len(cs); i++ {
+			a, b := cs[i], cs[i+1]
+			if a.Top != top || b.Top != top || a.Run != b.Run || a.Rune >= b.Rune {
+				continue
 			}
+			x0, x1 := min(a.X, b.X), max(a.X, b.X)
+			dx := 0
+			switch {
+			case p.X < x0:
+				dx = x0 - p.X
+			case p.X > x1:
+				dx = p.X - x1
+			}
+			if bestDx < 0 || dx < bestDx {
+				best, bestDx = a.Rune, dx
+			}
+		}
+		if bestDx >= 0 {
+			return best
+		}
+	}
+	for _, c := range cs {
+		if c.Top != top {
 			continue
 		}
 		if dx := max(p.X-c.X, c.X-p.X); bestDx < 0 || dx < bestDx {
@@ -241,24 +259,37 @@ func wordAt(s []rune, i int) (int, int) {
 
 // paintSelection highlights runes a to b of text laid out with carets cs.
 func (u *UI) paintSelection(gtx C, cs []styledtext.Caret, a, b int) {
-	for i := 0; i < len(cs); {
-		top := cs[i].Top
-		x0, x1, found := 0, 0, false
-		j := i
-		for ; j < len(cs) && cs[j].Top == top; j++ {
-			c := cs[j]
-			if c.Rune >= a && c.Rune <= b {
-				if !found {
-					x0, found = c.X, true
-				}
-				x1 = c.X
-			}
-		}
-		if found && x1 > x0 {
-			fillRect(gtx, image.Rect(x0, top, x1, cs[i].Bottom), u.pal.Selection)
-		}
-		i = j
+	for _, r := range selectionRects(cs, a, b) {
+		fillRect(gtx, r, u.pal.Selection)
 	}
+}
+
+// selectionRects returns highlight rectangles for selected runes [a, b).
+// Adjacent carets are paired only within the same line and visual BiDi run
+// so mixed-direction lines never bridge across disjoint runs.
+func selectionRects(cs []styledtext.Caret, a, b int) []image.Rectangle {
+	var rects []image.Rectangle
+	for i := 0; i+1 < len(cs); i++ {
+		start, end := cs[i], cs[i+1]
+		if start.Top != end.Top || start.Run != end.Run || start.Rune >= end.Rune {
+			continue
+		}
+		if start.Rune >= b || end.Rune <= a {
+			continue
+		}
+		x0, x1 := min(start.X, end.X), max(start.X, end.X)
+		if x1 <= x0 {
+			continue
+		}
+		r := image.Rect(x0, start.Top, x1, start.Bottom)
+		if n := len(rects); n > 0 && rects[n-1].Min.Y == r.Min.Y && rects[n-1].Max.Y == r.Max.Y &&
+			rects[n-1].Min.X <= r.Max.X && r.Min.X <= rects[n-1].Max.X {
+			rects[n-1] = rects[n-1].Union(r)
+			continue
+		}
+		rects = append(rects, r)
+	}
+	return rects
 }
 
 // selectableArea registers the input of a message's text, of size sz.

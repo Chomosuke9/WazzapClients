@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"gioui.org/font"
+	"gioui.org/io/system"
 	"gioui.org/layout"
 	"gioui.org/op/clip"
 	"gioui.org/text"
@@ -13,6 +14,7 @@ import (
 	"gioui.org/widget"
 
 	"github.com/chomosuke9/wazzapclients/internal/model"
+	"github.com/chomosuke9/wazzapclients/internal/textdirection"
 	"github.com/chomosuke9/wazzapclients/internal/ui/styledtext"
 )
 
@@ -227,9 +229,9 @@ func (u *UI) searchResultText(gtx C, c *model.Chat, m *model.Message, q string, 
 		glyph(iconW(mediaIcon(m.Media), 18, p.TextSecondary))
 	}
 	plain := font.Font{Typeface: typeface}
-	var prefix string
+	var who string
 	if c != nil && c.IsGroup && !m.FromMe && m.Sender != "" {
-		prefix = shortName(displayText(m.Sender)) + ": "
+		who = shortName(displayText(m.Sender))
 	}
 	txt := []rune(strings.Join(strings.Fields(displayText(plainText(m.Text))), " "))
 	ranges := matchRanges(txt, []rune(q))
@@ -246,6 +248,23 @@ func (u *UI) searchResultText(gtx C, c *model.Chat, m *model.Message, q string, 
 		for i := range ranges {
 			ranges[i][0] -= cut - 1
 			ranges[i][1] -= cut - 1
+		}
+	}
+	// When the name and the text both read left to right, the name is
+	// part of the wrapped text, so a second line starts under the name,
+	// as on WhatsApp. A right-to-left name or text would turn the whole
+	// paragraph around (the colon on the wrong side), so then the name
+	// stays a label of its own beside the text.
+	var prefix string
+	if who != "" {
+		if textdirection.ParagraphDirection(who, system.LTR) == system.LTR &&
+			textdirection.ParagraphDirection(string(txt), system.LTR) == system.LTR {
+			prefix = who + ": "
+		} else {
+			row = append(row,
+				layout.Rigid(u.label(size, who, p.TextSecondary, labelOpts{maxLines: 1}).Layout),
+				layout.Rigid(u.label(size, ": ", p.TextSecondary, labelOpts{maxLines: 1}).Layout),
+			)
 		}
 	}
 	// The ranges count the prefix too, as carets do.
@@ -287,50 +306,68 @@ func (u *UI) searchResultText(gtx C, c *model.Chat, m *model.Message, q string, 
 }
 
 // matchRects returns the boxes of the text between rune ranges, one per
-// line a range is on, from the text's carets.
+// contiguous visual run a range covers, from the text's carets.
 func matchRects(cs []styledtext.Caret, ranges [][2]int) []image.Rectangle {
 	var out []image.Rectangle
 	for _, rg := range ranges {
-		var cur image.Rectangle
 		for i := 0; i+1 < len(cs); i++ {
 			a, b := cs[i], cs[i+1]
-			if a.Top != b.Top || a.Rune < rg[0] || a.Rune >= rg[1] {
+			if a.Top != b.Top || a.Run != b.Run || a.Rune >= b.Rune || a.Rune >= rg[1] || b.Rune <= rg[0] {
 				continue
 			}
-			r := image.Rect(a.X, a.Top, b.X, a.Bottom)
-			if cur.Empty() || cur.Min.Y != r.Min.Y {
-				if !cur.Empty() {
-					out = append(out, cur)
-				}
-				cur = r
-			} else {
-				cur = cur.Union(r)
+			x0, x1 := min(a.X, b.X), max(a.X, b.X)
+			if x1 <= x0 {
+				continue
 			}
-		}
-		if !cur.Empty() {
-			out = append(out, cur)
+			r := image.Rect(x0, a.Top, x1, a.Bottom)
+			if n := len(out); n > 0 && out[n-1].Min.Y == r.Min.Y && out[n-1].Max.Y == r.Max.Y &&
+				out[n-1].Min.X <= r.Max.X && r.Min.X <= out[n-1].Max.X {
+				out[n-1] = out[n-1].Union(r)
+				continue
+			}
+			out = append(out, r)
 		}
 	}
 	return out
 }
 
-// matchRanges finds every place q appears in s, ignoring case like
-// message search (model.SearchKey), as rune
-// index ranges.
+// matchRanges finds every place q appears in s, ignoring case and Arabic
+// diacritics/tatweel like message search (model.SearchKey), as rune index
+// ranges in s.
 func matchRanges(s, q []rune) [][2]int {
-	if len(q) == 0 {
+	qf := make([]rune, 0, len(q))
+	for _, r := range q {
+		if !model.IsArabicSearchIgnored(r) {
+			qf = append(qf, model.FoldRune(r))
+		}
+	}
+	if len(qf) == 0 {
 		return nil
 	}
-	fold := model.FoldRune
+	type foldedRune struct {
+		r   rune
+		idx int
+	}
+	sf := make([]foldedRune, 0, len(s))
+	for i, r := range s {
+		if !model.IsArabicSearchIgnored(r) {
+			sf = append(sf, foldedRune{r: model.FoldRune(r), idx: i})
+		}
+	}
 	var out [][2]int
-	for i := 0; i+len(q) <= len(s); {
+	for i := 0; i+len(qf) <= len(sf); {
 		j := 0
-		for j < len(q) && fold(s[i+j]) == fold(q[j]) {
+		for j < len(qf) && sf[i+j].r == qf[j] {
 			j++
 		}
-		if j == len(q) {
-			out = append(out, [2]int{i, i + len(q)})
-			i += len(q)
+		if j == len(qf) {
+			start := sf[i].idx
+			end := sf[i+len(qf)-1].idx + 1
+			for end < len(s) && model.IsArabicSearchIgnored(s[end]) {
+				end++
+			}
+			out = append(out, [2]int{start, end})
+			i += len(qf)
 			continue
 		}
 		i++

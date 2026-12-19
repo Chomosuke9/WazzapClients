@@ -20,7 +20,6 @@ import (
 	"gioui.org/op"
 	"gioui.org/op/clip"
 	"gioui.org/widget"
-	"gioui.org/widget/material"
 
 	"github.com/chomosuke9/wazzapclients/internal/auto"
 	"github.com/chomosuke9/wazzapclients/internal/camera"
@@ -1087,7 +1086,7 @@ func (u *UI) pollLine(gtx C, ed *widget.Editor, hint string, bad bool) D {
 	gtx.Constraints.Min.X = gtx.Constraints.Max.X
 	m := op.Record(gtx.Ops)
 	dims := layout.Inset{Top: 8, Bottom: 8}.Layout(gtx, func(gtx C) D {
-		e := material.Editor(u.th, ed, hint)
+		e := u.editor(ed, hint)
 		e.TextSize = 15.5
 		e.Color = p.Text
 		e.HintColor = p.TextSecondary

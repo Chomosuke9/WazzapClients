@@ -15,7 +15,6 @@ import (
 	"gioui.org/op/clip"
 	"gioui.org/text"
 	"gioui.org/widget"
-	"gioui.org/widget/material"
 
 	"github.com/chomosuke9/wazzapclients/internal/filepick"
 	"github.com/chomosuke9/wazzapclients/internal/model"
@@ -800,7 +799,7 @@ func (u *UI) memberChips(gtx C) D {
 	sgtx.Constraints = layout.Constraints{Min: image.Pt(w-x, 0), Max: image.Pt(w-x, gtx.Constraints.Max.Y)}
 	ed := record(sgtx, func(gtx C) D {
 		return layout.Inset{Top: 8, Bottom: 8}.Layout(gtx, func(gtx C) D {
-			e := material.Editor(u.th, &nc.members, hint)
+			e := u.editor(&nc.members, hint)
 			e.TextSize = 15.5
 			e.Color = p.Text
 			e.HintColor = p.TextSecondary

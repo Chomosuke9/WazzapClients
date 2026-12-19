@@ -12,6 +12,7 @@ import (
 	"gioui.org/font"
 	"gioui.org/io/event"
 	"gioui.org/io/pointer"
+	"gioui.org/io/system"
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/text"
@@ -19,6 +20,7 @@ import (
 	"gioui.org/widget"
 
 	"github.com/chomosuke9/wazzapclients/internal/model"
+	"github.com/chomosuke9/wazzapclients/internal/textdirection"
 	"github.com/chomosuke9/wazzapclients/internal/ui/styledtext"
 )
 
@@ -68,7 +70,9 @@ func parseFormatting(s string) []run {
 	return out
 }
 
-func isWordRune(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
+func isWordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.Is(unicode.Mn, r)
+}
 
 func parseInline(out []run, s string, style textStyle) []run {
 	start := 0
@@ -308,7 +312,7 @@ func (u *UI) richSpans(text string, size unit.Sp, col color.NRGBA, italic bool, 
 	return spans, deco
 }
 
-const monoTypeface = "Consolas, Cascadia Mono, Courier New, monospace"
+const monoTypeface = arabicTypeface + ", Consolas, Cascadia Mono, Courier New, monospace"
 
 // Block-level WhatsApp formatting: "> " quotes and "- ", "* " or "1. "
 // list items, at the start of a line.
@@ -398,8 +402,10 @@ func (u *UI) layoutRich(gtx C, text string, size unit.Sp, col, secondary color.N
 		ts.carets = ts.carets[:0]
 	}
 	base := 0 // the selection position of the block's first rune
+	runOff := 0
+	minW := gtx.Constraints.Min.X
 	macro := op.Record(gtx.Ops)
-	y, w := 0, 0
+	y, w := 0, minW
 	for i, b := range blocks {
 		// The parsed spans are cached: cap them so appends copy.
 		spans, deco := b.spans[:len(b.spans):len(b.spans)], b.deco[:len(b.deco):len(b.deco)]
@@ -450,6 +456,14 @@ func (u *UI) layoutRich(gtx C, text string, size unit.Sp, col, secondary color.N
 				deco = append(deco, 0)
 			}
 		}
+		blockRTL := false
+		if b.kind != blockText {
+			var sb strings.Builder
+			for _, s := range b.spans {
+				sb.WriteString(s.Content)
+			}
+			blockRTL = textdirection.ParagraphDirection(sb.String(), gtx.Locale.Direction) == system.RTL
+		}
 		indent := 0
 		var marker part
 		switch b.kind {
@@ -462,7 +476,10 @@ func (u *UI) layoutRich(gtx C, text string, size unit.Sp, col, secondary color.N
 			indent = max(gtx.Dp(18), marker.size.X+gtx.Dp(6))
 		}
 		bgtx := gtx
-		bgtx.Constraints = layout.Constraints{Max: image.Pt(max(0, maxW-indent), 1<<20)}
+		bgtx.Constraints = layout.Constraints{
+			Min: image.Pt(max(0, minW-indent), 0),
+			Max: image.Pt(max(0, maxW-indent), 1<<20),
+		}
 		var body part
 		if len(spans) == 0 {
 			body.size.Y = gtx.Sp(22) // an empty line
@@ -485,6 +502,10 @@ func (u *UI) layoutRich(gtx C, text string, size unit.Sp, col, secondary color.N
 			lineH := max(22, size*1.3) // taller for emojis alone (bigEmojiSize)
 			body = record(bgtx, func(gtx C) D { return u.layoutSpansLH(gtx, spans, deco, lineH, onSpan, carets) })
 		}
+		bodyX := indent
+		if blockRTL {
+			bodyX = 0
+		}
 		if track {
 			// Keep the carets of the block's own text, not of the prefix,
 			// "Read more" or the room for the time.
@@ -496,25 +517,47 @@ func (u *UI) layoutRich(gtx C, text string, size unit.Sp, col, secondary color.N
 				n += utf8.RuneCountInString(s.Content)
 			}
 			if len(spans) == 0 {
-				ts.carets = append(ts.carets, styledtext.Caret{Rune: base, X: indent, Top: y, Bottom: y + body.size.Y})
+				ts.carets = append(ts.carets, styledtext.Caret{Rune: base, X: bodyX, Top: y, Bottom: y + body.size.Y, Run: runOff})
+				runOff++
 			}
+			maxRun := 0
 			for _, c := range ts.tmp {
+				if c.Run > maxRun {
+					maxRun = c.Run
+				}
 				if r := c.Rune - pre; r >= 0 && r <= n {
-					ts.carets = append(ts.carets, styledtext.Caret{Rune: base + r, X: indent + c.X, Top: y + c.Top, Bottom: y + c.Bottom})
+					ts.carets = append(ts.carets, styledtext.Caret{
+						Rune:         base + r,
+						X:            bodyX + c.X,
+						Top:          y + c.Top,
+						Bottom:       y + c.Bottom,
+						TowardOrigin: c.TowardOrigin,
+						Run:          runOff + c.Run,
+					})
 				}
 			}
+			runOff += maxRun + 1
 			base += n + 1
 		}
+		blockW := indent + body.size.X
 		switch b.kind {
 		case blockQuote:
 			bar := gtx.Dp(3)
-			fillRRect(gtx, image.Rect(0, y+gtx.Dp(2), bar, y+body.size.Y-gtx.Dp(2)), bar/2, secondary)
+			bx := 0
+			if blockRTL {
+				bx = max(minW, blockW) - bar
+			}
+			fillRRect(gtx, image.Rect(bx, y+gtx.Dp(2), bx+bar, y+body.size.Y-gtx.Dp(2)), bar/2, secondary)
 		case blockList:
-			marker.at(gtx, 0, y)
+			mx := 0
+			if blockRTL {
+				mx = max(minW, blockW) - marker.size.X
+			}
+			marker.at(gtx, mx, y)
 		}
-		body.at(gtx, indent, y)
+		body.at(gtx, bodyX, y)
 		y += body.size.Y
-		w = max(w, indent+body.size.X)
+		w = max(w, blockW)
 	}
 	content := macro.Stop()
 	if track {
@@ -649,8 +692,9 @@ func addLinks(s string, f font.Font, col color.NRGBA, add func(string, font.Font
 // a link found in text ("see https://example.com." or "(www.example.com)").
 func trimLink(s string) string {
 	for len(s) > 0 {
-		switch s[len(s)-1] {
-		case '.', ',', ';', ':', '!', '?', '\'', '"':
+		r, n := utf8.DecodeLastRuneInString(s)
+		switch r {
+		case '.', ',', ';', ':', '!', '?', '\'', '"', '،', '؛', '؟':
 		case ')':
 			if strings.Count(s, "(") >= strings.Count(s, ")") {
 				return s // part of the link, like Wikipedia's
@@ -658,7 +702,7 @@ func trimLink(s string) string {
 		default:
 			return s
 		}
-		s = s[:len(s)-1]
+		s = s[:len(s)-n]
 	}
 	return s
 }

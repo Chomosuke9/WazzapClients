@@ -2415,9 +2415,10 @@ type PrefKeeper interface {
 }
 
 // SearchKey is the form of a text that message search compares: case
-// folded (so K matches k and the Kelvin sign, σ matches Σ and ς), without
-// the formatting markers (*_~`) and mention marks that the chat doesn't
-// show, so "*hello* world" is found by "hello world".
+// folded (so K matches k and the Kelvin sign, σ matches Σ and ς), Arabic
+// diacritics/tatweel stripped and common Arabic letter variants normalized,
+// without the formatting markers (*_~`) and mention marks that the chat
+// doesn't show, so "*hello* world" is found by "hello world".
 func SearchKey(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
@@ -2426,20 +2427,39 @@ func SearchKey(s string) string {
 		case '*', '_', '~', '`', '\u2068', '\u2069', MentionNotifies, MentionAdmins, MentionGroup:
 			continue
 		}
+		if IsArabicSearchIgnored(r) {
+			continue
+		}
 		b.WriteRune(FoldRune(r))
 	}
 	return b.String()
 }
 
+// IsArabicSearchIgnored reports whether r is an Arabic diacritic or tatweel
+// (kashida) ignored during search matching so queries without harakat match
+// vocalized Arabic text.
+func IsArabicSearchIgnored(r rune) bool {
+	return (r >= 0x064B && r <= 0x065F) || r == 0x0670 || r == 0x0640
+}
+
 // FoldRune maps every rune of a case-folding orbit (K, k and the Kelvin
 // sign) to the same one: its smallest, in lower case when that is an
-// ASCII letter.
+// ASCII letter, and normalizes common Arabic letter variants (alef forms,
+// alef maksura, teh marbuta) for search matching.
 func FoldRune(r rune) rune {
 	if r < 0x80 && r != 'k' && r != 'K' && r != 's' && r != 'S' {
 		if 'A' <= r && r <= 'Z' {
 			return r + 'a' - 'A'
 		}
 		return r
+	}
+	switch r {
+	case 'أ', 'إ', 'آ', 'ٱ':
+		return 'ا'
+	case 'ى':
+		return 'ي'
+	case 'ة':
+		return 'ه'
 	}
 	m := r
 	for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {

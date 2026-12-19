@@ -7,18 +7,21 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"gioui.org/io/event"
 	"gioui.org/io/key"
 	"gioui.org/io/pointer"
+	"gioui.org/io/system"
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/clip"
 	"gioui.org/unit"
 	"gioui.org/widget"
-	"gioui.org/widget/material"
+	"github.com/go-text/typesetting/bidi"
 
 	"github.com/chomosuke9/wazzapclients/internal/model"
+	"github.com/chomosuke9/wazzapclients/internal/textdirection"
 	"github.com/chomosuke9/wazzapclients/internal/ui/icon"
 )
 
@@ -1048,7 +1051,7 @@ func (u *UI) layoutComposerEditor(gtx C, hint string) D {
 		gtx.Constraints.Min.X = gtx.Constraints.Max.X
 		gtx.Constraints.Min.Y = 0
 		gtx.Constraints.Max.Y = gtx.Dp(140)
-		e := material.Editor(u.th, &u.conv.composer, hint)
+		e := u.editor(&u.conv.composer, hint)
 		e.TextSize = 16
 		e.Color = p.Text
 		e.HintColor = p.ComposerHint
@@ -1209,6 +1212,7 @@ func (u *UI) composerArea(gtx C, area image.Rectangle, edAt, edSize image.Point)
 // when p is above or below the text).
 func composerCaretAt(ed *widget.Editor, p, size image.Point) int {
 	n := ed.Len()
+	rtl := runeDirectionsRTL(ed.Text(), n)
 	y := min(max(p.Y, 0), max(0, size.Y-1))
 	best, bestD := n, -1
 	var rs []widget.Region
@@ -1219,7 +1223,11 @@ func composerCaretAt(ed *widget.Editor, p, size image.Point) int {
 			if y < b.Min.Y || y >= b.Max.Y {
 				continue
 			}
-			for j, x := range [2]int{b.Min.X, b.Max.X} {
+			edges := [2]int{b.Min.X, b.Max.X}
+			if i < len(rtl) && rtl[i] {
+				edges = [2]int{b.Max.X, b.Min.X}
+			}
+			for j, x := range edges {
 				if d := max(p.X-x, x-p.X); bestD < 0 || d < bestD {
 					best, bestD = i+j, d
 				}
@@ -1227,4 +1235,29 @@ func composerCaretAt(ed *widget.Editor, p, size image.Point) int {
 		}
 	}
 	return best
+}
+
+// runeDirectionsRTL reports, for each rune of s, whether its resolved UAX #9
+// BiDi direction is right-to-left.
+func runeDirectionsRTL(s string, n int) []bool {
+	out := make([]bool, n)
+	var bp bidi.Paragraph
+	off := 0
+	for _, para := range strings.Split(s, "\n") {
+		def := bidi.LeftToRight
+		if textdirection.ParagraphDirection(para, system.LTR) == system.RTL {
+			def = bidi.RightToLeft
+		}
+		runs := bp.SegmentString(para, def)
+		for i := range runs.NumRuns() {
+			r := runs.Run(i)
+			if !r.IsLeftToRight() {
+				for k := r.Start; k < r.End && off+k < n; k++ {
+					out[off+k] = true
+				}
+			}
+		}
+		off += utf8.RuneCountInString(para) + 1
+	}
+	return out
 }

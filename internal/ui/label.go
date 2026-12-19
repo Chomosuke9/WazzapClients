@@ -12,6 +12,7 @@ import (
 	"gioui.org/f32"
 	"gioui.org/font"
 	"gioui.org/io/semantic"
+	"gioui.org/io/system"
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/clip"
@@ -20,6 +21,8 @@ import (
 	"gioui.org/unit"
 	"gioui.org/widget/material"
 	"golang.org/x/image/math/fixed"
+
+	"github.com/chomosuke9/wazzapclients/internal/textdirection"
 )
 
 // bitmapHook may draw a bitmap glyph g itself at r (relative to its
@@ -70,7 +73,7 @@ func (l hookLabel) Layout(gtx C, lt *text.Shaper, font font.Font, size unit.Sp, 
 	cs := gtx.Constraints
 	textSize := fixed.I(gtx.Sp(size))
 	lineHeight := fixed.I(gtx.Sp(l.LineHeight))
-	lt.LayoutString(text.Parameters{
+	params := text.Parameters{
 		Font:            font,
 		PxPerEm:         textSize,
 		MaxLines:        l.MaxLines,
@@ -82,7 +85,18 @@ func (l hookLabel) Layout(gtx C, lt *text.Shaper, font font.Font, size unit.Sp, 
 		Locale:          gtx.Locale,
 		LineHeight:      lineHeight,
 		LineHeightScale: l.LineHeightScale,
-	}, txt)
+		AutoDirection:   l.MaxLines != 1,
+	}
+	if l.MaxLines == 1 {
+		params.Locale = textdirection.ForText(gtx.Locale, txt)
+		// Single-line Start labels in LTR UI rows (chat names, previews,
+		// headers, buttons) shape and truncate RTL text naturally while
+		// staying anchored next to their leading avatar/icon.
+		if l.Alignment == text.Start && params.Locale.Direction == system.RTL {
+			params.MinWidth = 0
+		}
+	}
+	lt.LayoutString(params, txt)
 	m := op.Record(gtx.Ops)
 	viewport := image.Rectangle{Max: cs.Max}
 	it := labelIterator{

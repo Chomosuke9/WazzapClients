@@ -264,7 +264,8 @@ func personTint(id, name string) int {
 	return int(h.Sum32() % 10)
 }
 
-// Typeface prefers Segoe UI (what WhatsApp Desktop uses on Windows), color
+// Typeface prefers Tajawal for Arabic (whose cmap only advertises Arabic
+// code points), Segoe UI (what WhatsApp Desktop uses on Windows), color
 // emoji from Noto, then the bundled Roboto, common system UI fonts and the
 // bundled Go fonts.
 //
@@ -273,7 +274,7 @@ func personTint(id, name string) int {
 // separate files that each cost ~40 MB of heap once loaded (the whole
 // glyph table is parsed), so a bold name plus a regular message would load
 // two of them.
-const typeface font.Typeface = "Segoe UI, " + emojiTypeface + ", Segoe UI Symbol, MS Gothic, Cambria Math, Roboto, Helvetica Neue, Noto Sans, sans-serif, Go"
+const typeface font.Typeface = arabicTypeface + ", Segoe UI, " + emojiTypeface + ", Segoe UI Symbol, MS Gothic, Cambria Math, Roboto, Helvetica Neue, Noto Sans, sans-serif, Go"
 
 // newShaper returns a shaper of the bundled fonts and the system's.
 func newShaper() *text.Shaper { return text.NewShaper(text.WithCollection(bundledFonts())) }

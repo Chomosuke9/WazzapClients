@@ -10,7 +10,6 @@ import (
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/widget"
-	"gioui.org/widget/material"
 
 	"github.com/chomosuke9/wazzapclients/internal/model"
 	"github.com/chomosuke9/wazzapclients/internal/ui/styledtext"
@@ -387,7 +386,7 @@ func (u *UI) floatingField(gtx C, ed *widget.Editor, label, hint string) D {
 	eg.Constraints = layout.Exact(image.Pt(w-gtx.Dp(36), h))
 	vcenter(eg, h, func(gtx C) D {
 		gtx.Constraints.Min.X = gtx.Constraints.Max.X
-		e := material.Editor(u.th, ed, "")
+		e := u.editor(ed, "")
 		if float {
 			e.Hint = hint
 		} else {

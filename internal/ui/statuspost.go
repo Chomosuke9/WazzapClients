@@ -11,7 +11,6 @@ import (
 	"gioui.org/text"
 	"gioui.org/unit"
 	"gioui.org/widget"
-	"gioui.org/widget/material"
 
 	"github.com/chomosuke9/wazzapclients/internal/filepick"
 	"github.com/chomosuke9/wazzapclients/internal/model"
@@ -250,7 +249,7 @@ func (u *UI) layoutStatusText(gtx C) {
 	w := min(sz.X-2*gtx.Dp(80), gtx.Dp(720))
 	box := record(gtx, func(gtx C) D {
 		gtx.Constraints = layout.Constraints{Min: image.Pt(w, 0), Max: image.Pt(w, max(0, sz.Y-gtx.Dp(200)))}
-		ed := material.Editor(u.th, &s.ed, "Type a status")
+		ed := u.editor(&s.ed, "Type a status")
 		ed.TextSize = statusTextSize(n)
 		ed.Color = white
 		ed.HintColor = argb(0xffffff, 0xb0)

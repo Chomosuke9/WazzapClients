@@ -110,7 +110,8 @@ func (u *UI) layoutPinnedBanner(gtx C, m *model.Message) D {
 					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 						layout.Rigid(iconW(icPin, 20, p.TextSecondary)),
 						layout.Rigid(layout.Spacer{Width: 16}.Layout),
-						layout.Rigid(u.label(14.5, who+": ", p.TextSecondary, labelOpts{weight: font.Medium, maxLines: 1}).Layout),
+						layout.Rigid(u.label(14.5, who, p.TextSecondary, labelOpts{weight: font.Medium, maxLines: 1}).Layout),
+						layout.Rigid(u.label(14.5, ": ", p.TextSecondary, labelOpts{weight: font.Medium, maxLines: 1}).Layout),
 						layout.Flexed(1, u.label(14.5, firstLine(txt), p.TextSecondary, labelOpts{maxLines: 1}).Layout),
 					)
 				})

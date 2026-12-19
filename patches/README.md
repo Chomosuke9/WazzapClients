@@ -85,6 +85,15 @@ What `gio.patch` does (marked `WazzapClients patch`):
 - `widget/editor.go`: Ctrl+Backspace and Ctrl+Delete delete a word. Where
   the shortcut modifier is also the one that moves by words (Ctrl, anywhere
   but macOS) the editor took them for a shortcut and did nothing.
+- Arabic and RTL text rendering and editing (`text/gotext.go`, `text/shaper.go`,
+  `widget/index.go`, `widget/text.go`, `widget/editor.go`): `shaperImpl.Shape`
+  adds `g.Offset.X` instead of subtracting it (matching `Bitmaps` and HarfBuzz
+  GPOS anchor coordinates, so Arabic diacritics stay centered over their base
+  letters); `text.Parameters.AutoDirection` and `widget.Editor.AutoDirection`
+  resolve each paragraph's base direction per UAX #9 rules P2-P3 while keeping
+  the caret's arrow navigation matched to the active paragraph; and
+  `glyphIndex.closestToLineCol`/`closestToXY` use `line.xOff` as the visual end
+  of an RTL line so multi-line RTL selection and End-of-line work accurately.
 - Linux desktop integration (`app/`), for `internal/desktop`:
   `SetDropHandler` hears of files dragged from another program over a
   window and dropped on it, on Wayland (`os_wayland.go`: the data device's

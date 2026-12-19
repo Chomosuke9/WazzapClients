@@ -9,7 +9,6 @@ import (
 	"gioui.org/layout"
 	"gioui.org/text"
 	"gioui.org/widget"
-	"gioui.org/widget/material"
 
 	"github.com/chomosuke9/wazzapclients/internal/model"
 )
@@ -298,7 +297,7 @@ func (u *UI) settingsSearch(gtx C) D {
 						layout.Rigid(iconW(icSearch, 24, p.TextSecondary)),
 						layout.Rigid(layout.Spacer{Width: 14}.Layout),
 						layout.Flexed(1, func(gtx C) D {
-							ed := material.Editor(u.th, e, "Search")
+							ed := u.editor(e, "Search")
 							ed.TextSize = 16.5
 							ed.Color = p.Text
 							ed.HintColor = p.TextSecondary

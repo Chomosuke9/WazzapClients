@@ -12,7 +12,6 @@ import (
 	"gioui.org/op/clip"
 	"gioui.org/text"
 	"gioui.org/widget"
-	"gioui.org/widget/material"
 
 	"github.com/chomosuke9/wazzapclients/internal/model"
 	"github.com/chomosuke9/wazzapclients/internal/ui/icon"
@@ -932,7 +931,7 @@ func (u *UI) searchField(gtx C, ed *widget.Editor, hint string) D {
 					layout.Rigid(iconW(icSearch, 20, p.TextSecondary)),
 					layout.Rigid(layout.Spacer{Width: 12}.Layout),
 					layout.Flexed(1, func(gtx C) D {
-						e := material.Editor(u.th, ed, hint)
+						e := u.editor(ed, hint)
 						e.TextSize = 15
 						e.Color = p.Text
 						e.HintColor = p.TextSecondary

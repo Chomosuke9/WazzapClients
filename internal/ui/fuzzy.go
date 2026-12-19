@@ -67,9 +67,12 @@ func memberSub(m model.Member) string {
 }
 
 func foldRunes(s string) []rune {
-	rs := []rune(s)
-	for i, r := range rs {
-		rs[i] = model.FoldRune(r)
+	rs := make([]rune, 0, len(s))
+	for _, r := range s {
+		if model.IsArabicSearchIgnored(r) {
+			continue
+		}
+		rs = append(rs, model.FoldRune(r))
 	}
 	return rs
 }

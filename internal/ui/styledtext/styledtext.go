@@ -1,4 +1,6 @@
-// Copied from gioui.org/x/styledtext v0.10.3 (SPDX-License-Identifier: Unlicense OR MIT).
+// Copied from gioui.org/x/styledtext v0.10.3 (SPDX-License-Identifier: Unlicense OR MIT)
+// and extended with UAX #9 per-paragraph BiDi segmentation, L1/L2 visual line
+// reordering across styled spans, RTL caret tracking and bitmap emoji hooks.
 
 // Package styledtext provides rendering of text containing multiple fonts and styles.
 package styledtext
@@ -6,15 +8,20 @@ package styledtext
 import (
 	"image"
 	"image/color"
+	"strings"
 	"unicode/utf8"
 
 	"gioui.org/font"
+	"gioui.org/io/system"
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/paint"
 	"gioui.org/text"
 	"gioui.org/unit"
+	"github.com/go-text/typesetting/bidi"
 	"golang.org/x/image/math/fixed"
+
+	"github.com/chomosuke9/wazzapclients/internal/textdirection"
 )
 
 // SpanStyle describes the appearance of a span of styled text.
@@ -34,12 +41,19 @@ type Caret struct {
 	Rune int
 	// X is the caret's position on its line, which spans Top to Bottom.
 	X, Top, Bottom int
+	// TowardOrigin reports that the text at this boundary flows right to left.
+	TowardOrigin bool
+	// Run identifies the visual BiDi run on this line; selection rectangles
+	// never bridge across carets with different Run values.
+	Run int
 }
 
-// spanShape describes the text shaping of a single span.
+// spanShape describes the text shaping of a single span segment on a line.
 type spanShape struct {
+	span   SpanStyle
+	level  bidi.Level
 	offset image.Point
-	carets []Caret // relative to the shape, with Rune relative to the span
+	carets []Caret // relative to the shape, with Rune relative to the whole TextStyle
 	call   op.CallOp
 	size   image.Point
 	ascent int
@@ -62,7 +76,7 @@ const (
 	// WrapWords implements behavior like [gioui.org/text/.WrapWords]. This is the default,
 	// as it prevents words from being split across lines.
 	WrapWords WrapPolicy = iota
-	// WrapWords implements behavior like [gioui.org/text/.WrapGraphemes]. This often gives
+	// WrapGraphemes implements behavior like [gioui.org/text/.WrapGraphemes]. This often gives
 	// unpleasant results, as it will choose to split words across lines whenever it can. Some
 	// use-cases may still want this, however.
 	WrapGraphemes
@@ -88,8 +102,8 @@ type TextStyle struct {
 	// LineHeightScale applies a scaling factor to the LineHeight. If zero, a
 	// sensible default will be used.
 	LineHeightScale float32
-	// Carets, if set, receives the position of every cluster boundary,
-	// line by line from the top (left to right text only).
+	// Carets, if set, receives the position of every cluster boundary in
+	// logical text order. X positions may decrease in right-to-left text.
 	Carets *[]Caret
 	// Hidden lays the text out without painting it. spanFn still gets
 	// each span's place (privacy mode draws bars there).
@@ -121,31 +135,33 @@ type spanResults struct {
 	endedWithNewline bool
 }
 
-func (t TextStyle) iterateSpan(gtx layout.Context, maxWidth int, span SpanStyle, truncate bool, policy text.WrapPolicy) (op.CallOp, textIterator) {
+func (t TextStyle) iterateSpan(gtx layout.Context, maxWidth int, span SpanStyle, truncate bool, policy text.WrapPolicy, disableSpaceTrim bool) (op.CallOp, textIterator) {
 	var glyphs [32]text.Glyph
 	maxLines := 0
 	if truncate {
 		maxLines = 1
 	}
 	lineHeight := fixed.I(gtx.Sp(t.LineHeight))
-	// shape the text of the current span
+	// Shape the text of the current span.
 	macro := op.Record(gtx.Ops)
 	t.Shaper.LayoutString(text.Parameters{
-		Font:            span.Font,
-		PxPerEm:         fixed.I(gtx.Sp(span.Size)),
-		MaxLines:        maxLines,
-		MaxWidth:        maxWidth,
-		Truncator:       "\u200b", // Unicode zero-width space.
-		Locale:          gtx.Locale,
-		WrapPolicy:      policy,
-		LineHeight:      lineHeight,
-		LineHeightScale: t.LineHeightScale,
+		Font:             span.Font,
+		PxPerEm:          fixed.I(gtx.Sp(span.Size)),
+		MaxLines:         maxLines,
+		MaxWidth:         maxWidth,
+		Truncator:        "\u200b", // Unicode zero-width space.
+		Locale:           gtx.Locale,
+		WrapPolicy:       policy,
+		LineHeight:       lineHeight,
+		LineHeightScale:  t.LineHeightScale,
+		DisableSpaceTrim: disableSpaceTrim,
 	}, span.Content)
 	ti := textIterator{
-		viewport: image.Rectangle{Max: gtx.Constraints.Max},
-		maxLines: 1,
-		color:    span.Color,
-		bitmap:   t.Bitmap,
+		viewport:        image.Rectangle{Max: gtx.Constraints.Max},
+		maxLines:        1,
+		color:           span.Color,
+		syntheticItalic: span.Font.Style == font.Italic && hasArabicRune(span.Content),
+		bitmap:          t.Bitmap,
 	}
 	if t.Carets != nil {
 		ti.carets = []Caret{{}}
@@ -161,19 +177,22 @@ func (t TextStyle) iterateSpan(gtx layout.Context, maxWidth int, span SpanStyle,
 	return macro.Stop(), ti
 }
 
-func (t TextStyle) layoutSpan(gtx layout.Context, maxWidth int, span SpanStyle, lineEmpty bool) spanResults {
-	call, ti := t.iterateSpan(gtx, maxWidth, span, true, t.WrapPolicy.textPolicy())
+func (t TextStyle) layoutSpan(gtx layout.Context, maxWidth int, span SpanStyle, lineEmpty, keepTrailingSpace bool) spanResults {
+	call, ti := t.iterateSpan(gtx, maxWidth, span, true, t.WrapPolicy.textPolicy(), keepTrailingSpace)
 	runesDisplayed := ti.runes
-	multiLine := runesDisplayed < utf8.RuneCountInString(span.Content)
+	totalRunes := utf8.RuneCountInString(span.Content)
+	multiLine := runesDisplayed < totalRunes
 	endedWithNewline := ti.hasNewline
+	if multiLine && keepTrailingSpace {
+		// Re-shape with trailing-space trim so a wrapped line does not carry
+		// a trailing break space into its width.
+		call, ti = t.iterateSpan(gtx, maxWidth, span, true, t.WrapPolicy.textPolicy(), false)
+		runesDisplayed = ti.runes
+		multiLine = runesDisplayed < totalRunes
+		endedWithNewline = ti.hasNewline
+	}
 	if multiLine {
-		// Skip runesDisplayed runes (not bytes: multi-byte text, like
-		// CJK, would otherwise stop early and miss a hard newline).
-		var i int
-		for n := 0; n < runesDisplayed && i < len(span.Content); n++ {
-			_, sz := utf8.DecodeRuneInString(span.Content[i:])
-			i += sz
-		}
+		i := byteOffset(span.Content, runesDisplayed)
 		firstTruncatedRune, _ := utf8.DecodeRuneInString(span.Content[i:])
 		if firstTruncatedRune == '\n' {
 			endedWithNewline = true
@@ -182,19 +201,17 @@ func (t TextStyle) layoutSpan(gtx layout.Context, maxWidth int, span SpanStyle, 
 			// The next word doesn't fit on the line. After other text, it
 			// moves to the next line. On a line of its own, it is wider
 			// than any line, so it breaks between graphemes (like CSS's
-			// overflow-wrap: break-word). Upstream laid the rest of the
-			// paragraph out here, untruncated: its lines all painted, but
-			// counted as one, so the text overflowed below its box.
+			// overflow-wrap: break-word).
 			if !lineEmpty {
 				return spanResults{call: call, width: maxWidth + 1, runes: 0, multiLine: true}
 			}
-			call, ti = t.iterateSpan(gtx, maxWidth, span, true, text.WrapGraphemes)
+			call, ti = t.iterateSpan(gtx, maxWidth, span, true, text.WrapGraphemes, false)
 			if ti.runes == 0 {
 				// Not even one grapheme fits: show it anyway, overflowing.
-				call, ti = t.iterateSpan(gtx, 1<<20, span, true, text.WrapGraphemes)
+				call, ti = t.iterateSpan(gtx, 1<<20, span, true, text.WrapGraphemes, false)
 			}
 			runesDisplayed = ti.runes
-			multiLine = runesDisplayed < utf8.RuneCountInString(span.Content)
+			multiLine = runesDisplayed < totalRunes
 			endedWithNewline = ti.hasNewline
 			if multiLine {
 				r, _ := utf8.DecodeRuneInString(span.Content[byteOffset(span.Content, runesDisplayed):])
@@ -217,6 +234,20 @@ func (t TextStyle) layoutSpan(gtx layout.Context, maxWidth int, span SpanStyle, 
 	}
 }
 
+type bidiSpan struct {
+	span  SpanStyle
+	level bidi.Level
+}
+
+type laidOutLine struct {
+	segs      []spanShape // in logical order; each has its visual offset.X set
+	dir       system.TextDirection
+	width     int
+	height    int
+	ascent    int
+	emptyRune int // runeOff when len(segs) == 0
+}
+
 // Layout renders the TextStyle.
 //
 // The spanFn function, if not nil, gets called for each span after it has been
@@ -228,181 +259,405 @@ func (t TextStyle) layoutSpan(gtx layout.Context, maxWidth int, span SpanStyle, 
 // the span's index in TextStyle.Styles. The function may get called multiple
 // times with the same index if a span has to be broken across multiple lines.
 func (t TextStyle) Layout(gtx layout.Context, spanFn func(gtx layout.Context, idx int, dims layout.Dimensions)) layout.Dimensions {
-	spans := make([]SpanStyle, len(t.Styles))
-	copy(spans, t.Styles)
-	for i := range spans {
-		spans[i].idx = i
+	if len(t.Styles) == 0 {
+		return layout.Dimensions{Size: gtx.Constraints.Constrain(image.Point{})}
 	}
 
-	// Compute the effective line height following the same logic as
-	// text.Shaper.layoutParagraph: use LineHeight if set, otherwise
-	// fall back to the largest span size, then scale by LineHeightScale
-	// (defaulting to 1.2 if zero).
 	lineHeightScale := t.LineHeightScale
 	lineHeightPx := gtx.Sp(t.LineHeight)
 	if lineHeightScale == 0 {
 		lineHeightScale = 1.2
 	}
 
+	// Split styles into logical paragraphs separated by '\n', preserving
+	// each span's original index and rune offset.
+	paragraphs := splitParagraphs(t.Styles)
+
 	var (
-		lineDims       image.Point
-		lineAscent     int
-		overallSize    image.Point
-		lineShapes     []spanShape
-		lineStartIndex int
-		lineCarets     []Caret
+		lines       []laidOutLine
+		overallSize image.Point
+		bidiPara    bidi.Paragraph
 	)
-	if t.Carets != nil {
-		n := 0
-		for i := range spans {
-			spans[i].runeOff = n
-			n += utf8.RuneCountInString(spans[i].Content)
+
+	for _, para := range paragraphs {
+		paraText := para.text()
+		paraDir := textdirection.ParagraphDirection(paraText, gtx.Locale.Direction)
+		baseLevel := bidi.Level(0)
+		defBidi := bidi.LeftToRight
+		if paraDir == system.RTL {
+			baseLevel = 1
+			defBidi = bidi.RightToLeft
 		}
-	}
 
-	for i := 0; i < len(spans); i++ {
-		// grab the next span
-		span := spans[i]
-
-		// constrain the width of the line to the remaining space
-		maxWidth := gtx.Constraints.Max.X - lineDims.X
-
-		res := t.layoutSpan(gtx, maxWidth, span, lineDims.X == 0)
-
-		// forceToNextLine handles the case in which the first segment of the new span does not fit
-		// AND there is already content on the current line. If there is no content on the line,
-		// we should display the content that doesn't fit anyway, as it won't fit on the next
-		// line either.
-		forceToNextLine := lineDims.X > 0 && res.width > maxWidth
-
-		if !forceToNextLine {
-			for _, c := range res.carets {
-				c.X += lineDims.X
-				c.Rune += span.runeOff
-				lineCarets = append(lineCarets, c)
+		if paraText == "" {
+			h := lineHeightPx
+			if h == 0 && len(para.spans) > 0 {
+				h = gtx.Sp(para.spans[0].Size)
 			}
-			// store the text shaping results for the line
-			lineShapes = append(lineShapes, spanShape{
-				offset: image.Point{X: lineDims.X},
-				size:   image.Point{X: res.width, Y: res.height},
-				call:   res.call,
-				ascent: res.ascent,
+			h = int(float32(h) * lineHeightScale)
+			lines = append(lines, laidOutLine{
+				dir:       paraDir,
+				height:    h,
+				emptyRune: para.runeOff,
 			})
-			// update the dimensions of the current line
-			lineDims.X += res.width
-			if lineDims.Y < res.height {
-				lineDims.Y = res.height
-			}
-			if lineAscent < res.ascent {
-				lineAscent = res.ascent
-			}
-
-			// update the width of the overall text
-			if overallSize.X < lineDims.X {
-				overallSize.X = lineDims.X
-			}
-
+			overallSize.Y += h
+			continue
 		}
 
-		// if we are breaking the current span across lines or we are on the
-		// last span, lay out all of the spans for the line.
-		if res.multiLine || res.endedWithNewline || i == len(spans)-1 || forceToNextLine {
-			lineMacro := op.Record(gtx.Ops)
-			for i, shape := range lineShapes {
-				// lay out this span
-				span = spans[i+lineStartIndex]
-				// Align the spans' baselines, not their tops, so a span
-				// in another font (monospace) doesn't sit higher.
-				shape.offset.Y = overallSize.Y + lineAscent - shape.ascent
-				if !t.Hidden {
-					span.Layout(gtx, shape)
-				}
+		// Segment the entire paragraph under UAX #9 so embedded runs,
+		// numbers, URLs and punctuation resolve in full paragraph context.
+		bSpans := splitParagraphByBidi(&bidiPara, para.spans, paraText, defBidi, baseLevel)
 
-				if spanFn == nil {
-					continue
-				}
-				offStack := op.Offset(shape.offset).Push(gtx.Ops)
-				fnGtx := gtx
-				fnGtx.Constraints.Min = image.Point{}
-				fnGtx.Constraints.Max = shape.size
-				spanFn(fnGtx, span.idx, layout.Dimensions{Size: shape.size, Baseline: shape.ascent})
-				offStack.Pop()
+		var (
+			lineDims   image.Point
+			lineAscent int
+			lineSegs   []spanShape
+		)
+		flushLine := func() {
+			if len(lineSegs) == 0 {
+				return
 			}
-			lineCall := lineMacro.Stop()
-
-			// Compute padding to align line. If the line is longer than can be displayed then padding is implicitly
-			// limited to zero.
-			finalShape := lineShapes[len(lineShapes)-1]
-			lineWidth := finalShape.offset.X + finalShape.size.X
-			var pad int
-			if lineWidth < gtx.Constraints.Max.X {
-				switch t.Alignment {
-				case text.Start:
-					pad = 0
-				case text.Middle:
-					pad = (gtx.Constraints.Max.X - lineWidth) / 2
-				case text.End:
-					pad = gtx.Constraints.Max.X - lineWidth
-				}
+			lineWidth := assignVisualOffsets(lineSegs, baseLevel)
+			if overallSize.X < lineWidth {
+				overallSize.X = lineWidth
 			}
-
-			stack := op.Offset(image.Pt(pad, 0)).Push(gtx.Ops)
-			lineCall.Add(gtx.Ops)
-			stack.Pop()
-
-			// reset line shaping data and update overall vertical dimensions
-			lineShapes = lineShapes[:0]
-			// When we have lineHeight set, use it as the line height.
-			// Otherwise, use the largest span size, then scale by LineHeightScale.
-			effectiveLineHeight := lineDims.Y
+			effH := lineDims.Y
 			if t.LineHeight != 0 {
-				effectiveLineHeight = lineHeightPx
+				effH = lineHeightPx
 			}
-			effectiveLineHeight = int(float32(effectiveLineHeight) * lineHeightScale)
-			if t.Carets != nil {
-				for _, c := range lineCarets {
-					c.X += pad
-					c.Top, c.Bottom = overallSize.Y, overallSize.Y+effectiveLineHeight
-					*t.Carets = append(*t.Carets, c)
-				}
-				lineCarets = lineCarets[:0]
-			}
-			overallSize.Y += effectiveLineHeight
+			effH = int(float32(effH) * lineHeightScale)
+			lines = append(lines, laidOutLine{
+				segs:   append([]spanShape(nil), lineSegs...),
+				dir:    paraDir,
+				width:  lineWidth,
+				height: effH,
+				ascent: lineAscent,
+			})
+			overallSize.Y += effH
+			lineSegs = lineSegs[:0]
 			lineDims = image.Point{}
 			lineAscent = 0
 		}
 
-		// if the current span breaks across lines
-		if res.multiLine && !forceToNextLine {
-			// mark where the next line to be laid out starts
-			lineStartIndex = i + 1
+		for i := 0; i < len(bSpans); i++ {
+			bs := bSpans[i]
+			if bs.span.Content == "" {
+				continue
+			}
+			maxWidth := gtx.Constraints.Max.X - lineDims.X
+			segGtx := gtx
+			if bs.level%2 != 0 {
+				segGtx.Locale.Direction = system.RTL
+			} else {
+				segGtx.Locale.Direction = system.LTR
+			}
+			keepSpace := i < len(bSpans)-1 && strings.HasSuffix(bs.span.Content, " ")
+			res := t.layoutSpan(segGtx, maxWidth, bs.span, lineDims.X == 0, keepSpace)
 
-			// ensure the spans slice has room for another span
-			spans = append(spans, SpanStyle{})
-			// shift existing spans further
-			for k := len(spans) - 1; k > i+1; k-- {
-				spans[k] = spans[k-1]
+			forceToNextLine := lineDims.X > 0 && res.width > maxWidth
+			if !forceToNextLine {
+				segSpan := bs.span
+				if res.multiLine {
+					segSpan.Content = bs.span.Content[:byteOffset(bs.span.Content, res.runes)]
+				}
+				var carets []Caret
+				if t.Carets != nil {
+					carets = make([]Caret, len(res.carets))
+					for k, c := range res.carets {
+						c.Rune += segSpan.runeOff
+						carets[k] = c
+					}
+				}
+				lineSegs = append(lineSegs, spanShape{
+					span:   segSpan,
+					level:  bs.level,
+					carets: carets,
+					call:   res.call,
+					size:   image.Point{X: res.width, Y: res.height},
+					ascent: res.ascent,
+				})
+				lineDims.X += res.width
+				if lineDims.Y < res.height {
+					lineDims.Y = res.height
+				}
+				if lineAscent < res.ascent {
+					lineAscent = res.ascent
+				}
 			}
-			// synthesize and insert a new span
-			byteLen := 0
-			for i := 0; i < res.runes; i++ {
-				_, n := utf8.DecodeRuneInString(span.Content[byteLen:])
-				byteLen += n
+
+			if res.multiLine || res.endedWithNewline || i == len(bSpans)-1 || forceToNextLine {
+				flushLine()
 			}
-			span.Content = span.Content[byteLen:]
-			span.runeOff += res.runes
-			spans[i+1] = span
-		} else if forceToNextLine {
-			// mark where the next line to be laid out starts
-			lineStartIndex = i
-			i--
-		} else if res.endedWithNewline {
-			// mark where the next line to be laid out starts
-			lineStartIndex = i + 1
+
+			if res.multiLine && !forceToNextLine {
+				rem := bs
+				byteLen := byteOffset(bs.span.Content, res.runes)
+				rem.span.Content = bs.span.Content[byteLen:]
+				rem.span.runeOff += res.runes
+				if rem.span.Content != "" {
+					bSpans = append(bSpans, bidiSpan{})
+					copy(bSpans[i+2:], bSpans[i+1:])
+					bSpans[i+1] = rem
+				}
+			} else if forceToNextLine {
+				i--
+			}
 		}
+		flushLine()
+	}
+
+	// Pass 2: align each line within max(Min.X, widestLine) (matching Gio's
+	// text.Shaper), paint segments, invoke spanFn and record logical carets.
+	alignWidth := overallSize.X
+	if gtx.Constraints.Min.X > alignWidth {
+		alignWidth = gtx.Constraints.Min.X
+	}
+
+	y := 0
+	runBase := 0
+	for _, ln := range lines {
+		var pad int
+		if ln.width < alignWidth {
+			pad = t.Alignment.Align(ln.dir, fixed.I(ln.width), alignWidth).Round()
+		}
+		if len(ln.segs) == 0 {
+			if t.Carets != nil {
+				*t.Carets = append(*t.Carets, Caret{
+					Rune:         ln.emptyRune,
+					X:            pad,
+					Top:          y,
+					Bottom:       y + ln.height,
+					TowardOrigin: ln.dir == system.RTL,
+					Run:          runBase,
+				})
+				runBase++
+			}
+			y += ln.height
+			continue
+		}
+		for _, seg := range ln.segs {
+			seg.offset.X += pad
+			seg.offset.Y = y + ln.ascent - seg.ascent
+			if !t.Hidden {
+				seg.span.Layout(gtx, seg)
+			}
+			if spanFn != nil {
+				offStack := op.Offset(seg.offset).Push(gtx.Ops)
+				fnGtx := gtx
+				fnGtx.Constraints.Min = image.Point{}
+				fnGtx.Constraints.Max = seg.size
+				spanFn(fnGtx, seg.span.idx, layout.Dimensions{Size: seg.size, Baseline: seg.ascent})
+				offStack.Pop()
+			}
+			if t.Carets != nil {
+				maxRun := 0
+				for _, c := range seg.carets {
+					if c.Run > maxRun {
+						maxRun = c.Run
+					}
+					c.X += seg.offset.X
+					c.Top, c.Bottom = y, y+ln.height
+					c.Run += runBase
+					*t.Carets = append(*t.Carets, c)
+				}
+				runBase += maxRun + 1
+			}
+		}
+		y += ln.height
 	}
 
 	return layout.Dimensions{Size: gtx.Constraints.Constrain(overallSize)}
+}
+
+type paragraph struct {
+	spans   []SpanStyle
+	runeOff int
+}
+
+func (p paragraph) text() string {
+	if len(p.spans) == 1 {
+		return p.spans[0].Content
+	}
+	var b strings.Builder
+	for _, s := range p.spans {
+		b.WriteString(s.Content)
+	}
+	return b.String()
+}
+
+// splitParagraphs splits styles into logical paragraphs separated by '\n',
+// setting each span's idx and runeOff.
+func splitParagraphs(styles []SpanStyle) []paragraph {
+	var out []paragraph
+	cur := paragraph{runeOff: 0}
+	runeOff := 0
+	for idx, s := range styles {
+		s.idx = idx
+		rest := s.Content
+		for {
+			nl := strings.IndexByte(rest, '\n')
+			if nl < 0 {
+				if rest != "" || len(cur.spans) == 0 {
+					part := s
+					part.Content = rest
+					part.runeOff = runeOff
+					cur.spans = append(cur.spans, part)
+					runeOff += utf8.RuneCountInString(rest)
+				}
+				break
+			}
+			before := rest[:nl]
+			if before != "" || len(cur.spans) == 0 {
+				part := s
+				part.Content = before
+				part.runeOff = runeOff
+				cur.spans = append(cur.spans, part)
+				runeOff += utf8.RuneCountInString(before)
+			}
+			out = append(out, cur)
+			runeOff++ // account for '\n'
+			cur = paragraph{runeOff: runeOff}
+			rest = rest[nl+1:]
+		}
+	}
+	if len(cur.spans) > 0 || len(out) == 0 {
+		out = append(out, cur)
+	}
+	return out
+}
+
+// splitParagraphByBidi splits paragraph spans along UAX #9 BiDi run boundaries
+// computed over the full concatenated paragraph text.
+func splitParagraphByBidi(p *bidi.Paragraph, spans []SpanStyle, paraText string, def bidi.Direction, baseLevel bidi.Level) []bidiSpan {
+	runs := p.SegmentString(paraText, def)
+	nRuns := runs.NumRuns()
+	if nRuns <= 1 {
+		lvl := baseLevel
+		if nRuns == 1 {
+			lvl = runs.Run(0).Level
+		}
+		out := make([]bidiSpan, 0, len(spans))
+		for _, s := range spans {
+			if s.Content != "" {
+				out = append(out, bidiSpan{span: s, level: lvl})
+			}
+		}
+		return out
+	}
+
+	var out []bidiSpan
+	runIdx := 0
+	curRun := runs.Run(0)
+	paraRune := 0
+
+	for _, s := range spans {
+		if s.Content == "" {
+			continue
+		}
+		spanRunes := utf8.RuneCountInString(s.Content)
+		spanEnd := paraRune + spanRunes
+		consumed := 0
+		bytePos := 0
+		for consumed < spanRunes {
+			for runIdx < nRuns && curRun.End <= paraRune+consumed {
+				runIdx++
+				if runIdx < nRuns {
+					curRun = runs.Run(runIdx)
+				}
+			}
+			lvl := baseLevel
+			chunkEnd := spanEnd
+			if runIdx < nRuns {
+				lvl = curRun.Level
+				if curRun.End < chunkEnd {
+					chunkEnd = curRun.End
+				}
+			}
+			take := chunkEnd - (paraRune + consumed)
+			if take <= 0 {
+				break
+			}
+			advBytes := byteOffset(s.Content[bytePos:], take)
+			part := s
+			part.Content = s.Content[bytePos : bytePos+advBytes]
+			part.runeOff = s.runeOff + consumed
+			out = append(out, bidiSpan{span: part, level: lvl})
+			bytePos += advBytes
+			consumed += take
+		}
+		paraRune = spanEnd
+	}
+	return out
+}
+
+// assignVisualOffsets reorders segs visually according to UAX #9 rules L1 and
+// L2, assigns each segment's visual offset.X from left to right, and returns
+// the total line width. segs itself remains in logical order.
+func assignVisualOffsets(segs []spanShape, baseLevel bidi.Level) int {
+	n := len(segs)
+	if n == 0 {
+		return 0
+	}
+	levels := make([]bidi.Level, n)
+	order := make([]int, n)
+	for i := range segs {
+		levels[i] = segs[i].level
+		order[i] = i
+	}
+	// UAX #9 Rule L1: trailing whitespace segments reset to paragraph level.
+	for i := n - 1; i >= 0; i-- {
+		if strings.TrimSpace(segs[i].span.Content) != "" {
+			break
+		}
+		levels[i] = baseLevel
+	}
+	// UAX #9 Rule L2: reverse contiguous sequences of level >= L from max
+	// down to the lowest odd level present.
+	var maxLvl bidi.Level
+	minOdd := bidi.Level(127)
+	for _, l := range levels {
+		if l > maxLvl {
+			maxLvl = l
+		}
+		if l%2 == 1 && l < minOdd {
+			minOdd = l
+		}
+	}
+	for L := maxLvl; L >= minOdd && L > 0; L-- {
+		for i := 0; i < n; {
+			if levels[order[i]] < L {
+				i++
+				continue
+			}
+			j := i + 1
+			for j < n && levels[order[j]] >= L {
+				j++
+			}
+			for a, b := i, j-1; a < b; a, b = a+1, b-1 {
+				order[a], order[b] = order[b], order[a]
+			}
+			i = j
+		}
+	}
+	x := 0
+	for _, idx := range order {
+		segs[idx].offset.X = x
+		x += segs[idx].size.X
+	}
+	return x
+}
+
+func hasArabicRune(s string) bool {
+	for _, r := range s {
+		if (r >= 0x0600 && r <= 0x06FF) ||
+			(r >= 0x0750 && r <= 0x077F) ||
+			(r >= 0x0870 && r <= 0x08FF) ||
+			(r >= 0xFB50 && r <= 0xFDFF) ||
+			(r >= 0xFE70 && r <= 0xFEFE) {
+			return true
+		}
+	}
+	return false
 }
 
 // byteOffset returns the byte offset of the n-th rune of s.

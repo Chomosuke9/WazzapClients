@@ -167,6 +167,13 @@ type labelOpts struct {
 	italic   bool
 }
 
+// editor returns a material.EditorStyle with per-paragraph automatic BiDi
+// direction enabled so Arabic/RTL text aligns and navigates naturally.
+func (u *UI) editor(ed *widget.Editor, hint string) material.EditorStyle {
+	ed.AutoDirection = true
+	return material.Editor(u.th, ed, hint)
+}
+
 // label is a label of txt. Privacy mode hides it where u.secret says
 // (privacy.go).
 func (u *UI) label(size unit.Sp, txt string, col color.NRGBA, o ...labelOpts) labelStyle {
