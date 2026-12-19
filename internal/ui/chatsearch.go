@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"gioui.org/font"
+	"gioui.org/io/system"
 	"gioui.org/layout"
 	"gioui.org/op/clip"
 	"gioui.org/text"
@@ -13,6 +14,7 @@ import (
 	"gioui.org/widget"
 
 	"github.com/chomosuke9/wazzapclients/internal/model"
+	"github.com/chomosuke9/wazzapclients/internal/textdirection"
 	"github.com/chomosuke9/wazzapclients/internal/ui/styledtext"
 )
 
@@ -227,12 +229,9 @@ func (u *UI) searchResultText(gtx C, c *model.Chat, m *model.Message, q string, 
 		glyph(iconW(mediaIcon(m.Media), 18, p.TextSecondary))
 	}
 	plain := font.Font{Typeface: typeface}
+	var who string
 	if c != nil && c.IsGroup && !m.FromMe && m.Sender != "" {
-		who := shortName(displayText(m.Sender))
-		row = append(row,
-			layout.Rigid(u.label(size, who, p.TextSecondary, labelOpts{maxLines: 1}).Layout),
-			layout.Rigid(u.label(size, ": ", p.TextSecondary, labelOpts{maxLines: 1}).Layout),
-		)
+		who = shortName(displayText(m.Sender))
 	}
 	txt := []rune(strings.Join(strings.Fields(displayText(plainText(m.Text))), " "))
 	ranges := matchRanges(txt, []rune(q))
@@ -251,8 +250,32 @@ func (u *UI) searchResultText(gtx C, c *model.Chat, m *model.Message, q string, 
 			ranges[i][1] -= cut - 1
 		}
 	}
+	// When the name and the text both read left to right, the name is
+	// part of the wrapped text, so a second line starts under the name,
+	// as on WhatsApp. A right-to-left name or text would turn the whole
+	// paragraph around (the colon on the wrong side), so then the name
+	// stays a label of its own beside the text.
+	var prefix string
+	if who != "" {
+		if textdirection.ParagraphDirection(who, system.LTR) == system.LTR &&
+			textdirection.ParagraphDirection(string(txt), system.LTR) == system.LTR {
+			prefix = who + ": "
+		} else {
+			row = append(row,
+				layout.Rigid(u.label(size, who, p.TextSecondary, labelOpts{maxLines: 1}).Layout),
+				layout.Rigid(u.label(size, ": ", p.TextSecondary, labelOpts{maxLines: 1}).Layout),
+			)
+		}
+	}
+	// The ranges count the prefix too, as carets do.
+	base := len([]rune(prefix))
+	for i := range ranges {
+		ranges[i][0] += base
+		ranges[i][1] += base
+	}
 	spans := func(col color.NRGBA) []styledtext.SpanStyle {
 		return []styledtext.SpanStyle{
+			{Font: plain, Size: size, Color: p.TextSecondary, Content: prefix},
 			{Font: plain, Size: size, Color: col, Content: string(txt)},
 		}
 	}

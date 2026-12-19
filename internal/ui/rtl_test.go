@@ -683,3 +683,52 @@ func TestArabicPinnedBarAndSearchRowLayout(t *testing.T) {
 		t.Fatalf("unexpected layout size: %v", dims.Size)
 	}
 }
+
+// A group's search result wraps back under the sender's name when both read
+// left to right, as before RTL support: the name is part of the wrapped
+// text. A right-to-left name stays a label of its own beside the text.
+func TestSearchResultWrapsUnderSender(t *testing.T) {
+	u := New(mock.New())
+	now := testNow()
+	grp := &model.Chat{ID: "grp@g.us", Name: "Team", IsGroup: true}
+	var ops op.Ops
+	gtx := layout.Context{
+		Ops:         &ops,
+		Now:         now,
+		Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
+		Constraints: layout.Constraints{Max: image.Pt(260, 1<<20)},
+	}
+	const long = "can you check the release notes before the demo starts this afternoon"
+	// lay returns the runes the wrapped text holds and where its second
+	// line starts.
+	lay := func(sender string) (runes, secondX int) {
+		ops.Reset()
+		m := &model.Message{ID: "m", ChatID: grp.ID, Sender: sender, Text: long, Time: now}
+		u.searchResultText(gtx, grp, m, "the", 4)
+		cs := u.search.carets
+		if len(cs) == 0 {
+			t.Fatalf("%s: no carets", sender)
+		}
+		secondX = -1
+		for _, c := range cs {
+			runes = max(runes, c.Rune)
+			if secondX < 0 && c.Top > cs[0].Top {
+				secondX = c.X
+			}
+		}
+		if secondX < 0 {
+			t.Fatalf("%s: text didn't wrap", sender)
+		}
+		return runes, secondX
+	}
+	runes, x := lay("Clara")
+	if want := utf8.RuneCountInString("Clara: " + long); runes != want {
+		t.Errorf("Latin sender: wrapped text holds %d runes, want %d (the name with the text)", runes, want)
+	}
+	if x > 2 {
+		t.Errorf("Latin sender: second line starts at %d, want the left edge", x)
+	}
+	if runes, _ := lay("سارة"); runes != utf8.RuneCountInString(long) {
+		t.Errorf("Arabic sender: wrapped text holds %d runes, want the text's %d alone", runes, utf8.RuneCountInString(long))
+	}
+}
