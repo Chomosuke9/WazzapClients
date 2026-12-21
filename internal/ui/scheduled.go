@@ -951,7 +951,7 @@ func scheduleArg(t, now time.Time) string {
 	case "today", "tomorrow":
 		return d + " " + t.Format("15:04")
 	}
-	return t.Format("2/1/2006 15:04")
+	return shortDate(t) + " " + t.Format("15:04")
 }
 
 // layoutAwayBar shows, above the chat list, that you're AFK, with a

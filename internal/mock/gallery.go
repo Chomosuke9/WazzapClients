@@ -39,12 +39,18 @@ func (b *Backend) Gallery(q model.GalleryQuery) {
 			continue
 		}
 		for _, m := range ms {
+			if q.From == model.GalleryMine && !m.FromMe || q.From == model.GalleryOthers && m.FromMe {
+				continue
+			}
 			if galleryHas(q.Kind, m) && (key == "" || strings.Contains(model.SearchKey(m.Text+" "+m.FileName), key)) {
 				all = append(all, m)
 			}
 		}
 	}
 	sort.SliceStable(all, func(i, j int) bool {
+		if q.Largest && all[i].FileSize != all[j].FileSize {
+			return all[i].FileSize > all[j].FileSize
+		}
 		if q.Oldest {
 			return all[i].Time.Before(all[j].Time)
 		}

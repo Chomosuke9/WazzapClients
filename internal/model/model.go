@@ -189,6 +189,10 @@ type Reply struct {
 	DeletedByMe bool
 }
 
+// PinForever is PinMessage's duration for a pin that never ends
+// (WhatsApp's "Always").
+const PinForever time.Duration = -1
+
 // PinsMax is how many messages a chat keeps pinned: a further pin takes
 // the oldest one's place.
 const PinsMax = 4
@@ -212,7 +216,11 @@ type Message struct {
 	Duration int // seconds, for voice messages
 	FromMe   bool
 	Sender   string // display name; group chats only
-	SenderID string // sender JID; group chats only
+	// SenderPhone is the sender's phone number, formatted, when Sender is
+	// their push name ("~Name", someone you haven't saved): WhatsApp
+	// shows it at the other end of the name's line. Group chats only.
+	SenderPhone string
+	SenderID    string // sender JID; group chats only
 	// SenderLabel is the tag the sender gave themselves in the group
 	// ("Tyrant"), shown beside their name; "" for none.
 	SenderLabel string
@@ -250,6 +258,10 @@ type Message struct {
 	// HD marks a picture or video that was sent in HD, which is the file
 	// that downloads.
 	HD bool
+	// HDOffered marks a picture someone sent in HD that shows in standard
+	// quality, as Settings > Chats > Auto-download quality chose: WantHD
+	// fetches the HD file.
+	HDOffered bool
 	// FileName, FileSize (bytes), FileType (MIME type) and Pages describe a
 	// document or audio file; FileSize a picture or video too. A document's Text is its caption, or its file
 	// name when it has none.
@@ -645,8 +657,12 @@ type MentionRef struct {
 // Chat is a one-to-one or group conversation. Messages are not part of it:
 // the UI loads them from the Backend when the chat is opened.
 type Chat struct {
-	ID      string
-	Name    string
+	ID   string
+	Name string
+	// Notice is a security code change newer than Last: WhatsApp shows it
+	// as the chat's preview without making it the chat's activity, so it
+	// doesn't move the chat up.
+	Notice  *Message
 	IsGroup bool
 	Pinned  bool
 	// PinnedAt is when the chat was pinned: pinned chats keep the order
@@ -655,7 +671,10 @@ type Chat struct {
 	Muted    bool
 	// MuteUntil is when a timed mute ends; zero while muted means always.
 	MuteUntil time.Time
-	Archived  bool
+	// MuteAll is WhatsApp's "Mute @all mentions": an @all in a muted
+	// group doesn't notify you.
+	MuteAll  bool
+	Archived bool
 	// Locked is a chat locked on the phone (Chat lock): it shows only in
 	// Locked chats, which open with the secret code, and is left out of
 	// the list, its search and the notifications' text.
@@ -665,6 +684,9 @@ type Chat struct {
 	Reactions []string
 	Favorite  bool
 	Self      bool // the "message yourself" chat
+	// Bot is an AI's chat (Meta AI): named by the bot's profile, shown
+	// with a verified badge, its streamed answers never marked edited.
+	Bot bool
 	// General is a community's General chat, which shows a speech bubble
 	// while it has no picture.
 	General bool
@@ -729,7 +751,21 @@ const (
 // everyone) or replies to one of your messages. meID is your JID, which a
 // reply's SenderID may hold when its Sender isn't "You".
 func (m *Message) ForMe(meID string) bool {
-	if strings.ContainsRune(m.Text, MentionNotifies) {
+	return m.forMe(meID, false)
+}
+
+// ForMeBut is ForMe leaving out "@all" (Mute @all mentions).
+func (m *Message) ForMeBut(meID string, all bool) bool { return m.forMe(meID, all) }
+
+// AllMention is how a backend writes "@all" in message text.
+const AllMention = "\u2068" + string(MentionNotifies) + "@all\u2069"
+
+func (m *Message) forMe(meID string, skipAll bool) bool {
+	t := m.Text
+	if skipAll {
+		t = strings.ReplaceAll(t, AllMention, "")
+	}
+	if strings.ContainsRune(t, MentionNotifies) {
 		return true
 	}
 	q := m.Quote
@@ -1103,6 +1139,9 @@ type Contact struct {
 	Name  string
 	Phone string // formatted, when known
 	About string // their about text, when known
+	// Inactive marks a blocked account that WhatsApp says is no longer
+	// active (Settings > Privacy > Blocked contacts' "Inactive").
+	Inactive bool
 }
 
 // NewGroup is a group to create.
@@ -1113,6 +1152,14 @@ type NewGroup struct {
 	Photo []byte
 	// Disappearing is the disappearing-messages timer in seconds (0 = off).
 	Disappearing uint32
+	// Community makes it a community (with no members yet: WhatsApp
+	// makes its announcements group); About is its description.
+	Community bool
+	About     string
+	// Permissions, off by default like WhatsApp's: Locked lets only admins
+	// edit the group's settings, Announce only admins send, AdminsAdd only
+	// admins add members, and Approval has admins approve who joins.
+	Locked, Announce, AdminsAdd, Approval bool
 }
 
 // CommonGroup is a group you share with a contact.
@@ -1234,7 +1281,10 @@ type StatusPost struct {
 	GroupID    string // empty for a personal status
 	Text       string
 	Background uint32 // ARGB, for text
-	File       *Attachment
+	// Font is a text status's typeface, as the protocol numbers them
+	// (0 the system's, 2 a script, 6 bold, 10 a typewriter).
+	Font int32
+	File *Attachment
 	// Share is set when File is a picture of a channel's post's card,
 	// shared as phones share one. File is then the backend's to remove.
 	Share *StatusShare
@@ -1530,6 +1580,17 @@ type InfoEvent struct{ ChatID string }
 // StatusEvent reports that the status list changed.
 type StatusEvent struct{}
 
+// ReactionNoticeEvent says someone just reacted to a message of yours, or
+// to your status, for the notifications that WhatsApp shows of them.
+type ReactionNoticeEvent struct {
+	ChatID, MsgID string
+	From          string // who reacted, by name
+	Emoji         string
+	Msg           *Message // the message reacted to; nil for a status
+	Status        bool     // a reaction to your status; ChatID is status@broadcast
+	Time          time.Time
+}
+
 // ChatLockEvent reports that the Chat lock's settings changed.
 type ChatLockEvent struct{}
 
@@ -1604,9 +1665,23 @@ type GalleryQuery struct {
 	Text string
 	// Oldest lists the oldest first instead of the newest.
 	Oldest bool
+	// From keeps the messages you sent (GalleryMine) or others sent
+	// (GalleryOthers); GalleryAll keeps both.
+	From GalleryFrom
+	// Largest lists the biggest files first, newest first among equals.
+	Largest bool
 	// Offset and Limit pick the page.
 	Offset, Limit int
 }
+
+// GalleryFrom is whose messages a GalleryQuery keeps.
+type GalleryFrom int
+
+const (
+	GalleryAll GalleryFrom = iota
+	GalleryMine
+	GalleryOthers
+)
 
 // GalleryEvent brings a page of Backend.Gallery. More reports that there
 // are more after it.
@@ -1695,6 +1770,8 @@ type LinkEvent struct {
 type GroupCreatedEvent struct {
 	ChatID string
 	Err    string
+	// Community says ChatID is a new community's (parent group's) ID.
+	Community bool
 }
 
 // AccountEvent reports that your profile, privacy settings or blocked
@@ -1864,6 +1941,7 @@ func (TransferEvent) isEvent()       {}
 func (InfoEvent) isEvent()           {}
 func (LabelEvent) isEvent()          {}
 func (StatusEvent) isEvent()         {}
+func (ReactionNoticeEvent) isEvent() {}
 func (ChatLockEvent) isEvent()       {}
 func (ChannelsEvent) isEvent()       {}
 func (ChannelCreatedEvent) isEvent() {}
@@ -1958,6 +2036,7 @@ func (m *Message) ZapExpired(now time.Time) bool {
 // a kind downloads by itself.
 const (
 	PrefAutoPhotos    = "autodl_photos"    // on unless "off"; pictures download as they show
+	PrefAutoHD        = "autodl_hd"        // "on": pictures sent in HD download in HD (Auto-download quality)
 	PrefAutoAudio     = "autodl_audio"     // on when "on"; as messages arrive
 	PrefAutoVideos    = "autodl_videos"    // on when "on"; as messages arrive
 	PrefAutoDocuments = "autodl_documents" // on when "on"; as messages arrive
@@ -2010,6 +2089,15 @@ type Backend interface {
 	// MessagesFrom returns up to limit messages from message id (included)
 	// on, oldest first. It returns none when id isn't stored.
 	MessagesFrom(chatID, id string, limit int) []*Message
+	// PagesAsync reports whether MessagesBefore and MessagesFrom may run on
+	// another goroutine while the UI goes on using the backend: the open
+	// chat's next page then loads ahead of the scroll, off the UI goroutine.
+	PagesAsync() bool
+	// MessageAt returns the ID of a chat's first message sent at or after
+	// at, or of its newest when none was ("" with none at all), and when
+	// its oldest stored message was sent (zero with none): chat search's
+	// date button jumps there, and says how far back it can search.
+	MessageAt(chatID string, at time.Time) (id string, oldest time.Time)
 	// SearchMessages looks in the background for up to limit messages of
 	// a chat whose SearchKey contains the query's, newest first. A
 	// SearchEvent brings the results; a new search cancels the last one.
@@ -2107,13 +2195,14 @@ type Backend interface {
 	// The phone's copy, if it sends one, replaces it.
 	RequestAgain(m *Message)
 	// DeleteGroupStatus revokes a group status (kept with the statuses, not
-	// among chat messages), named by its group and ID. A command's { delete }
+	// among chat messages), named by its group and ID; with group "" it
+	// revokes one of your own status updates. A command's { delete }
 	// routes here when its key names one rather than a stored message.
 	DeleteGroupStatus(group, id string) error
 	// Star stars or unstars a message.
 	Star(m *Message, starred bool)
-	// PinMessage pins a message to the top of its chat for d, or unpins
-	// it when d is 0.
+	// PinMessage pins a message to the top of its chat for d, for good
+	// when d is PinForever, or unpins it when d is 0.
 	PinMessage(m *Message, d time.Duration)
 	// Replies lists the replies to an announcement, oldest first.
 	Replies(m *Message) []Reply
@@ -2216,6 +2305,8 @@ type Backend interface {
 	CheckLockCode(code string) bool
 	// SetMuted mutes a chat for d, or for good when d is 0, or unmutes it.
 	SetMuted(chatID string, muted bool, d time.Duration)
+	// SetMuteAll turns a group's "Mute @all mentions" on or off.
+	SetMuteAll(chatID string, on bool)
 	SetPinned(chatID string, pinned bool)
 	SetUnread(chatID string, unread bool)
 	SetFavorite(chatID string, favorite bool)
@@ -2225,7 +2316,8 @@ type Backend interface {
 	// CreateList makes a custom list holding chats. A ListsEvent follows.
 	CreateList(name string, chats []string)
 	// ClearChat deletes a chat's messages; DeleteChat removes the chat too.
-	ClearChat(chatID string)
+	// ClearChat empties a chat; keepStarred spares its starred messages.
+	ClearChat(chatID string, keepStarred bool)
 	DeleteChat(chatID string)
 	// Contacts lists your saved contacts who are on WhatsApp, by name.
 	Contacts() []*Contact
@@ -2254,9 +2346,10 @@ type Backend interface {
 	// SetBlocked blocks or unblocks a contact. An InfoEvent follows, and a
 	// NoticeEvent on failure.
 	SetBlocked(chatID string, blocked bool)
-	// ExportChat writes a chat's messages as text into the Downloads folder
-	// in the background; a NoticeEvent reports the result.
-	ExportChat(chatID string)
+	// ExportChat writes a chat's messages sent from from up to to (either
+	// zero for no bound) as text into the Downloads folder in the
+	// background; a NoticeEvent reports the result.
+	ExportChat(chatID string, from, to time.Time)
 	// SetDisappearing sets a chat's disappearing messages timer (0 turns
 	// it off) in the background. An InfoEvent follows, or a NoticeEvent
 	// on failure.
@@ -2307,6 +2400,9 @@ type Backend interface {
 	// is downloaded in the background and announced with a MediaEvent. Safe
 	// to call from any goroutine.
 	MediaData(chatID, msgID string) []byte
+	// WantHD fetches the HD file of a picture showing in standard quality
+	// (Message.HDOffered).
+	WantHD(m *Message)
 	// Info returns the contact or group details for the info panel. They
 	// may be stale or nil; fresh ones are fetched in the background and
 	// announced with an InfoEvent.
@@ -2353,12 +2449,15 @@ type Backend interface {
 	// RefreshChannel fetches a channel's details (its description, link
 	// and follower count) in the background; a ChannelsEvent follows.
 	RefreshChannel(id string)
+	// PostServerID is a channel post's server ID, which its link ends in,
+	// or 0 when it isn't known.
+	PostServerID(chat, id string) int
 	// DiscoverChannels fetches more channels to follow than
 	// SuggestedChannels lists at first; a ChannelsEvent follows.
 	DiscoverChannels()
-	// CreateChannel creates a channel of yours in the background; a
-	// ChannelCreatedEvent answers.
-	CreateChannel(name, description string)
+	// CreateChannel creates a channel of yours, with picture (a JPEG) when
+	// it isn't nil, in the background; a ChannelCreatedEvent answers.
+	CreateChannel(name, description string, picture []byte)
 	// DeleteChannel deletes a channel you own, for everyone; a
 	// ChannelsEvent follows, or a NoticeEvent on failure.
 	DeleteChannel(id string)
@@ -2507,6 +2606,8 @@ const (
 	PrivacyAbout        = "status"
 	PrivacyGroups       = "groupadd"
 	PrivacyReadReceipts = "readreceipts"
+	// PrivacyDefense is Block unknown account messages: "on_standard" or "off".
+	PrivacyDefense = "defense"
 )
 
 // Who can see or do something, the values of Account.Privacy.

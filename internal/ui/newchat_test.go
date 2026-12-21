@@ -58,21 +58,19 @@ func TestNewGroupFlow(t *testing.T) {
 	frame()
 	nc.step = ncGroup
 	frame()
-	u.createGroup()
-	if nc.creating {
-		t.Fatal("a group without a name was created")
-	}
-	nc.name.SetText("Weekend trip")
+	// The subject is optional: the group is named after its members.
+	want := membersName(nc.picked)
+	nc.perms.announce = true
 	u.createGroup()
 	for range 5 {
 		frame()
 	}
-	if nc.open() || u.selected == nil || u.selected.Name != "Weekend trip" || !u.selected.IsGroup {
-		t.Fatalf("after creating, panel open %v, chat %+v", nc.open(), u.selected)
+	if nc.open() || u.selected == nil || u.selected.Name != want || !u.selected.IsGroup {
+		t.Fatalf("after creating, panel open %v, chat %+v, want %q", nc.open(), u.selected, want)
 	}
 	info := u.backend.Info(u.selected.ID)
-	if info == nil || len(info.Members) != 3 {
-		t.Fatalf("the group's members: %+v", info)
+	if info == nil || len(info.Members) != 3 || !info.Announce {
+		t.Fatalf("the group's members and permissions: %+v", info)
 	}
 	if nc.contacts != nil {
 		t.Error("the contacts were kept after the panel closed")

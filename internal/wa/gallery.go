@@ -3,6 +3,7 @@ package wa
 import (
 	"context"
 	"encoding/json"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -13,6 +14,11 @@ import (
 	"github.com/chomosuke9/wazzapclients/internal/model"
 )
 
+// linkCond picks the messages whose text holds a link. The index
+// wz_messages_links has the same condition, word for word, which is how
+// SQLite knows it may use it.
+const linkCond = `(text LIKE '%http://%' OR text LIKE '%https://%' OR text LIKE '%www.%')`
+
 // galleryWhere is the condition that picks a GalleryKind's messages.
 // "media != 0" lets SQLite use wz_messages_media: it can't tell that a
 // bound media type isn't 0, and otherwise reads every message.
@@ -22,7 +28,7 @@ func galleryWhere(k model.GalleryKind) (string, []any) {
 	case model.GalleryDocs:
 		return `media = ? AND media != 0 AND kind <> ?`, []any{int(model.MediaDocument), deleted}
 	case model.GalleryLinks:
-		return `kind NOT IN (?, ?) AND (text LIKE '%http://%' OR text LIKE '%https://%' OR text LIKE '%www.%')`,
+		return `kind NOT IN (?, ?) AND ` + linkCond,
 			[]any{deleted, int(model.KindUnsupported)}
 	case model.GalleryStarred:
 		return `starred <> 0 AND kind <> ?`, []any{deleted}
@@ -42,11 +48,20 @@ func (s *msgStore) gallery(ctx context.Context, q model.GalleryQuery) ([]rawMsg,
 		// Channels aren't chats, and locked chats show only in Locked chats.
 		where += ` AND chat NOT LIKE '%@newsletter' AND chat NOT IN (SELECT jid FROM wz_chats WHERE locked != 0)`
 	}
+	switch q.From {
+	case model.GalleryMine:
+		where += ` AND from_me <> 0`
+	case model.GalleryOthers:
+		where += ` AND from_me = 0`
+	}
 	order := `ts DESC, rowid DESC`
 	if q.Oldest {
 		order = `ts, rowid`
 	}
 	key := model.SearchKey(q.Text)
+	if q.Largest {
+		return s.galleryLargest(ctx, where, args, key, q)
+	}
 	if key == "" {
 		// Only the page's rows are read: a sort reads every column it
 		// returns of every row it sorts, thumbnails included (msgThumb).
@@ -100,6 +115,57 @@ func (s *msgStore) gallery(ctx context.Context, q model.GalleryQuery) ([]rawMsg,
 	}
 	out, err := s.queryMessages(ctx, `SELECT `+msgColumns+` FROM wz_messages WHERE rowid IN (`+strings.Join(ids, ",")+
 		`) ORDER BY `+order)
+	return out, more, err
+}
+
+// galleryLargest returns a page of the messages where picks, biggest file
+// first, keeping those that match key. Sizes are in the payloads, so each
+// row's is read and only its rowid and size kept.
+func (s *msgStore) galleryLargest(ctx context.Context, where string, args []any, key string, q model.GalleryQuery) ([]rawMsg, bool, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT rowid, text, raw_payload FROM wz_messages WHERE `+where+` ORDER BY ts DESC, rowid DESC`, args...)
+	if err != nil {
+		return nil, false, err
+	}
+	type sized struct {
+		id   int64
+		size int64
+	}
+	var all []sized
+	for rows.Next() {
+		var id int64
+		var text string
+		var raw []byte
+		if err := rows.Scan(&id, &text, &raw); err != nil {
+			rows.Close()
+			return nil, false, err
+		}
+		c, _ := describeRaw(raw)
+		if key != "" && !strings.Contains(model.SearchKey(text+" "+c.file.Name), key) {
+			continue
+		}
+		all = append(all, sized{id, c.file.Size})
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return nil, false, err
+	}
+	sort.SliceStable(all, func(i, j int) bool { return all[i].size > all[j].size })
+	if q.Offset >= len(all) {
+		return nil, false, nil
+	}
+	all = all[q.Offset:]
+	more := len(all) > q.Limit
+	all = all[:min(len(all), q.Limit)]
+	ids := make([]string, len(all))
+	var byRank strings.Builder
+	byRank.WriteString("CASE rowid")
+	for i, x := range all {
+		ids[i] = strconv.FormatInt(x.id, 10)
+		byRank.WriteString(" WHEN " + ids[i] + " THEN " + strconv.Itoa(i))
+	}
+	byRank.WriteString(" END")
+	out, err := s.queryMessages(ctx, `SELECT `+msgColumns+` FROM wz_messages WHERE rowid IN (`+strings.Join(ids, ",")+`) ORDER BY `+byRank.String())
 	return out, more, err
 }
 

@@ -22,6 +22,7 @@ const (
 	prefExtendedMentions = "admin_mention"  // "@admin" and custom mentions (custommention.go), and mentioning the other person, or yourself, in a private chat (compose.go)
 	prefRawPhotos        = "raw_photos"     // Raw quality for photos
 	prefEditHistory      = "edit_history"   // the earlier texts of edited messages (edit.go)
+	prefHideMetaAI       = "hide_meta_ai"   // no Meta AI button on the rail or the home page (rail.go, conversation.go)
 )
 
 // grayCmdPref is the preference that turns on a gray command.
@@ -60,6 +61,7 @@ func (u *UI) loadExtras() {
 	u.keepDeleted = extraOn(b, model.PrefKeepDeleted)
 	u.viewOnceReplay = extraOn(b, model.PrefViewOnceReplay)
 	u.premiumStickers = extraOn(b, model.PrefPremiumStickers)
+	u.hideMetaAI = extraOn(b, prefHideMetaAI)
 	u.sendPremium = extraOn(b, model.PrefSendPremium)
 	u.loadGIFPrefs()
 	u.grayCmds = map[string]bool{}
@@ -176,6 +178,11 @@ func (u *UI) extrasSettings() []settingsSection {
 			u.extraToggle(model.PrefPremiumStickers, "Premium stickers",
 				"Add a diamond to the sticker picker that sends your stickers as premium while it's on: people without premium can't save them. They don't get a premium sticker's effect, which is part of its file",
 				&u.premiumStickers, nil),
+		}},
+		{title: "Meta AI", rows: []settingRow{
+			u.extraToggle(prefHideMetaAI, "Hide Meta AI",
+				"Take the Meta AI button off the left bar and Ask Meta AI off the start page. Its chat stays in your chat list",
+				&u.hideMetaAI, nil),
 		}},
 		u.gifSettings(),
 		u.remoteSettings(),

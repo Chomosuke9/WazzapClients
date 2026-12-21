@@ -62,6 +62,7 @@ type settingRow struct {
 	key        string // names its button (see btn)
 	kind       settingKind
 	ic         *icon.Icon
+	glyph      func(gtx C, col color.NRGBA) D // drawn in ic's place
 	title, sub string
 	on         bool   // setToggle and setRadio
 	left       bool   // setToggle: the switch goes before the title
@@ -69,6 +70,7 @@ type settingRow struct {
 	acct       *accountRow
 	keys       []string // setKeys
 	danger     bool
+	dim        bool       // greyed, as WhatsApp shows a row with nothing to do
 	trailing   *icon.Icon // e.g. a chevron for rows that open a page
 	run        func()
 	w          layout.Widget // setCustom
@@ -96,15 +98,23 @@ var settingsViews = map[string]struct {
 	"privacy":       {settingPrivacy, ""},
 	"lastseen":      {settingPrivacy, "lastseen"},
 	"blocked":       {settingPrivacy, "blocked"},
+	"applockpage":   {settingPrivacy, "applock"},
+	"groupprivacy":  {settingPrivacy, "groups"},
+	"security":      {settingAccount, "security"},
+	"username":      {settingProfile, "username"},
+	"accountinfo":   {settingAccount, "accountinfo"},
 	"chatsettings":  {settingChats, ""},
 	"theme":         {settingChats, "theme"},
 	"uploadquality": {settingChats, "uploadquality"},
+	"autodlquality": {settingChats, "autodlquality"},
+	"autodownload":  {settingChats, "autodownload"},
 	"appearance":    {settingAppearance, ""},
 	"apptheme":      {settingAppearance, ""},
 	"emojistyle":    {settingChats, "emoji"},
 	"emojianim":     {settingChats, "emojianim"},
 	"notifications": {settingNotifications, ""},
 	"notifygroups":  {settingNotifications, "notifygroups"},
+	"notifystatus":  {settingNotifications, "notifystatus"},
 	"shortcuts":     {settingShortcuts, ""},
 	"performance":   {settingPerformance, ""},
 	"advanced":      {settingPerformance, "advanced"},
@@ -224,16 +234,28 @@ func settingsSubTitle(sub string) string {
 		return "Default message timer"
 	case "blocked":
 		return "Blocked contacts"
+	case "applock":
+		return "App lock"
+	case "security":
+		return "Security"
+	case "username":
+		return "Username"
+	case "accountinfo":
+		return "Request account info"
 	case "theme":
 		return "Theme"
 	case "uploadquality":
 		return "Media upload quality"
 	case "autodownload":
 		return "Media auto-download"
+	case "autodlquality":
+		return "Auto-download quality"
 	case "notifymessages":
 		return "Messages"
 	case "notifygroups":
 		return "Groups"
+	case "notifystatus":
+		return "Status"
 	case "gray":
 		return "Ethically gray features"
 	case "commands":
@@ -297,6 +319,14 @@ func (u *UI) settingsSubPage(sub string) []settingsSection {
 		return u.timerChoices()
 	case "blocked":
 		return u.blockedContacts()
+	case "applock":
+		return u.appLockSettings()
+	case "security":
+		return u.securitySettings()
+	case "username":
+		return u.usernameSettings()
+	case "accountinfo":
+		return u.accountInfoSettings()
 	case "gray":
 		return u.graySettings()
 	case "commands":
@@ -330,7 +360,9 @@ func (u *UI) settingsSubPage(sub string) []settingsSection {
 		return u.uploadQuality()
 	case "autodownload":
 		return u.autoDownloads()
-	case "notifymessages", "notifygroups":
+	case "autodlquality":
+		return u.autoQuality()
+	case "notifymessages", "notifygroups", "notifystatus":
 		return u.notifySettings(sub)
 	case "camera", "mic", "speaker":
 		return u.deviceChoices(sub)
@@ -361,8 +393,22 @@ func (u *UI) categoryPage(k int) []settingsSection {
 			{rows: []settingRow{
 				kind("notifymessages", prefNotifyMessages, icBubble),
 				kind("notifygroups", prefNotifyGroups, icGroupsLine),
+				func() settingRow {
+					r := kind("notifystatus", prefNotifyStatus, nil)
+					r.glyph = func(gtx C, col color.NRGBA) D { return statusIcon(gtx, 24, col, false) }
+					return r
+				}(),
 			}},
-			{rows: []settingRow{pref(prefNotifyPreviews, "Show previews", "Preview message text inside message notifications.")}},
+			{rows: []settingRow{pref(prefNotifyPreviews, "Show previews", "Preview message text inside message notifications."),
+				{key: prefOutSound, kind: setToggle, title: "Play sound for outgoing messages", on: b.Pref(prefOutSound) == "on",
+					run: func() {
+						v := "on"
+						if b.Pref(prefOutSound) == "on" {
+							v = ""
+						}
+						b.SetPref(prefOutSound, v)
+					}},
+			}},
 		}
 	case settingGeneral:
 		return u.generalSettings(pref)
@@ -376,7 +422,7 @@ func (u *UI) categoryPage(k int) []settingsSection {
 		secs := []settingsSection{
 			{title: "Display", rows: []settingRow{
 				{key: "theme", title: "Theme", sub: u.themeSummary(),
-					trailing: icChevronRight, run: func() { u.openSettingsSub("theme") }},
+					trailing: icChevronRight, run: u.openThemeDialog},
 				{key: "chattheme", title: "Default chat theme",
 					trailing: icChevronRight, run: func() { u.openChatTheme(nil) }},
 				{key: prefEmojiStyle, title: "Emoji style", sub: emojiStyles[emojiStyle()].title,
@@ -385,8 +431,19 @@ func (u *UI) categoryPage(k int) []settingsSection {
 			{title: "Chat settings", rows: []settingRow{
 				{key: "uploadquality", title: "Media upload quality",
 					trailing: icChevronRight, run: func() { u.openSettingsSub("uploadquality") }},
+				{key: "autodlquality", title: "Auto-download quality", sub: autoQualityLabel(b),
+					trailing: icChevronRight, run: func() { u.openSettingsSub("autodlquality") }},
 				{key: "autodownload", title: "Media auto-download",
 					trailing: icChevronRight, run: func() { u.openSettingsSub("autodownload") }},
+				{key: prefEmojiReplace, kind: setToggle, title: "Replace text with emoji",
+					sub: "Emoji will replace specific text as you type", on: prefOn(b, prefEmojiReplace),
+					run: func() {
+						v := "off"
+						if !prefOn(b, prefEmojiReplace) {
+							v = "on"
+						}
+						b.SetPref(prefEmojiReplace, v)
+					}},
 				{key: prefEnterSend, kind: setToggle, title: "Enter is send", sub: "Enter key will send your message",
 					on: prefOn(b, prefEnterSend), run: func() { u.setEnterSend(!prefOn(b, prefEnterSend)) }},
 			}},
@@ -474,15 +531,11 @@ func (u *UI) profileSettings() []settingsSection {
 					})
 				})
 			})
-		}, run: u.pickProfilePhoto},
-		{key: "setphoto", ic: icAddPhoto, title: "Change profile picture", run: u.pickProfilePhoto},
+		}, run: func() {
+			// WhatsApp's menu on the picture, in place of rows under it.
+			u.ctx = ctxMenu{kind: ctxMyPhoto, at: u.mouse}
+		}},
 	}}
-	photo.rows = append(photo.rows, settingRow{key: "rmphoto", ic: icDelete, title: "Remove profile picture", danger: true,
-		show: func() bool { return u.avatarImage(u.meID) != nil },
-		run: func() {
-			u.confirm("Remove your profile picture?", "",
-				dialogButton{label: "Remove", danger: true, run: func() { u.backend.SetProfilePhoto("") }})
-		}})
 	name := a.Name
 	if name == "" {
 		name = u.me
@@ -515,10 +568,16 @@ func (u *UI) profileSettings() []settingsSection {
 			note: "This is not your username or PIN. This name will be visible to your WhatsApp contacts."},
 	}
 	if a.Phone != "" {
-		secs = append(secs, settingsSection{title: "Phone", rows: []settingRow{u.settingInfoRow("phone", a.Phone, "")}})
+		phone := u.settingInfoRow("phone", a.Phone, "")
+		phone.trailing = icCopy // WhatsApp's copy button
+		secs = append(secs, settingsSection{title: "Phone", rows: []settingRow{phone}})
 	}
 	if a.Username != "" {
-		secs = append(secs, settingsSection{title: "Username", rows: []settingRow{u.settingInfoRow("username", "@"+a.Username, "")}})
+		// After Name, as WhatsApp lists it, with its own page.
+		at := func(gtx C, col color.NRGBA) D { return u.label(22, "@", col, labelOpts{maxLines: 1}).Layout(gtx) }
+		user := settingsSection{title: "Reserved Username", rows: []settingRow{{key: "username", glyph: at,
+			title: a.Username, trailing: icChevronRight, run: func() { u.openSettingsSub("username") }}}}
+		secs = append(secs[:3], append([]settingsSection{user}, secs[3:]...)...)
 	}
 	return secs
 }
@@ -623,7 +682,6 @@ func (u *UI) settingInfoRow(key, title, sub string) settingRow {
 
 // accountSettings is the Account page.
 func (u *UI) accountSettings() []settingsSection {
-	b := u.backend
 	a := u.settings.account
 	var info []settingRow
 	if a.Phone != "" {
@@ -636,20 +694,11 @@ func (u *UI) accountSettings() []settingsSection {
 		info = append(info, u.settingInfoRow("linked", "Linked on", a.Linked.Format("2 January 2006, 15:04")))
 	}
 	info = append(info, u.settingInfoRow("device", "This device", appName+" on "+osName()))
-	secure := b.Pref(prefSecurityMsg) == "on"
-	secs := []settingsSection{{title: "Security notifications", rows: []settingRow{{
-		key: "security", kind: setToggle, on: secure,
-		title: "Show security notifications on this computer",
-		sub:   "When a contact's security code changes",
-		run: func() {
-			v := "on"
-			if secure {
-				v = "off"
-			}
-			b.SetPref(prefSecurityMsg, v)
-		},
-	}}, note: "Messages and calls in end-to-end encrypted chats stay between you and the people you choose. " +
-		"A contact's security code changes when they reinstall WhatsApp or change phones."}}
+	secs := []settingsSection{{rows: []settingRow{
+		{key: "security", title: "Security notifications", trailing: icChevronRight, run: func() { u.openSettingsSub("security") }},
+		{key: "accountinfo", title: "Request account info", trailing: icChevronRight, run: func() { u.openSettingsSub("accountinfo") }},
+		{key: "deleteaccount", title: "How to delete my account", trailing: icChevronRight, run: func() { u.openLink(deleteAccountHelp) }},
+	}}}
 	secs = append(secs, u.accountsSection()...)
 	return append(secs, settingsSection{title: "Account info", rows: info})
 }
@@ -746,9 +795,25 @@ func (u *UI) privacySettings() []settingsSection {
 			link("groups", "Groups", whoLabel(a.Privacy[model.PrivacyGroups])),
 			link("blocked", "Blocked contacts", blocked),
 			{key: "applock", title: "App lock", sub: "Require password to unlock " + appName,
-				trailing: icChevronRight, run: u.openAppLock},
+				trailing: icChevronRight, run: func() { u.openSettingsSub("applock") }},
 		}},
-		{title: "Advanced", rows: []settingRow{{key: "linkpreviews", kind: setToggle,
+		{title: "Advanced", rows: []settingRow{{key: "defense", kind: setToggle,
+			on:    a.Privacy[model.PrivacyDefense] == "on_standard",
+			title: "Block unknown account messages",
+			sub: "To protect your account and improve device performance, WhatsApp will block messages from unknown " +
+				"accounts if they exceed a certain volume.",
+			run: func() {
+				cur := a.Privacy[model.PrivacyDefense]
+				if cur == "" {
+					u.toast("Privacy settings haven't loaded yet.")
+					return
+				}
+				v := "on_standard"
+				if cur == "on_standard" {
+					v = "off"
+				}
+				u.setPrivacy(model.PrivacyDefense, v)
+			}}, {key: "linkpreviews", kind: setToggle,
 			on:    !prefOn(u.backend, prefLinkPreviews),
 			title: "Turn off link previews",
 			sub: "To help protect your IP address from being inferred by third-party websites, previews for " +
@@ -792,15 +857,16 @@ func (u *UI) privacyChoices(sub string) []settingsSection {
 		var opts []string
 		for _, v := range values {
 			opts = append(opts, v)
-			if v == model.WhoContacts && cur == model.WhoContactsExcept {
-				// Set on the phone, which is where its exceptions are edited.
-				opts = append(opts, cur)
+			if v == model.WhoContacts && key != model.PrivacyOnline {
+				// Listed as WhatsApp lists it; its exceptions are chosen
+				// on the phone, so it's greyed here until chosen there.
+				opts = append(opts, model.WhoContactsExcept)
 			}
 		}
 		for _, v := range opts {
 			r := settingRow{key: key + ":" + v, kind: setRadio, title: whoLabel(v), on: cur == v}
 			if v == model.WhoContactsExcept {
-				r.sub = "Choose the exceptions on your phone"
+				r.sub, r.dim = "Choose the exceptions on your phone", cur != v
 			} else {
 				r.run = func() { u.setPrivacy(key, v) }
 			}
@@ -810,9 +876,11 @@ func (u *UI) privacyChoices(sub string) []settingsSection {
 	}
 	switch sub {
 	case "lastseen":
+		online := choices("Who can see when I'm online", model.PrivacyOnline, model.WhoEveryone, model.WhoSameAsLastSeen)
+		online.note = "If you don't share when you were last seen or online, you won't be able to see when other people were last seen or online."
 		return []settingsSection{
 			choices("Who can see my last seen", model.PrivacyLastSeen, model.WhoEveryone, model.WhoContacts, model.WhoNobody),
-			choices("Who can see when I'm online", model.PrivacyOnline, model.WhoEveryone, model.WhoSameAsLastSeen),
+			online,
 		}
 	case "photo":
 		return []settingsSection{choices("Who can see my profile picture", model.PrivacyPhoto,
@@ -822,7 +890,9 @@ func (u *UI) privacyChoices(sub string) []settingsSection {
 			model.WhoEveryone, model.WhoContacts, model.WhoNobody)}
 	case "groups":
 		sec := choices("Who can add me to groups", model.PrivacyGroups, model.WhoEveryone, model.WhoContacts)
-		sec.note = "Admins who can't add you to a group will be able to invite you privately instead."
+		sec.note = "Admins who can't add you to a group will have the option of inviting you privately instead.\n\n" +
+			"This setting doesn't apply to community announcement groups. If you're added to a community, " +
+			"you'll always be added to a community announcement group."
 		return []settingsSection{sec}
 	}
 	return nil
@@ -847,8 +917,10 @@ func (u *UI) timerChoices() []settingsSection {
 // blockedContacts lists blocked contacts; clicking one offers to unblock.
 func (u *UI) blockedContacts() []settingsSection {
 	a := u.settings.account
-	sec := settingsSection{note: "Blocked contacts can no longer call you or send you messages. " +
-		"Block someone from their contact info."}
+	sec := settingsSection{note: "Blocked contacts can no longer call you or send you messages."}
+	// WhatsApp Web's Add blocked contact, first.
+	sec.rows = append(sec.rows, settingRow{key: "blocked:add", kind: setLink, ic: icPersonAdd, title: "Add blocked contact",
+		run: u.openBlockPicker})
 	switch {
 	case !a.BlockedKnown:
 		sec.note = "Blocked contacts haven't loaded yet. They load once you're connected."
@@ -856,7 +928,12 @@ func (u *UI) blockedContacts() []settingsSection {
 		sec.note = "No blocked contacts yet. " + sec.note
 	}
 	for _, c := range a.Blocked {
-		sec.rows = append(sec.rows, settingRow{key: "blocked:" + c.ID, kind: setContact, id: c.ID, title: c.Name,
+		sub := c.About
+		if c.Inactive {
+			sub = "Inactive" // WhatsApp's badge for an account no longer in use
+		}
+		sec.rows = append(sec.rows, settingRow{key: "blocked:" + c.ID, kind: setContact, id: c.ID, title: c.Name, sub: sub,
+			trailing: icClose, // WhatsApp's × unblocks
 			run: func() {
 				u.confirm("Unblock "+c.Name+"?", "",
 					dialogButton{label: "Unblock", primary: true, run: func() { u.backend.SetBlocked(c.ID, false) }})
@@ -865,8 +942,42 @@ func (u *UI) blockedContacts() []settingsSection {
 	return []settingsSection{sec}
 }
 
+// openBlockPicker picks contacts to block.
+func (u *UI) openBlockPicker() {
+	u.openContactPicker()
+	u.dialog.toBlock = true
+}
+
+// confirmBlockPicked asks before blocking the people picked, then blocks
+// them.
+func (u *UI) confirmBlockPicked(ids []string) {
+	name := itoa(len(ids)) + " contacts"
+	if len(ids) == 1 {
+		name = u.contactName(ids[0])
+	}
+	u.confirm("Block "+name+"?", "Blocked contacts will no longer be able to call you or send you messages.",
+		dialogButton{label: "Block", danger: true, run: func() {
+			for _, id := range ids {
+				u.backend.SetBlocked(id, true)
+			}
+		}})
+}
+
 // themeNames names the values of prefTheme.
 var themeNames = map[string]string{"": "System default", "light": "Light", "dark": "Dark"}
+
+// openThemeDialog picks the app's theme in WhatsApp's dialog: Light,
+// Dark or System default, applied on OK.
+func (u *UI) openThemeDialog() {
+	values := []string{"light", "dark", ""}
+	d := &u.dialog
+	u.confirm("Theme", "", dialogButton{label: "OK", primary: true, run: func() { u.setTheme(values[d.choice]) }})
+	d.choices = []string{themeNames["light"], themeNames["dark"], themeNames[""]}
+	d.choice = 2
+	if i := slices.Index(values, u.backend.Pref(prefTheme)); i >= 0 {
+		d.choice = i
+	}
+}
 
 // themeSummary is what the Theme row says: the theme chosen.
 func (u *UI) themeSummary() string { return themeNames[u.backend.Pref(prefTheme)] }
@@ -942,17 +1053,42 @@ func shortcutSettings(enterSend bool) []settingsSection {
 			k("Newest message of the chat", mod, "Alt", "↑"),
 		}},
 		{title: "Chats", rows: []settingRow{
+			k("Mark as unread", mod, "Alt", "Shift", "U"),
+			k("Mute", mod, "Alt", "Shift", "M"),
+			k("Archive chat", mod, "Alt", "Shift", "E"),
+			k("Pin chat", mod, "Alt", "Shift", "P"),
+			k("Search", mod, "Alt", "/"),
+			k("Search chat", mod, "Shift", "F"),
+			k("New chat", mod, "Alt", "N"),
+			k("Next chat", mod, "Alt", "Shift", "]"),
+			k("Previous chat", mod, "Alt", "Shift", "["),
+			k("Close chat", "Esc"),
+			k("New group", mod, "Alt", "Shift", "N"),
+			k("Profile and About", mod, "Alt", "P"),
+			k("Settings", mod, "Alt", ","),
+			k("Emoji panel", mod, "Alt", "E"),
+			k("GIF panel", mod, "Alt", "G"),
+			k("Sticker panel", mod, "Alt", "S"),
+			k("Lock app", mod, "Alt", "L"),
+			k("Open chat info", "Alt", "I"),
+			k("Block chat", mod, "Shift", "B"),
+			k("Reply", "Alt", "R"),
+			k("Reply privately", mod, "Alt", "R"),
+			k("Forward", mod, "Alt", "D"),
+			k("Star message", "Alt", "8"),
+			k("Open attachment dropdown", "Alt", "A"),
+			k("Start PTT recording", mod, "Alt", "Shift", "R"),
+			k("Pause PTT recording", "Alt", "P"),
+			k("Send PTT", mod, "Enter"),
+			k("Edit last message", mod, "↑"),
+		}},
+		{title: "Also in " + appName, rows: []settingRow{
 			k("New chat", mod, "N"),
 			k("New group", mod, "Shift", "N"),
 			k("Search chats", mod, "F"),
-			k("Search the open chat", mod, "Shift", "F"),
 			k("Next chat", mod, "Tab"),
 			k("Previous chat", mod, "Shift", "Tab"),
 			k("Open the first to ninth chat", mod, "1…9"),
-			k("Archive the open chat", mod, "Alt", "Shift", "E"),
-			k("Mute or unmute the open chat", mod, "Alt", "Shift", "M"),
-			k("Mark the open chat as read or unread", mod, "Alt", "Shift", "U"),
-			k("Pin or unpin the open chat", mod, "Alt", "Shift", "P"),
 			k("Emoji picker", mod, "Shift", "E"),
 			k("Settings", mod, ","),
 			k("Profile", mod, "P"),
@@ -1124,7 +1260,7 @@ func (u *UI) layoutSettingRow(gtx C, r *settingRow) D {
 	if r.kind == setCustom {
 		return r.w(gtx)
 	}
-	it := listItem{ic: r.ic, title: r.title, sub: r.sub, danger: r.danger}
+	it := listItem{ic: r.ic, title: r.title, sub: r.sub, danger: r.danger, dim: r.dim, glyph: r.glyph}
 	if r.trailing != nil {
 		ic := r.trailing
 		it.trailing = func(gtx C) D {
@@ -1291,4 +1427,23 @@ func (u *UI) keyCaps(gtx C, keys []string) D {
 	return layout.Inset{Left: 12}.Layout(gtx, func(gtx C) D {
 		return layout.Flex{Alignment: layout.Middle}.Layout(gtx, children...)
 	})
+}
+
+// myPhotoItems is the menu on your picture on the Profile page.
+func (u *UI) myPhotoItems() []menuItem {
+	has := u.avatarImage(u.meID) != nil
+	var items []menuItem
+	if has {
+		id, name := u.meID, u.meName()
+		items = append(items, menuItem{key: "myphoto:view", ic: icImage, label: "View photo",
+			run: func() { u.openPicView(id, name, avatarPerson, image.Rectangle{}) }})
+	}
+	items = append(items, menuItem{key: "myphoto:upload", ic: icAddPhoto, label: "Upload photo", run: u.pickProfilePhoto})
+	if has {
+		items = append(items, menuItem{key: "myphoto:remove", ic: icDelete, label: "Remove photo", run: func() {
+			u.confirm("Remove your profile picture?", "",
+				dialogButton{label: "Remove", danger: true, run: func() { u.backend.SetProfilePhoto("") }})
+		}})
+	}
+	return items
 }

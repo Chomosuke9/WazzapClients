@@ -89,8 +89,9 @@ func TestArchivedRow(t *testing.T) {
 
 }
 
-// TestSelectChatsBar checks that in select mode a row opens its chat, its
-// checkbox picks it, and the bar's menu acts on those picked.
+// TestSelectChatsBar checks that in select mode a row and its checkbox both
+// pick it (nothing opens, as in WhatsApp), and the bar's menu acts on those
+// picked.
 func TestSelectChatsBar(t *testing.T) {
 	u, b, frame, click := chatListUI(t)
 	u.sidebar.search.SetText("bud")
@@ -104,8 +105,13 @@ func TestSelectChatsBar(t *testing.T) {
 	}
 	u.rowClick(u.chatByID("sari")).Click()
 	frame()
-	if u.selected == nil || u.selected.ID != "sari" || len(u.pickedChats()) != 0 {
-		t.Error("clicking a row picked it or didn't open its chat")
+	if (u.selected != nil && u.selected.ID == "sari") || len(u.pickedChats()) != 1 {
+		t.Error("clicking a row opened its chat or didn't pick it")
+	}
+	u.rowClick(u.chatByID("sari")).Click()
+	frame()
+	if len(u.pickedChats()) != 0 {
+		t.Error("clicking a picked row didn't unpick it")
 	}
 	click("pickbox:budi")
 	click("pickbox:mom")
@@ -118,7 +124,7 @@ func TestSelectChatsBar(t *testing.T) {
 	for _, it := range u.ctx.items {
 		labels = append(labels, it.label)
 	}
-	want := []string{"Mark as unread", "Mute notifications", "Archive chat", "Pin chat", "", "Clear selected chats", "Delete selected chats"}
+	want := []string{"Mark as unread", "Mute notifications", "Archive chat", "", "Clear selected chats", "Delete selected chats"}
 	if !slices.Equal(labels, want) {
 		t.Fatalf("menu %q, want %q", labels, want)
 	}

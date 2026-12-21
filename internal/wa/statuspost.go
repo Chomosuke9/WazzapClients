@@ -51,7 +51,7 @@ func (b *Backend) PostStatus(p model.StatusPost) {
 			Text:           proto.String(p.Text),
 			TextArgb:       proto.Uint32(0xffffffff),
 			BackgroundArgb: proto.Uint32(p.Background),
-			Font:           waE2E.ExtendedTextMessage_SYSTEM.Enum(),
+			Font:           waE2E.ExtendedTextMessage_FontType(p.Font).Enum(),
 		}}
 		if !b.storeStatus(st) {
 			return

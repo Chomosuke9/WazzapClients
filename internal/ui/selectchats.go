@@ -15,7 +15,8 @@ import (
 // Select chats (the chat list's ⋮ menu): checkboxes on the rows, and a bar
 // in place of the search and the chips whose ⋮ marks the chats picked read
 // or unread, mutes, archives, pins, clears or deletes them, like WhatsApp's.
-// Clicking a row still opens its chat: only its checkbox picks it.
+// Clicking a row, or its checkbox, picks it; nothing opens until select
+// mode ends, as in WhatsApp.
 
 // chatPick is the chat list's select mode.
 type chatPick struct {
@@ -78,7 +79,7 @@ func (u *UI) pickActions(gtx C) {
 func (u *UI) openPickMenu() { u.ctx = ctxMenu{kind: ctxPick, at: u.mouse} }
 
 // pickItems are the select bar's actions on the chats picked, nil without
-// any. Pin and Delete are ours.
+// any, as WhatsApp's: no Pin.
 func (u *UI) pickItems() []menuItem {
 	chats := u.pickedChats()
 	if len(chats) == 0 {
@@ -87,8 +88,8 @@ func (u *UI) pickItems() []menuItem {
 	item := func(key string, ic *icon.Icon, label string) menuItem {
 		return menuItem{key: "pick-" + key, ic: ic, label: label, run: func() { u.pickAction(key) }}
 	}
-	read, mute := item("read", icMarkUnread, "Mark as unread"), item("mute", icMuted, "Mute notifications")
-	archive, pin := item("archive", icArchive, "Archive chat"), item("pin", icPin, "Pin chat")
+	read, mute := item("read", icMarkUnread, "Mark as unread"), item("mute", icBell, "Mute notifications")
+	archive := item("archive", icArchive, "Archive chat")
 	if u.pickedUnread(chats) {
 		read.label = "Mark as read"
 	}
@@ -98,10 +99,7 @@ func (u *UI) pickItems() []menuItem {
 	if allChats(chats, func(c *model.Chat) bool { return c.Archived }) {
 		archive.label = "Unarchive chat"
 	}
-	if allChats(chats, func(c *model.Chat) bool { return c.Pinned }) {
-		pin.label = "Unpin chat"
-	}
-	return []menuItem{read, mute, archive, pin, {divider: true},
+	return []menuItem{read, mute, archive, {divider: true},
 		item("clear", icClear, "Clear selected chats"), item("delete", icDelete, "Delete selected chats")}
 }
 
@@ -194,7 +192,7 @@ func (u *UI) confirmClearChats(chats []*model.Chat) {
 	u.confirm(title, "Messages will only be removed from this device and your devices on the newer versions of WhatsApp.",
 		dialogButton{label: label, primary: true, run: func() {
 			for _, c := range chats {
-				u.backend.ClearChat(c.ID)
+				u.backend.ClearChat(c.ID, false)
 			}
 			u.endChatSelect()
 		}})
@@ -256,6 +254,8 @@ func (u *UI) pickMuteItems() []menuItem {
 func (u *UI) layoutPickBar(gtx C) D {
 	p := u.pal
 	n := len(u.pickedChats())
+	// WhatsApp draws it as a lighter strip with a border all round.
+	rec := op.Record(gtx.Ops)
 	d := vcenter(gtx, gtx.Dp(58), func(gtx C) D {
 		return layout.Inset{Left: 18, Right: 21}.Layout(gtx, func(gtx C) D {
 			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
@@ -271,9 +271,11 @@ func (u *UI) layoutPickBar(gtx C) D {
 			)
 		})
 	})
+	call := rec.Stop()
 	line := max(1, gtx.Dp(1))
-	fillRect(gtx, image.Rect(0, 0, d.Size.X, line), p.Divider)
-	fillRect(gtx, image.Rect(0, d.Size.Y-line, d.Size.X, d.Size.Y), p.Divider)
+	fillRect(gtx, image.Rectangle{Max: d.Size}, p.Divider)
+	fillRect(gtx, image.Rect(line, line, d.Size.X-line, d.Size.Y-line), mix(p.Panel, p.Text, 0.025))
+	call.Add(gtx.Ops)
 	return d
 }
 
@@ -281,13 +283,22 @@ func (u *UI) layoutPickBar(gtx C) D {
 // It's drawn over the row, whose own button opens the chat.
 func (u *UI) pickBox(gtx C, c *widget.Clickable, id string, h int, v float32) {
 	p := u.pal
-	box, col := icCheckBoxEmpty, p.TextSecondary
-	if u.sidebar.pick.picked[id] {
-		box, col = icCheckBox, p.Green
-	}
+	on := u.sidebar.pick.picked[id]
 	sz := gtx.Dp(24)
 	t := op.Offset(image.Pt(gtx.Dp(13+12)-int(float32(gtx.Dp(12))*(1-v)), (h-sz)/2)).Push(gtx.Ops)
-	withOpacity(gtx, v, func() { drawIcon(gtx, box, 24, col) })
+	withOpacity(gtx, v, func() {
+		// WhatsApp's: a grey outlined square, or a filled green one with a
+		// dark tick.
+		b := gtx.Dp(3)
+		r := image.Rect(b, b, sz-b, sz-b)
+		if on {
+			fillRRect(gtx, r, gtx.Dp(3), p.Green)
+			tk := record(gtx, iconW(icTick, 16, p.OnGreen))
+			tk.at(gtx, (sz-tk.size.X)/2, (sz-tk.size.Y)/2)
+			return
+		}
+		borderRRect(gtx, r, gtx.Dp(3), p.Panel, p.TextSecondary)
+	})
 	t.Pop()
 	if !u.sidebar.pick.on {
 		return

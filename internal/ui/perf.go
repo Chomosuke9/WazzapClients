@@ -322,8 +322,8 @@ func (u *UI) perfSettingsPage() []settingsSection {
 		"Never also keeps animated emojis still."
 	sharp := settingsSection{title: "Photos", rows: []settingRow{{key: prefSharpPhotos, kind: setToggle,
 		title: "Full-resolution previews", on: perf.sharpPhotos,
-		sub: "Photos in chats show as sharp as their bubble allows, from the downloaded photo. Off, they're " +
-			"decoded smaller: less memory, and tall ones look soft",
+		sub: "Photos in chats show as sharp as their bubble allows, from the downloaded photo. Off, very tall " +
+			"ones are decoded smaller: less memory, but they look soft",
 		run: func() {
 			v := "on"
 			if perf.sharpPhotos {

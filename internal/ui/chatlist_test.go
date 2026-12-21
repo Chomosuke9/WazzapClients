@@ -57,17 +57,23 @@ func TestListChips(t *testing.T) {
 	for _, it := range items {
 		names = append(names, it.name)
 	}
-	if want := []string{"All", "Unread", "Favourites", "Groups", "Family", "Work", "New list"}; !slices.Equal(names, want) {
+	if want := []string{"All", "Unread", "Favourites", "Groups", "Communities", "Family", "Work", "New list"}; !slices.Equal(names, want) {
 		t.Fatalf("chips %q, want %q", names, want)
 	}
-	click("chip:4") // Family
+	click("chip:4") // Communities: the groups of the demo's community
+	for _, id := range visibleIDs(u) {
+		if u.inCommunity[id] == nil {
+			t.Errorf("Communities shows %s", id)
+		}
+	}
+	click("chip:5") // Family
 	if got := visibleIDs(u); !slices.Equal(got, []string{"family", "mom"}) && !slices.Equal(got, []string{"mom", "family"}) {
 		t.Errorf("Family shows %v", got)
 	}
 
 	// ▾'s menu ends with New list, whose page takes a name and chats.
 	click("chip:more")
-	click("menu:chip:6")
+	click("menu:chip:7")
 	if u.newChat.step != ncList {
 		t.Fatal("New list in ▾'s menu didn't open Create new list")
 	}
@@ -76,13 +82,13 @@ func TestListChips(t *testing.T) {
 		t.Fatal("a list without a name was created")
 	}
 	u.newChat.listName.SetText("Gym")
-	click("nc:listadd")
-	if u.newChat.step != ncListChats {
-		t.Fatal("Add people or groups didn't open the chats")
+	click("nc:listadd") // WhatsApp's "Add to list" picker
+	if u.dialog.kind != dialogForward || !u.dialog.toList {
+		t.Fatal("Add people or groups didn't open Add to list")
 	}
-	click("nc:l:gym")
-	click("nc:l:mom")
-	click("nc:listdone")
+	click("fwd:gym")
+	click("fwd:mom")
+	click("fwd:send")
 	if u.newChat.step != ncList || !slices.Equal(u.newChat.listPicked, []string{"gym", "mom"}) {
 		t.Fatalf("back at step %v with %v", u.newChat.step, u.newChat.listPicked)
 	}
@@ -95,8 +101,8 @@ func TestListChips(t *testing.T) {
 	if l := ls[len(ls)-1]; l.Name != "Gym" || !slices.Equal(l.Chats, []string{"gym"}) {
 		t.Fatalf("new list %q with %v", l.Name, l.Chats)
 	}
-	if n := len(u.chipItems()); n != 8 {
-		t.Errorf("%d chips after the new list, want 8", n)
+	if n := len(u.chipItems()); n != 9 {
+		t.Errorf("%d chips after the new list, want 9", n)
 	}
 }
 

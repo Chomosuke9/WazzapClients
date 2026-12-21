@@ -6,7 +6,7 @@ pictures. `gio.patch` patches Gio (`gioui.org`) so it lets go of pictures it
 drew and keeps work between the frames of a scrolling list. `hypermeow.patch` patches hypermeow (`github.com/polymorfa/hypermeow`)
 so it decrypts status updates, can send to some of status@broadcast, can take scheduled messages back,
 sends stickers with a sound as stickers, chat themes as chat themes and Zaps as Zaps, adds options to polls,
-can send a group message to some of its members (a group history bundle), reads a group's Send message history setting, and asks for missed messages in batches. `go.mod` replaces the modules with
+can send a group message to some of its members (a group history bundle), reads a group's Send message history setting, reads a user's default disappearing-messages timer (`disappearing_patch.go`), and asks for missed messages in batches. `go.mod` replaces the modules with
 `third_party/typesetting`, `third_party/gio` and `third_party/hypermeow`,
 which `apply.sh` builds from the Go module cache and are not checked in:
 
@@ -60,7 +60,8 @@ What `gio.patch` does (marked `WazzapClients patch`):
   the compositor's events (`os_wayland.go`); vertical sync is off on
   Wayland, X11 and Windows meanwhile. Gio's `EnableVSync(false)` on
   Wayland ran with no context current and did nothing, so the swap
-  interval is now set in `wlContext.Lock`: 1 as before, 0 while uncapped.
+  interval is now set in `wlContext.Lock`: 0, since a present waits for
+  the frame callback itself (below).
 - `io/input/router.go`: `input.Invalidations` counts the redraws asked
   for and `input.Inputs` the events other than the pointer moving or
   scrolling; `op.Defers` counts `op.Defer`'s calls (atomically: Routers
@@ -110,6 +111,42 @@ What `gio.patch` does (marked `WazzapClients patch`):
   its buffers aren't released, so the configures it got drew until
   `eglSwapBuffers` blocked, and with it the event loop: the compositor's
   pings went unanswered and Hyprland called the app unresponsive.
+- `app/os_wayland.go`, `egl_wayland.go`, `vulkan_wayland.go`,
+  `internal/egl/egl_unix.go`: frames drawn ahead. A compositor composes
+  soon after it sends the frame callbacks (niri about 3 ms after, at
+  165 Hz), and upstream drew a frame only once the callback came: a frame
+  that took longer to lay out and render waited for the next refresh, so
+  scrolling alternated between one and two refreshes a frame and
+  juddered. A window that animates now draws its next frame as soon as it
+  presented the last (from the event loop, after it reads the
+  compositor's events), flushes it to the GPU, and its present waits for
+  the last frame's callback (`waitFrame`, on a queue of the callbacks' own
+  so no other event is dispatched inside a frame), then asks for this
+  one's and swaps: the commit comes right after the callback and a frame
+  may take a whole refresh interval. A present that waits 100 ms in vain
+  (the window isn't shown) is skipped, and the window draws again once
+  the callback comes. A frame that did 5 ms of work went from 92 to 164
+  frames a second at 165 Hz.
+- `app/os_wayland.go`, `internal/fling/animation.go`: a mouse wheel's
+  notch scrolls exactly 120 px, as on Windows (upstream: the axis value,
+  15, times 10), so the app tells notches from a touchpad's motion. A
+  touchpad's deltas and its fling are scaled from surface coordinates to
+  pixels, as positions are (upstream moved lists by half the fingers'
+  distance at a buffer scale of 2); the fling isn't rounded to whole
+  pixels (`TickFloat`), and its events carry their own time, not the last
+  scroll's.
+- `app/os_wayland.go`: fractional scaling. Where the compositor has
+  `wp_fractional_scale_v1` and `wp_viewporter` (niri, KDE, Hyprland,
+  GNOME), a window draws at the scale it prefers (`preferred_scale`, in
+  120ths): a buffer of round(size × scale) pixels at a buffer scale of 1,
+  shown at the surface's size by a viewport. Upstream drew at the outputs'
+  integer scale, rounded up, and the compositor scaled it down: on a 1.5×
+  output, 3412x2132 pixels for a full 2560x1600 screen, 78% more to draw,
+  and text blurred by the scaling. `bufScale` is what pointer and touch
+  positions, scrolling, the metric and the text input's caret go by;
+  without the protocols it is the integer scale, as upstream. The cursor
+  keeps its integer buffer scale. `wayland_fractional_scale.*` and
+  `wayland_viewporter.*` are wayland-scanner's output (`go:generate`).
 - Pasting after a paste that found nothing (`io/input/clipboard.go`,
   `app/os_wayland.go`). A read of an empty clipboard never answers: the
   router kept the editor waiting for it and never asked the driver again,

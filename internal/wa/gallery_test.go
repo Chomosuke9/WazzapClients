@@ -91,3 +91,26 @@ func TestGallery(t *testing.T) {
 		}
 	}
 }
+
+// The Links tab across every chat reads only the messages with a link.
+func TestGalleryLinksUsesIndex(t *testing.T) {
+	_, db := testStore(t)
+	where, args := galleryWhere(model.GalleryLinks)
+	rows, err := db.Query(`EXPLAIN QUERY PLAN SELECT rowid FROM wz_messages WHERE `+where+` ORDER BY ts DESC LIMIT 50`, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan string
+	for rows.Next() {
+		var a, b, c int
+		var d string
+		if err := rows.Scan(&a, &b, &c, &d); err != nil {
+			t.Fatal(err)
+		}
+		plan += d + "\n"
+	}
+	if !strings.Contains(plan, "wz_messages_links") {
+		t.Fatalf("plan doesn't use wz_messages_links:\n%s", plan)
+	}
+}

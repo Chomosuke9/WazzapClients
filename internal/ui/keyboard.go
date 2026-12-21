@@ -360,11 +360,38 @@ func (u *UI) globalKeys(gtx C) {
 		shortcut("P", alt|shift),       // pin
 		shortcut("E", shift),           // emoji picker
 		shortcut(key.NameUpArrow, alt), // focus the newest message
-		key.Filter{Name: key.NameF6},   // next part of the window
+		// WhatsApp's own bindings, Ctrl+Alt and the like, beside ours.
+		shortcut("N", alt),                   // new chat
+		shortcut("N", alt|shift),             // new group
+		shortcut("/", alt),                   // search
+		shortcut(",", alt),                   // settings
+		shortcut("P", alt),                   // profile and about
+		shortcut("]", alt|shift),             // next chat
+		shortcut("[", alt|shift),             // previous chat
+		shortcut("E", alt),                   // emoji panel
+		shortcut("G", alt),                   // GIF panel
+		shortcut("S", alt),                   // sticker panel
+		shortcut("L", alt),                   // lock app
+		shortcut(key.NameUpArrow, 0),         // edit your last message
+		key.Filter{Name: "I", Required: alt}, // open chat info
+		shortcut("B", shift),                 // block chat
+		key.Filter{Name: "R", Required: alt}, // reply
+		shortcut("R", alt),                   // reply privately
+		shortcut("D", alt),                   // forward
+		key.Filter{Name: "8", Required: alt}, // star message
+		key.Filter{Name: "A", Required: alt}, // attachment menu
+		shortcut("R", alt|shift),             // start a voice message
+		key.Filter{Name: "P", Required: alt}, // pause or resume it
+		key.Filter{Name: key.NameF6},         // next part of the window
 		key.Filter{Name: key.NameF6, Required: shift},
 	}
 	for i := 1; i <= 9; i++ {
 		filters = append(filters, shortcut(key.Name(strconv.Itoa(i)), 0)) // the i-th chat
+	}
+	if u.recording() {
+		// Ctrl+Enter sends the voice message; while there is none the
+		// composer keeps the key.
+		filters = append(filters, shortcut(key.NameReturn, 0), shortcut(key.NameEnter, 0))
 	}
 	for {
 		ev, ok := gtx.Event(filters...)
@@ -383,8 +410,15 @@ func (u *UI) globalKeys(gtx C) {
 func (u *UI) runShortcut(gtx C, e key.Event) {
 	mods := e.Modifiers &^ key.ModShortcut
 	if e.Modifiers&key.ModShortcut == 0 {
-		if e.Name == key.NameF6 {
+		switch {
+		case e.Name == key.NameF6:
 			u.cyclePane(gtx, mods&key.ModShift != 0)
+		case e.Name == "I" && mods == key.ModAlt && !u.dialog.isOpen():
+			if c := u.selected; c != nil && u.selPage == u.page {
+				u.openInfo(c.ID)
+			}
+		case mods == key.ModAlt && !u.dialog.isOpen() && !u.ctx.isOpen():
+			u.altShortcut(e.Name)
 		}
 		return
 	}
@@ -395,23 +429,63 @@ func (u *UI) runShortcut(gtx C, e key.Event) {
 	if c != nil && u.selPage != u.page {
 		c = nil
 	}
+	const alt, shift = key.ModAlt, key.ModShift
 	switch {
-	case e.Name == "N" && mods == 0:
-		u.setPage(pageChats)
-		u.setListHidden(false)
-		u.openNewChat()
-	case e.Name == "N":
-		u.setPage(pageChats)
-		u.setListHidden(false)
-		u.openNewGroup(nil)
-	case e.Name == "F" && mods == 0:
+	case (e.Name == key.NameReturn || e.Name == key.NameEnter) && mods == 0:
+		if u.recording() {
+			u.sendRecording()
+		}
+	case e.Name == "B" && mods == shift:
+		if c != nil && !c.IsGroup && !c.Self && !isAgentID(c.ID) && !isChannelID(c.ID) {
+			u.confirmBlock(c.ID, c.Name)
+		}
+	case e.Name == "R" && mods == alt:
+		u.messageShortcut("private")
+	case e.Name == "D" && mods == alt:
+		u.messageShortcut("forward")
+	case e.Name == "R" && mods == alt|shift:
+		if c != nil && !u.recording() {
+			u.micClicked()
+		}
+	case e.Name == "L" && mods == alt:
+		if u.lockSet() {
+			u.lockNow()
+		}
+	case e.Name == "/" || e.Name == "F" && mods == 0:
 		if u.page != pageChats {
 			u.setPage(pageChats)
 		}
 		u.setListHidden(false)
-		u.sidebar.showArchived = false // the search isn't on that page,
-		u.endChatSelect()              // nor in select mode
+		u.sidebar.showArchived = false
+		u.endChatSelect()
 		u.requestFocus(&u.sidebar.search)
+	case e.Name == "]" || e.Name == "[":
+		u.stepChat(e.Name == "[")
+	case e.Name == "P" && mods == alt:
+		u.ShowPage("profile")
+		u.setListHidden(false)
+	case (e.Name == "E" || e.Name == "G" || e.Name == "S") && mods == alt:
+		if c != nil {
+			tab := map[key.Name]pickTab{"E": tabEmoji, "G": tabGIF, "S": tabSticker}[e.Name]
+			if u.picker.open && u.picker.tab == tab {
+				u.closePicker()
+			} else {
+				u.picker.composerTab = tab
+				u.openPicker(pickComposer, nil)
+			}
+		}
+	case e.Name == key.NameUpArrow && mods == 0:
+		if c != nil && u.conv.edit.msg == nil && trimSpace(u.conv.composer.Text()) == "" {
+			u.editLast(c)
+		}
+	case e.Name == "N" && (mods == 0 || mods == alt):
+		u.setPage(pageChats)
+		u.setListHidden(false)
+		u.openNewChat()
+	case e.Name == "N" && mods&shift != 0:
+		u.setPage(pageChats)
+		u.setListHidden(false)
+		u.openNewGroup(nil)
 	case e.Name == ",":
 		u.ShowPage("settings")
 		u.setListHidden(false)
@@ -425,7 +499,7 @@ func (u *UI) runShortcut(gtx C, e key.Event) {
 		if u.page == pageChats && n < len(u.sidebar.visible) {
 			u.open(u.sidebar.visible[n])
 		}
-	case e.Name == key.NameUpArrow:
+	case e.Name == key.NameUpArrow && mods == alt:
 		if c != nil && len(u.kb.msgRows) > 0 {
 			u.focusMessageRow(gtx, u.kb.msgRows[len(u.kb.msgRows)-1])
 		}
@@ -463,6 +537,67 @@ func (u *UI) chatShortcut(c *model.Chat, name key.Name) {
 		if it.key == k && it.run != nil {
 			it.run()
 			u.toast(it.label)
+			return
+		}
+	}
+}
+
+// altShortcut runs WhatsApp's Alt bindings that act in the open chat.
+func (u *UI) altShortcut(name key.Name) {
+	c := u.selected
+	if c == nil || u.selPage != u.page || u.menu.open {
+		return
+	}
+	switch name {
+	case "R":
+		u.messageShortcut("reply")
+	case "8":
+		u.messageShortcut("star")
+	case "A":
+		if u.sendBlocked(c) == "" && !u.recording() {
+			u.openAttachMenu()
+		}
+	case "P":
+		if u.recording() {
+			if u.rec.draft == nil {
+				u.pauseRecording()
+			} else {
+				u.resumeRecording()
+			}
+		}
+	}
+}
+
+// shortcutMessage is the message a message shortcut acts on: the focused
+// one, or else the newest in the open chat.
+func (u *UI) shortcutMessage() *model.Message {
+	if id := u.kb.msg; id != "" {
+		if _, ok := u.kb.rowOf[id]; ok {
+			for _, m := range u.msgs {
+				if m.ID == id {
+					return m
+				}
+			}
+		}
+	}
+	for i := len(u.msgs) - 1; i >= 0; i-- {
+		if m := u.msgs[i]; m.Kind != model.KindSystem {
+			return m
+		}
+	}
+	return nil
+}
+
+// messageShortcut runs the item of the message menu that a shortcut
+// stands for (Reply, Reply privately, Forward, Star), when the menu has it.
+func (u *UI) messageShortcut(k string) {
+	c, m := u.selected, u.shortcutMessage()
+	if c == nil || m == nil {
+		return
+	}
+	for _, it := range u.messageMenuItems(c, m) {
+		if it.key == k && it.run != nil {
+			it.run()
 			return
 		}
 	}
@@ -590,6 +725,22 @@ func (u *UI) noteMessageRows(rows []convRow) {
 		if r.kind == rowMessage && r.msg != nil {
 			k.msgRows = append(k.msgRows, r.msg.ID)
 			k.rowOf[r.msg.ID] = i
+		}
+	}
+}
+
+// editLast edits your newest message in the open chat that can still be
+// edited, as WhatsApp's Ctrl+↑ does.
+func (u *UI) editLast(c *model.Chat) {
+	if isChannelID(c.ID) && !u.ownsChannel(c.ID) || u.sendBlocked(c) != "" {
+		return
+	}
+	for i := len(u.msgs) - 1; i >= 0; i-- {
+		if m := u.msgs[i]; m.FromMe {
+			if m.CanEdit(u.now()) {
+				u.startEdit(m)
+			}
+			return
 		}
 	}
 }

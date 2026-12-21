@@ -45,7 +45,22 @@ func statusTime(t, now time.Time) string {
 	case sameDay(t, now.AddDate(0, 0, -1)):
 		return "Yesterday at " + t.Format("15:04")
 	}
-	return t.Format("02/01/2006") + " at " + t.Format("15:04")
+	return shortDate(t) + " at " + t.Format("15:04")
+}
+
+// statusAge is how long ago an update was posted, as WhatsApp's viewer
+// says it: "Just now", "12m", "4h", then the date and time.
+func statusAge(t, now time.Time) string {
+	d := now.Sub(t)
+	switch {
+	case d < time.Minute:
+		return "Just now"
+	case d < time.Hour:
+		return itoa(int(d/time.Minute)) + "m"
+	case d < 24*time.Hour:
+		return itoa(int(d/time.Hour)) + "h"
+	}
+	return statusTime(t, now)
 }
 
 // layoutStatusList draws the Status page: your own status, then recent
@@ -154,10 +169,10 @@ func (u *UI) layoutStatusList(gtx C) D {
 					return u.hiddenHeading(gtx)
 				}
 				if e.label != "" {
-					return u.sectionLabel(gtx, e.label, layout.Inset{Left: 27, Top: 31.5, Bottom: 22}, labelOpts{maxLines: 1})
+					return u.sectionLabel(gtx, e.label, layout.Inset{Left: 27, Top: 34, Bottom: 19}, labelOpts{maxLines: 1})
 				}
 				t := e.thread
-				return u.statusRow(gtx, "status:"+t.ID, t, t.Name, statusTime(t.Latest().Time, now), 76, false)
+				return u.statusRow(gtx, "status:"+t.ID, t, t.Name, statusTime(t.Latest().Time, now), 73, false)
 			})
 		}),
 	)
@@ -400,7 +415,6 @@ type statusViewer struct {
 	index    int
 	shownAt  time.Time
 	closeBtn widget.Clickable
-	backBtn  widget.Clickable
 	prev     widget.Clickable
 	next     widget.Clickable
 	pauseBtn widget.Clickable
@@ -428,7 +442,6 @@ type statusViewer struct {
 	channel    widget.Clickable // "View channel", on a channel's post shared
 	card       widget.Clickable // the card on a channel's post shared (statuscard.go)
 	deleteBtn  widget.Clickable // delete your own group status
-	backdrop   tween            // the blurred update behind it fading in
 	views      statusViews      // who saw your own update (statusviews.go)
 	// more is the update whose whole text shows, after "Read more", in a
 	// list of its own over the darkened update.
@@ -638,7 +651,7 @@ func (u *UI) layoutStatusViewer(gtx C) {
 		}
 	}
 	if v.isOpen() {
-		if v.closeBtn.Clicked(gtx) || v.backBtn.Clicked(gtx) {
+		if v.closeBtn.Clicked(gtx) {
 			v.close()
 		}
 		// A click beside a text shown whole shows its first lines again.
@@ -733,8 +746,8 @@ func (u *UI) layoutStatusViewer(gtx C) {
 	// controls fade: a fade of the whole window would need an opacity layer
 	// that size, and Gio keeps its texture for good.
 	e := easeOut(a)
+	// A plain dark backdrop, as WhatsApp Web's (no blurred copy).
 	fillRect(gtx, image.Rectangle{Max: sz}, faded(p.StatusBg, e))
-	u.statusBackdrop(gtx, up, a == 1 && v.isOpen())
 	// Clicks on the left third go back, anywhere else forward.
 	if v.isOpen() {
 		third := sz.X / 3
@@ -820,7 +833,15 @@ func (u *UI) layoutStatusViewer(gtx C) {
 	if reply {
 		c := u.btn("st:viewermenu")
 		if c.Clicked(gtx) {
-			u.ctx = ctxMenu{kind: ctxStatusRow, chatID: t.ID, at: u.mouse}
+			u.ctx = ctxMenu{kind: ctxStatusView, chatID: t.ID, at: u.mouse}
+		}
+		headBtn(c, icMenu, 24)
+	}
+	if t.Mine && !t.Group {
+		// Your own update's ⋮: Download and Delete, as WhatsApp Web's.
+		c := u.btn("st:mymenu")
+		if c.Clicked(gtx) {
+			u.ctx = ctxMenu{kind: ctxStatusMine, chatID: t.ID, at: u.mouse}
 		}
 		headBtn(c, icMenu, 24)
 	}
@@ -828,13 +849,17 @@ func (u *UI) layoutStatusViewer(gtx C) {
 	if t.Group && up.FromMe {
 		headBtn(&v.deleteBtn, icDelete, 22)
 	}
-	if v.video.player != nil {
+	{
+		// The volume, on every update as WhatsApp Web shows it; its slider
+		// only where there's sound.
 		ic := icVolumeFill
 		if !u.soundOn(v.video.muted) {
 			ic = icVolumeOffFill
 		}
 		headBtn(&v.muteBtn, ic, 24)
-		u.statusVolume(gtx, image.Rect(bx, cy-gtx.Dp(24), bx+gtx.Dp(48), cy+gtx.Dp(24)))
+		if v.video.player != nil {
+			u.statusVolume(gtx, image.Rect(bx, cy-gtx.Dp(24), bx+gtx.Dp(48), cy+gtx.Dp(24)))
+		}
 	}
 	ic := icPauseFill
 	if v.paused {
@@ -846,7 +871,7 @@ func (u *UI) layoutStatusViewer(gtx C) {
 	name := t.Name
 	id := t.ID
 	if t.Mine {
-		name, id = "My status", u.meID
+		name, id = "You", u.meID // as WhatsApp Web's header says it
 	}
 	if t.Group {
 		name = t.Name + " · " + up.Sender
@@ -900,17 +925,29 @@ func (u *UI) layoutStatusViewer(gtx C) {
 		cap.at(gtx, frame.Min.X+gtx.Dp(16), bottom-cap.size.Y)
 	}
 
-	// Back and close, in the window's corners.
-	for _, b := range []struct {
-		c  *widget.Clickable
-		ic *icon.Icon
-		x  int
-	}{{&v.backBtn, icBack, gtx.Dp(18)}, {&v.closeBtn, icClose, sz.X - gtx.Dp(54)}} {
-		t := op.Offset(image.Pt(b.x, gtx.Dp(7))).Push(gtx.Ops)
+	// Close in the window's corner, as WhatsApp Web has it.
+	{
+		t := op.Offset(image.Pt(sz.X-gtx.Dp(54), gtx.Dp(7))).Push(gtx.Ops)
 		bg := gtx
 		bg.Constraints = layout.Constraints{Max: image.Pt(gtx.Dp(48), gtx.Dp(48))}
-		u.iconButton(bg, b.c, b.ic, 48, 26, white)
+		u.iconButton(bg, &v.closeBtn, icClose, 48, 26, white)
 		t.Pop()
+	}
+	// The round ‹ and › at the window's sides, over the halves that go
+	// back and forward.
+	if !zoomed {
+		d := gtx.Dp(36)
+		arrow := func(x int, ic *icon.Icon, c *widget.Clickable) {
+			bg := mix(argb(0x000000, 0x70), argb(0xffffff, 0x40), u.hover(gtx, c))
+			t := op.Offset(image.Pt(x, (sz.Y-d)/2)).Push(gtx.Ops)
+			fillCircle(gtx, image.Pt(d/2, d/2), d/2, bg)
+			centerIn(gtx, d, iconW(ic, 22, white))
+			t.Pop()
+		}
+		if v.index > 0 {
+			arrow(gtx.Dp(24), icChevronLeft, &v.prev)
+		}
+		arrow(sz.X-gtx.Dp(24)-d, icChevronRight, &v.next)
 	}
 
 	if reply {
@@ -945,32 +982,6 @@ func shade(gtx C, r image.Rectangle, a0, a1 uint8) {
 	paint.PaintOp{}.Add(gtx.Ops)
 }
 
-// statusBackdrop draws the update blurred across the window once the
-// viewer is open (on), under a veil that lifts as it fades in.
-func (u *UI) statusBackdrop(gtx C, up *model.StatusUpdate, on bool) {
-	v := &u.status.viewer
-	if !on {
-		v.backdrop = tween{}
-		return
-	}
-	k := easeOut(v.backdrop.step(gtx, true, 2*durDialog))
-	r := image.Rectangle{Max: gtx.Constraints.Max}
-	switch {
-	case len(up.Thumb) > 0:
-		th := up.Thumb
-		e := u.images.getBlurred("st:"+up.ID, func() []byte { return th })
-		if e.state != imgReady {
-			return
-		}
-		paintCover(gtx, e.op, e.size, r)
-	case up.Media == model.MediaNone && up.Background != 0:
-		fillRect(gtx, r, argbColor(up.Background))
-	default:
-		return
-	}
-	fillRect(gtx, r, faded(u.pal.StatusBg, lerp(1, 0.72, k)))
-}
-
 // statusSubtitle is the line under the poster's name: when the update was
 // posted, whether it was deleted (kept with Keep deleted messages) and
 // whether it mentioned you or a group of yours, which leads to the
@@ -979,7 +990,7 @@ func (u *UI) statusSubtitle(gtx C, up *model.StatusUpdate) D {
 	v := &u.status.viewer
 	dim := argb(0xffffff, 0xd8)
 	const size = 13.5
-	line := []layout.FlexChild{layout.Rigid(u.label(size, statusTime(up.Time, u.now()), dim, labelOpts{maxLines: 1}).Layout)}
+	line := []layout.FlexChild{layout.Rigid(u.label(size, statusAge(up.Time, u.now()), dim, labelOpts{maxLines: 1}).Layout)}
 	dot := layout.Rigid(u.label(size, " • ", dim, labelOpts{maxLines: 1}).Layout)
 	if !up.Revoked.IsZero() {
 		// Kept with Keep deleted messages (extras.go).
@@ -1425,4 +1436,62 @@ func firstStatusAuthorID(t *model.StatusThread, up *model.StatusUpdate) string {
 		return up.SenderID
 	}
 	return t.ID
+}
+
+// statusViewerItems is the viewer's ⋮ on someone's update, as WhatsApp
+// Web's: Forward, Report and Hide.
+func (u *UI) statusViewerItems(id string) []menuItem {
+	v := &u.status.viewer
+	t := v.thread
+	if t == nil || t.ID != id || v.index >= len(t.Updates) {
+		return nil
+	}
+	up := t.Updates[v.index]
+	items := []menuItem{
+		{key: "stv-forward", ic: icForward, label: "Forward", run: func() {
+			v.paused = true
+			u.openForward([]*model.Message{statusMsg(t, up)})
+		}},
+		{key: "stv-report", ic: icThumbDown, label: "Report", run: func() { u.confirmReportStatus(t) }},
+	}
+	return append(items, u.statusRowItems(id)...)
+}
+
+// confirmReportStatus answers Report with WhatsApp's question. Reports
+// only go from the phone, so the dialog says so and offers to block.
+func (u *UI) confirmReportStatus(t *model.StatusThread) {
+	const title = "Report this status update to WhatsApp?"
+	body := "WhatsApp would get this status update, and its poster won't be notified. " +
+		"This app can't send reports yet: report it from your phone."
+	name := shortName(t.Name)
+	u.confirm(title, body+" You can block "+name+" here.",
+		dialogButton{label: "Block " + name, danger: true, run: func() { u.backend.SetBlocked(t.ID, true) }})
+}
+
+// myStatusItems is the viewer's ⋮ on one of your own updates: Download
+// (a photo or video) and Delete, which removes it for everyone.
+func (u *UI) myStatusItems() []menuItem {
+	v := &u.status.viewer
+	t := v.thread
+	if t == nil || !t.Mine || t.Group || v.index >= len(t.Updates) {
+		return nil
+	}
+	up := t.Updates[v.index]
+	var items []menuItem
+	if up.Media != model.MediaNone {
+		items = append(items, menuItem{key: "stm-save", ic: icDownload, label: "Download", run: func() {
+			u.backend.SaveMedia(statusMsg(t, up))
+		}})
+	}
+	return append(items, menuItem{key: "stm-delete", ic: icDelete, label: "Delete", run: func() {
+		v.paused = true
+		u.confirm("Delete this status update?", "It will be deleted for everyone who received it.",
+			dialogButton{label: "Delete", danger: true, run: func() {
+				if err := u.backend.DeleteGroupStatus("", up.ID); err != nil {
+					u.toast(err.Error())
+					return
+				}
+				u.status.viewer.close()
+			}})
+	}})
 }

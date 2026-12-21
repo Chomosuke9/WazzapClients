@@ -20,7 +20,7 @@ func muteStatus(c *model.Chat) string {
 	case c.MuteUntil.IsZero():
 		return "Muted always"
 	}
-	return "Muted until " + c.MuteUntil.Format("02/01/2006 15:04")
+	return "Muted until " + shortDate(c.MuteUntil) + " " + c.MuteUntil.Format("15:04")
 }
 
 // muteRow is a chat's mute in its menus: a submenu of WhatsApp's
@@ -49,6 +49,17 @@ func (u *UI) listsRow(c *model.Chat) menuItem {
 		}
 	}
 	return menuItem{key: "lists", ic: icAddToList, label: label, arrow: true, more: func() []menuItem { return u.listItems(c) }}
+}
+
+// listLabel is how WhatsApp's info pages name the lists row: "Change
+// list" once the chat is in one, as its menus say.
+func (u *UI) listLabel(id string) string {
+	for _, l := range u.lists {
+		if slices.Contains(l.Chats, id) {
+			return "Change list"
+		}
+	}
+	return "Add to list"
 }
 
 // openMuteMenu opens the mute choices at the pointer.
@@ -102,13 +113,41 @@ func (u *UI) openListsMenu(c *model.Chat) {
 }
 
 func (u *UI) confirmClearChat(id string) {
-	u.confirm("Clear this chat?", "Messages will only be removed from this device and your devices on the newer versions of WhatsApp.",
-		dialogButton{label: "Clear chat", primary: true, run: func() { u.backend.ClearChat(id) }})
+	title := "Clear this chat?"
+	if c := u.chatByID(id); c != nil && c.Name != "" {
+		title = "Clear \"" + c.Name + "\" chat?"
+	}
+	d := &u.dialog
+	u.confirm(title, "This chat will be empty but will remain in your chat list.",
+		dialogButton{label: "Clear chat", danger: true, run: func() { u.backend.ClearChat(id, d.toggleOn) }})
+	d.stacked, d.toggle = true, "Keep starred messages"
 }
 
+// confirmExitGroup asks like WhatsApp: exit, or exit and delete the chat,
+// with the "Report to WhatsApp" switch (reports only go from the phone, so
+// switching it on says so after leaving).
 func (u *UI) confirmExitGroup(id, name string) {
-	u.confirm("Exit \""+name+"\"?", "Only group admins will be notified that you left the group.",
-		dialogButton{label: "Exit group", primary: true, danger: true, run: func() { u.backend.LeaveGroup(id) }})
+	d := &u.dialog
+	report := func() {
+		if d.toggleOn {
+			u.reportUnsupported()
+		}
+	}
+	u.confirm("Exit group: \""+name+"\"?", "Only admins are notified when you leave a group.",
+		dialogButton{label: "Exit group", danger: true, run: func() { u.backend.LeaveGroup(id); report() }},
+		dialogButton{label: "Exit and delete for me", danger: true, run: func() {
+			u.backend.LeaveGroup(id)
+			u.deleteChat(id)
+			report()
+		}})
+	d.stacked, d.toggle = true, "Report to WhatsApp"
+	d.toggleSub = "The last 5 messages in this chat will be sent to WhatsApp. No one in the group will know about this report."
+}
+
+// confirmExitCommunity offers to leave a community and all of its groups.
+func (u *UI) confirmExitCommunity(id, name string) {
+	u.confirm("Exit \""+name+"\"?", "You'll exit the community and all of its groups. Only admins are notified.",
+		dialogButton{label: "Exit community", danger: true, run: func() { u.backend.LeaveGroup(id) }})
 }
 
 func (u *UI) confirmDeleteChat(id string) {

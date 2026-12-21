@@ -32,7 +32,7 @@ func listTime(t, now time.Time) string {
 	case d < 7:
 		return t.Weekday().String()
 	default:
-		return t.Format("02/01/2006")
+		return shortDate(t)
 	}
 }
 
@@ -46,6 +46,16 @@ func dateChip(t, now time.Time) string {
 	case d < 7:
 		return t.Weekday().String()
 	default:
-		return t.Format("02/01/2006")
+		return shortDate(t)
 	}
+}
+
+// withStop ends s with a full stop unless it ends with punctuation already
+// (or is empty).
+func withStop(s string) string {
+	t := strings.TrimRight(s, " ")
+	if t == "" || strings.HasSuffix(t, ".") || strings.HasSuffix(t, "!") || strings.HasSuffix(t, "?") || strings.HasSuffix(t, "…") {
+		return t
+	}
+	return t + "."
 }

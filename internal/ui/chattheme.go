@@ -608,7 +608,7 @@ func (u *UI) themePages(gtx C, id string, w int) (string, []layout.Widget) {
 	case "wall":
 		return "Wallpaper", u.wallRows(gtx, id, w)
 	case "color":
-		return "Color", u.colorRows(gtx, id, w)
+		return "Solid colour", u.colorRows(gtx, id, w)
 	case "pos":
 		return "Photo position", u.wallPosRows(gtx, id, w)
 	}
@@ -730,29 +730,57 @@ func grid(n int, cell image.Point, gap, w int, draw func(gtx C, i int)) []layout
 	return rows
 }
 
-// themeSets are WhatsApp's Themes in the order they're offered: Default
-// and the themes without a photo wallpaper, then those with one.
-func themeSets() (plain, stock []int) {
+// themeFirst are the plain themes WhatsApp Web offers first, after
+// Default: blue, grey, sky blue and indigo on a plain background.
+var themeFirst = []string{"Default-Blue@Minimal", "Default-Mono@Minimal", "Sky-Blue@Minimal", "Pearl-Indigo@Minimal"}
+
+// themeIndex finds a theme by its id, or -1.
+func themeIndex(id string) int {
+	return slices.IndexFunc(chatThemes, func(t chatTheme) bool { return t.id == id })
+}
+
+// themeSets are WhatsApp's Themes in the order WhatsApp Web offers them:
+// plain is Default and the plain themes it shows first, stock the themes
+// with a wallpaper of their own (here doodles: no WhatsApp photos), the
+// rest after.
+func themeSets() (plain, stock, rest []int) {
+	plain = []int{0}
+	for _, id := range themeFirst {
+		if i := themeIndex(id); i > 0 {
+			plain = append(plain, i)
+		}
+	}
 	for i, t := range chatThemes {
 		switch {
-		case i == 0, !t.stock:
-			plain = append(plain, i)
-		case t.kind == vibrant:
+		case i == 0 || slices.Contains(plain, i):
+		case t.stock && t.kind == vibrant:
 			stock = append(stock, i)
 		}
 	}
-	return plain, stock
+	// The plain vibrant ones (green, blue, …) with doodles, then their
+	// tonal and minimal forms.
+	for i, t := range chatThemes {
+		if i > 0 && !t.stock && t.kind == vibrant && !slices.Contains(plain, i) {
+			rest = append(rest, i)
+		}
+	}
+	for i, t := range chatThemes {
+		if i > 0 && !t.stock && t.kind != vibrant && !slices.Contains(plain, i) {
+			rest = append(rest, i)
+		}
+	}
+	return plain, stock, rest
 }
 
-// themeTiles lays the themes set out three to a row.
-func (u *UI) themeTiles(gtx C, id string, set []int, w int) []layout.Widget {
+// themeTiles lays the themes set out cols to a row.
+func (u *UI) themeTiles(gtx C, id string, set []int, w, cols int) []layout.Widget {
 	l := u.lookOf(id)
 	cur := -1
 	if l.wall == "" {
 		cur = l.scheme
 	}
 	gap := gtx.Dp(12)
-	cw := (w - 2*gap) / 3
+	cw := (w - (cols-1)*gap) / cols
 	return grid(len(set), image.Pt(cw, cw*2/3), gap, w, func(gtx C, j int) {
 		u.themeSwatch(gtx, id, set[j], set[j] == cur)
 	})
@@ -764,7 +792,7 @@ func (u *UI) themeRows(gtx C, id string, w int) []layout.Widget {
 	p := u.pal
 	l := u.lookOf(id)
 	lp := u.lookPalette(l)
-	plain, stock := themeSets()
+	plain, stock, _ := themeSets()
 	set := append(append([]int{}, plain[:min(3, len(plain))]...), stock[:min(3, len(stock))]...)
 	if l.wall == "" && !slices.Contains(set, l.scheme) && len(set) > 1 {
 		set[1] = l.scheme // the chat's own theme is always among them
@@ -806,7 +834,7 @@ func (u *UI) themeRows(gtx C, id string, w int) []layout.Widget {
 			)
 		})
 	}}
-	rows = append(rows, u.themeTiles(gtx, id, set, w)...)
+	rows = append(rows, u.themeTiles(gtx, id, set, w, 3)...)
 	rows = append(rows,
 		func(gtx C) D {
 			return layout.Inset{Top: 6}.Layout(gtx, func(gtx C) D {
@@ -846,10 +874,18 @@ func (u *UI) themeRows(gtx C, id string, w int) []layout.Widget {
 	return append(rows, u.shareRows(gtx, id)...)
 }
 
-// allThemeRows is See all's page: every Theme.
+// allThemeRows is See all's page: every Theme, two to a row as on
+// WhatsApp Web: the plain ones, WhatsApp green with its doodles, the
+// themes with a wallpaper of their own, then the rest.
 func (u *UI) allThemeRows(gtx C, id string, w int) []layout.Widget {
-	plain, stock := themeSets()
-	return u.themeTiles(gtx, id, append(plain, stock...), w)
+	plain, stock, rest := themeSets()
+	all := append([]int{}, plain...)
+	if g := themeIndex("WhatsApp-Green"); g > 0 {
+		all = append(all, g)
+		rest = slices.DeleteFunc(slices.Clone(rest), func(i int) bool { return i == g })
+	}
+	all = append(append(all, stock...), rest...)
+	return u.themeTiles(gtx, id, all, w, 2)
 }
 
 // themeRow is a row of the first page: an icon, its name, and at the
@@ -1015,10 +1051,12 @@ func (u *UI) bubbleRows(gtx C, id string, w int) []layout.Widget {
 	for _, base := range bubbleThemes {
 		set = append(set, schemeIndex(base), schemeIndex(base+"@Tonal"))
 	}
-	cell, gap := image.Pt(gtx.Dp(72), gtx.Dp(72)), gtx.Dp(12)
-	// An even number of columns keeps each theme's two side by side.
-	cols := max(2, (w+gap)/(cell.X+gap)&^1)
-	return grid(len(set), cell, gap, cols*(cell.X+gap)-gap, func(gtx C, j int) {
+	// Four to a row, spread over the panel's width as on WhatsApp Web;
+	// each theme's two side by side.
+	side := min(gtx.Dp(76), w/5)
+	gap := max(gtx.Dp(8), (w-4*side)/3)
+	cell := image.Pt(side, side)
+	return grid(len(set), cell, gap, 4*side+3*gap, func(gtx C, j int) {
 		i := set[j]
 		col := rgb(chatThemes[i].colors(u.dark).out)
 		if schemeOf(u.scheme) != nil {
@@ -1049,26 +1087,17 @@ func (u *UI) wallRows(gtx C, id string, w int) []layout.Widget {
 			cur = "theme:" + t.base
 		}
 	}
-	rows := []layout.Widget{func(gtx C) D {
-		return layout.Inset{Top: 4, Bottom: 16}.Layout(gtx, func(gtx C) D {
-			return layout.Flex{Spacing: layout.SpaceAround}.Layout(gtx,
-				layout.Rigid(func(gtx C) D {
-					return u.themeAction(gtx, "theme:gallery", "Photo", func(gtx C, r image.Rectangle) {
-						t := op.Offset(r.Min.Add(image.Pt(r.Dx()/2-gtx.Dp(14), r.Dy()/2-gtx.Dp(14)))).Push(gtx.Ops)
-						drawIcon(gtx, icPhotoLibrary, 28, u.pal.IconStrong)
-						t.Pop()
-					})
-				}),
-				layout.Rigid(func(gtx C) D {
-					return u.themeAction(gtx, "theme:go:color", "Color", func(gtx C, r image.Rectangle) {
-						t := op.Offset(r.Min.Add(image.Pt(r.Dx()/2-gtx.Dp(14), r.Dy()/2-gtx.Dp(14)))).Push(gtx.Ops)
-						drawIcon(gtx, icPalette, 28, u.pal.IconStrong)
-						t.Pop()
-					})
-				}),
-			)
-		})
-	}}
+	// Solid colour first, as WhatsApp Web lists it, then a photo of
+	// yours (WhatsApp Web has no such row; its own photos aren't here).
+	rows := []layout.Widget{
+		func(gtx C) D {
+			return u.themeRow(gtx, "theme:go:color", icPalette, "Solid colour", func(gtx C) D { return D{} })
+		},
+		func(gtx C) D {
+			return u.themeRow(gtx, "theme:gallery", icPhotoLibrary, "Photo", func(gtx C) D { return D{} })
+		},
+		layout.Spacer{Height: 12}.Layout,
+	}
 	walls := []string{"default", "plain"}
 	if kind, _, _ := strings.Cut(cur, ":"); kind == "photo" || kind == "color" || kind == "solid" || kind+":" == sharedWall {
 		walls = append([]string{cur}, walls...)
@@ -1080,9 +1109,11 @@ func (u *UI) wallRows(gtx C, id string, w int) []layout.Widget {
 			walls = append(walls, "theme:"+t.base)
 		}
 	}
-	rows = append(rows, u.themeHeading("Wallpapers"))
-	cell := image.Pt(gtx.Dp(82), gtx.Dp(118))
-	rows = append(rows, grid(len(walls), cell, gtx.Dp(8), w, func(gtx C, i int) {
+	// Two to a row, as WhatsApp Web's.
+	gap := gtx.Dp(12)
+	cw := (w - gap) / 2
+	cell := image.Pt(cw, cw*5/4)
+	rows = append(rows, grid(len(walls), cell, gap, w, func(gtx C, i int) {
 		wall := walls[i]
 		c := u.btn("wall:" + wall)
 		if c.Clicked(gtx) {
@@ -1127,14 +1158,49 @@ func (u *UI) wallRows(gtx C, id string, w int) []layout.Widget {
 	return rows
 }
 
-// colorRows is the Color page: the plain color wallpapers.
+// colorRows is the Solid colour page: the doodles' switch, then the
+// plain color wallpapers as large rounded squares, two to a row, as on
+// WhatsApp Web.
 func (u *UI) colorRows(gtx C, id string, w int) []layout.Widget {
-	cur := u.lookOf(id).wall
-	cell := image.Pt(gtx.Dp(72), gtx.Dp(72))
-	return grid(len(solidWalls), cell, gtx.Dp(12), w, func(gtx C, i int) {
+	l := u.lookOf(id)
+	cur := l.wall
+	if u.btn("color:doodles").Clicked(gtx) {
+		on := u.bareWall(l)
+		if id == lookAll {
+			u.setDoodles(on)
+		} else {
+			l.bare, l.doodles = !on && u.doodles, on && !u.doodles
+			u.setLook(id, l)
+		}
+		l = u.lookOf(id)
+	}
+	rows := []layout.Widget{
+		func(gtx C) D {
+			return u.themeRow(gtx, "color:doodles", icDoodles, "WhatsApp doodles", func(gtx C) D {
+				return u.themeSwitch(gtx, "color:doodles", !u.bareWall(l))
+			})
+		},
+		layout.Spacer{Height: 12}.Layout,
+	}
+	gap := gtx.Dp(12)
+	cw := (w - gap) / 2
+	return append(rows, grid(len(solidWalls), image.Pt(cw, cw), gap, w, func(gtx C, i int) {
 		key := "color:" + itoa(i)
-		if _, clicked := u.circle(gtx, key, solidLook(solidWalls[i], u.dark).bg, u.themeBg(), cur == key); clicked {
+		c := u.btn(key)
+		if c.Clicked(gtx) {
 			u.setWall(id, key)
 		}
-	})
+		lp := solidLook(solidWalls[i], u.dark)
+		clickable(gtx, c, func(gtx C) D {
+			sz := gtx.Constraints.Max
+			u.swatchFrame(gtx, sz, cur == key, u.hover(gtx, c), lp.bg)
+			if !u.bareWall(l) {
+				in := image.Rectangle{Max: sz}.Inset(gtx.Dp(3))
+				t := op.Offset(in.Min).Push(gtx.Ops)
+				u.drawDoodles(gtx, in.Size(), gtx.Dp(12)-gtx.Dp(3), lp.doodle, wallSwatchScale)
+				t.Pop()
+			}
+			return D{Size: sz}
+		})
+	})...)
 }

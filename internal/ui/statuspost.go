@@ -2,6 +2,7 @@ package ui
 
 import (
 	"image"
+	"image/color"
 	"strings"
 
 	"gioui.org/f32"
@@ -99,8 +100,12 @@ type statusTextState struct {
 	anim    tween
 	ed      widget.Editor
 	color   int // index in statusColors
+	font    int // index in statusFonts, which Aa cycles
 	// audience says who it goes to (statusAudienceLabel), "" while unknown.
 	audience string
+	// privacy: its audience chip opened Status privacy, drawn over the
+	// composer's left side as WhatsApp does, rather than in the list.
+	privacy bool
 }
 
 func (s *statusTextState) isOpen() bool { return s.open && !s.closing }
@@ -112,6 +117,7 @@ func (u *UI) openStatusText() {
 	s.ed.Submit, s.ed.MaxLen, s.ed.Alignment = true, maxStatusText, text.Middle
 	s.ed.SetText("")
 	s.color = int(u.now().Unix()/60) % len(statusColors)
+	s.font = 0
 	s.audience = statusAudienceLabel(u.backend.StatusPrivacy())
 	u.requestFocus(&s.ed)
 }
@@ -148,6 +154,10 @@ func (u *UI) closeStatusText() {
 		s.closing = true
 		u.requestFocus(nil)
 	}
+	if s.privacy {
+		u.closeStatusPrivacy() // opened from its audience chip
+		s.privacy = false
+	}
 }
 
 // postStatusText posts the typed text and closes the composer.
@@ -157,7 +167,7 @@ func (u *UI) postStatusText() {
 	if !s.isOpen() || txt == "" {
 		return
 	}
-	u.backend.PostStatus(model.StatusPost{GroupID: s.groupID, Text: txt, Background: statusColors[s.color]})
+	u.backend.PostStatus(model.StatusPost{GroupID: s.groupID, Text: txt, Background: statusColors[s.color], Font: statusFonts[s.font].proto})
 	u.closeStatusText()
 }
 
@@ -187,6 +197,10 @@ func (u *UI) layoutStatusText(gtx C) {
 		}
 		if u.btn("stt:color").Clicked(gtx) {
 			s.color = (s.color + 1) % len(statusColors)
+			u.requestFocus(&s.ed)
+		}
+		if u.btn("stt:font").Clicked(gtx) {
+			s.font = (s.font + 1) % len(statusFonts)
 			u.requestFocus(&s.ed)
 		}
 		if u.btn("stt:emoji").Clicked(gtx) {
@@ -241,6 +255,9 @@ func (u *UI) layoutStatusText(gtx C) {
 	u.iconButton(gtx, u.btn("stt:color"), icPalette, 48, 26, white)
 	tr.Pop()
 	tr = op.Offset(image.Pt(sz.X-gtx.Dp(116), gtx.Dp(16))).Push(gtx.Ops)
+	u.statusFontButton(gtx, white)
+	tr.Pop()
+	tr = op.Offset(image.Pt(sz.X-gtx.Dp(168), gtx.Dp(16))).Push(gtx.Ops)
 	u.iconButton(gtx, u.btn("stt:emoji"), icEmoji, 48, 26, white)
 	tr.Pop()
 
@@ -254,6 +271,8 @@ func (u *UI) layoutStatusText(gtx C) {
 		ed.Color = white
 		ed.HintColor = argb(0xffffff, 0xb0)
 		ed.SelectionColor = argb(0xffffff, 0x50)
+		f := statusFonts[s.font]
+		ed.Font.Typeface, ed.Font.Weight, ed.Font.Style = f.face, f.weight, f.style
 		return ed.Layout(gtx)
 	})
 	box.at(gtx, (sz.X-w)/2, (sz.Y-box.size.Y)/2)
@@ -278,26 +297,71 @@ func (u *UI) layoutStatusText(gtx C) {
 	}
 
 	if s.audience != "" && s.groupID == "" {
+		// WhatsApp's audience chip: an outlined pill that opens Status
+		// privacy, to change who sees it before posting.
+		chip := u.btn("stt:audience")
+		if chip.Clicked(gtx) && s.isOpen() {
+			s.privacy = true
+			u.openStatusPrivacy()
+		}
 		who := record(gtx, func(gtx C) D {
 			gtx.Constraints.Min = image.Point{}
 			gtx.Constraints.Max.X = max(0, sz.X-gtx.Dp(148))
-			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-				layout.Rigid(func(gtx C) D { return statusIcon(gtx, 20, white, false) }),
-				layout.Rigid(layout.Spacer{Width: 8}.Layout),
-				layout.Rigid(u.label(15, s.audience, white, labelOpts{weight: font.Medium, maxLines: 1}).Layout),
-			)
+			return clickable(gtx, chip, func(gtx C) D {
+				in := layout.Inset{Left: 14, Right: 16, Top: 8, Bottom: 8}
+				m := op.Record(gtx.Ops)
+				d := in.Layout(gtx, func(gtx C) D {
+					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+						layout.Rigid(func(gtx C) D { return statusIcon(gtx, 20, white, false) }),
+						layout.Rigid(layout.Spacer{Width: 8}.Layout),
+						layout.Rigid(u.label(15, s.audience, white, labelOpts{weight: font.Medium, maxLines: 1}).Layout),
+					)
+				})
+				c := m.Stop()
+				rr := d.Size.Y / 2
+				if a := u.hover(gtx, chip); a > 0 {
+					fillRRect(gtx, image.Rectangle{Max: d.Size}, rr, argb(0xffffff, uint8(0x26*a)))
+				}
+				strokeRRect(gtx, image.Rectangle{Max: d.Size}, rr, float32(max(1, gtx.Dp(1))), argb(0xffffff, 0xb0))
+				c.Add(gtx.Ops)
+				return d
+			})
 		})
-		who.at(gtx, gtx.Dp(32), sz.Y-gtx.Dp(62)-who.size.Y/2)
+		who.at(gtx, gtx.Dp(24), sz.Y-gtx.Dp(62)-who.size.Y/2)
+	}
+	if s.privacy {
+		if !u.status.privacy.open() && !u.statusPrivacyShown() {
+			s.privacy = false
+		} else {
+			// Over the composer's left side, the width of the chat list.
+			w := u.listWidth(gtx, sz.X-gtx.Dp(railWidth))
+			pg := gtx
+			pg.Constraints = layout.Exact(image.Pt(w, sz.Y))
+			fillRect(pg, image.Rectangle{Max: image.Pt(w, sz.Y)}, p.Panel)
+			u.layoutStatusPrivacy(pg)
+		}
 	}
 
-	if trimSpace(s.ed.Text()) != "" {
+	{
+		// The send button is always there, as WhatsApp's: dim until there's
+		// something to post.
+		ready := trimSpace(s.ed.Text()) != ""
 		d := gtx.Dp(60)
 		tr := op.Offset(image.Pt(sz.X-gtx.Dp(32)-d, sz.Y-gtx.Dp(32)-d)).Push(gtx.Ops)
 		c := u.btn("stt:send")
-		clickable(gtx, c, func(gtx C) D {
-			fillCircle(gtx, image.Pt(d/2, d/2), d/2, mix(p.Green, white, 0.12*u.hover(gtx, c)))
-			return centerIn(gtx, d, iconW(icSend, 26, p.OnGreen))
-		})
+		draw := func(gtx C) D {
+			bg, fg := mix(p.Green, white, 0.12*u.hover(gtx, c)), p.OnGreen
+			if !ready {
+				bg, fg = faded(p.Green, 0.45), faded(p.OnGreen, 0.55)
+			}
+			fillCircle(gtx, image.Pt(d/2, d/2), d/2, bg)
+			return centerIn(gtx, d, iconW(icSend, 26, fg))
+		}
+		if ready {
+			clickable(gtx, c, draw)
+		} else {
+			draw(gtx)
+		}
 		tr.Pop()
 	}
 }
@@ -330,4 +394,30 @@ func (u *UI) pickGroupStatusAudio() {
 func (u *UI) openGroupStatus(id string) {
 	u.setPage(pageStatus)
 	u.status.groupID = id
+}
+
+// statusFonts are the typefaces Aa cycles through, each with the number
+// the protocol sends it as, so phones show it in theirs.
+var statusFonts = []struct {
+	face   font.Typeface
+	weight font.Weight
+	style  font.Style
+	proto  int32
+}{
+	{"", font.Normal, font.Regular, 0},       // SYSTEM
+	{"", font.Bold, font.Regular, 6},         // SYSTEM_BOLD
+	{"Go Mono", font.Bold, font.Regular, 10}, // COURIERPRIME_BOLD
+	{"Go", font.Normal, font.Italic, 2},      // FB_SCRIPT
+}
+
+// statusFontButton is the composer's Aa, which moves to the next typeface.
+func (u *UI) statusFontButton(gtx C, col color.NRGBA) D {
+	c := u.btn("stt:font")
+	return clickable(gtx, c, func(gtx C) D {
+		sz := gtx.Dp(48)
+		if a := u.hover(gtx, c); a > 0 {
+			fillCircle(gtx, image.Pt(sz/2, sz/2), sz/2, argb(0xffffff, uint8(0x26*a)))
+		}
+		return centerIn(gtx, sz, u.label(17, "Aa", col, labelOpts{weight: font.Medium, maxLines: 1}).Layout)
+	})
 }

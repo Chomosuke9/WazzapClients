@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"image"
+	"image/color"
 	"net/url"
 	"strings"
 	"time"
@@ -8,6 +10,7 @@ import (
 	"gioui.org/layout"
 
 	"github.com/chomosuke9/wazzapclients/internal/model"
+	"github.com/chomosuke9/wazzapclients/internal/ui/icon"
 )
 
 // The open chat's ⋮ menu, and the chat settings it shares with the info
@@ -60,9 +63,9 @@ func (u *UI) convMenuItems(c *model.Chat) []menuItem {
 	}
 	add(menuItem{key: "theme", ic: icPalette, label: "Chat theme", run: func() { u.openChatTheme(c) }})
 	if c.Favorite {
-		add(menuItem{key: "fav", ic: icHeart, label: "Remove from Favourites", run: func() { b.SetFavorite(id, false) }})
+		add(menuItem{key: "fav", ic: icHeart, label: "Remove from favourites", run: func() { b.SetFavorite(id, false) }})
 	} else {
-		add(menuItem{key: "fav", ic: icHeart, label: "Add to Favourites", run: func() { b.SetFavorite(id, true) }})
+		add(menuItem{key: "fav", ic: icHeart, label: "Add to favourites", run: func() { b.SetFavorite(id, true) }})
 	}
 	add(u.listsRow(c))
 	add(menuItem{key: "export", ic: icDownload, label: "Export chat", run: func() { u.exportChat(id) }})
@@ -75,6 +78,10 @@ func (u *UI) convMenuItems(c *model.Chat) []menuItem {
 	add(menuItem{key: "clear", ic: icClear, label: "Clear chat", run: func() { u.confirmClearChat(id) }})
 	if c.IsGroup && c.Left {
 		add(menuItem{key: "delete", ic: icDelete, label: "Delete group", run: func() { u.confirmDeleteGroup(id, c.Name) }})
+	} else if cm := u.announcementsOf(c); cm != nil {
+		// A community's row (its announcements): WhatsApp exits the
+		// whole community from it.
+		add(menuItem{key: "exit", ic: icLogout, label: "Exit community", run: func() { u.confirmExitCommunity(cm.ID, cm.Name) }})
 	} else if c.IsGroup {
 		add(menuItem{key: "exit", ic: icLogout, label: "Exit group", run: func() { u.confirmExitGroup(id, c.Name) }})
 	} else {
@@ -115,8 +122,75 @@ var timerChoices = []struct {
 	{"Off", 0}, {"24 hours", 24 * time.Hour}, {"7 days", 7 * 24 * time.Hour}, {"90 days", 90 * 24 * time.Hour},
 }
 
+// prefTimerIntro is set once the disappearing messages intro was shown.
+const prefTimerIntro = "timer_intro_seen"
+
+// openPrivacyPromise is WhatsApp's "Your chats and calls are private",
+// the Encryption dialog of a group, with an illustration of our own.
+func (u *UI) openPrivacyPromise() {
+	p := u.pal
+	u.dialog = dialogState{kind: dialogConfirm, centred: true,
+		title: "Your chats and calls are private",
+		body: "End-to-end encryption keeps your personal messages and calls between you and the people you choose. " +
+			"No one outside of the chat, not even WhatsApp, can read, listen to, or share them. This includes your:",
+		art: func(gtx C) D {
+			sz := gtx.Dp(104)
+			fillCircle(gtx, image.Pt(sz/2, sz/2), sz/2, mix(p.Dialog, p.Green, 0.18))
+			l := record(gtx, iconW(icLock, 56, p.Green))
+			l.at(gtx, (sz-l.size.X)/2, (sz-l.size.Y)/2)
+			return D{Size: image.Pt(sz, sz)}
+		},
+		bullets: []dialogBullet{
+			{ic: icon.Chat, text: "Text and voice messages"},
+			{ic: icCall, text: "Audio and video calls"},
+			{ic: icPhotoLibrary, text: "Photos, videos and documents"},
+			{ic: icLocation, text: "Location sharing"},
+			{glyph: func(gtx C, col color.NRGBA) D { return statusIcon(gtx, 24, col, false) }, text: "Statuses"},
+		},
+		buttons: []dialogButton{
+			{label: "OK", primary: true},
+			{label: "Learn more", flat: true, run: func() { u.openLink(helpCentreURL) }},
+		},
+	}
+}
+
+// timerIntro shows WhatsApp's "Get started with disappearing messages" the
+// first time a timer is chosen, and reports whether it did: then next
+// runs after its OK.
+func (u *UI) timerIntro(next func()) bool {
+	if u.backend.Pref(prefTimerIntro) != "" {
+		return false
+	}
+	u.backend.SetPref(prefTimerIntro, "1")
+	p := u.pal
+	u.dialog = dialogState{kind: dialogConfirm, stacked: true, closeX: true,
+		title: "Get started with disappearing messages",
+		body:  "This increases your privacy and can improve storage on your device.",
+		art: func(gtx C) D {
+			sz := gtx.Dp(72)
+			fillCircle(gtx, image.Pt(sz/2, sz/2), sz/2, p.Green)
+			g := record(gtx, func(gtx C) D { return disappearingGlyph(gtx, 52, p.OnGreen) })
+			g.at(gtx, (sz-g.size.X)/2, (sz-g.size.Y)/2)
+			return D{Size: image.Pt(sz, sz)}
+		},
+		bullets: []dialogBullet{
+			{ic: icSchedule, text: "New messages disappear for everyone after the selected duration."},
+			{ic: icKeep, text: "Anyone can keep or unkeep messages in the chat. Group admins can limit this."},
+			{ic: icInfo, text: "People may find other ways to save messages."},
+		},
+		buttons: []dialogButton{
+			{label: "OK", primary: true, run: next},
+			{label: "Learn more", run: func() { u.openLink(helpCentreURL) }},
+		},
+	}
+	return true
+}
+
 // openTimerMenu opens the info panel's page of disappearing message timers.
 func (u *UI) openTimerMenu(c *model.Chat) {
+	if u.timerIntro(func() { u.openTimerMenu(c) }) {
+		return
+	}
 	if c.IsGroup {
 		if info := u.backend.Info(c.ID); info != nil && info.Locked && len(info.Members) > 0 && !u.isAdminIn(info) {
 			u.inform("Only admins can change this", "Only group admins can change disappearing messages in this group.")
@@ -159,8 +233,7 @@ type secCode struct {
 // the security code to compare with theirs.
 func (u *UI) openEncryption(c *model.Chat, name string) {
 	if c.IsGroup {
-		u.inform("Encryption", "Messages and calls in this group are end-to-end encrypted. "+
-			"No one outside of it, not even WhatsApp, can read or listen to them.")
+		u.openPrivacyPromise()
 		return
 	}
 	u.secCode = secCode{chatID: c.ID}
@@ -304,44 +377,22 @@ func (u *UI) fetchGroupLink(chat string, reset bool, then func(link string)) {
 	})
 }
 
-// openInviteLink shows the group's invite link, to copy or reset.
+// openInviteLink opens the info panel's "Invite to group via link" page,
+// as WhatsApp does, and asks for the link.
 func (u *UI) openInviteLink(chat string) {
 	u.fetchGroupLink(chat, false, nil)
-	u.dialog = dialogState{kind: dialogConfirm, title: "Invite to group via link",
-		bodyFn: func() string {
-			l := u.link
-			switch {
-			case l.err != "":
-				return l.err
-			case l.link == "":
-				return "Getting the link…"
-			}
-			return "Anyone with WhatsApp can follow this link to join this group. Only share it with people you trust.\n\n" + l.link
-		},
-		buttons: []dialogButton{
-			{label: "Copy link", primary: true, run: func() {
-				if u.link.chatID == chat && u.link.link != "" {
-					u.pendingCopy = u.link.link
-					u.toast("Link copied")
-				}
-			}},
-			{label: "Reset link", danger: true, run: func() {
-				u.confirm("Reset this link?", "The current link will stop working and a new one will be made.",
-					dialogButton{label: "Reset link", primary: true, danger: true, run: func() {
-						u.fetchGroupLink(chat, true, func(string) { u.openInviteLinkShown(chat) })
-					}})
-			}},
-			{label: "Close"},
-		},
+	if !u.info.open || u.info.chatID != chat {
+		u.openInfo(chat)
 	}
+	u.openInfoSub(infoLink)
 }
 
-// openInviteLinkShown shows the link dialog again, without asking for the
-// link a second time.
-func (u *UI) openInviteLinkShown(chat string) {
-	l := u.link
-	u.openInviteLink(chat)
-	u.link = l
+// confirmResetLink asks before making a new invite link.
+func (u *UI) confirmResetLink(chat string) {
+	u.confirm("Reset this link?", "The current link will stop working and a new one will be made.",
+		dialogButton{label: "Reset link", primary: true, danger: true, run: func() {
+			u.fetchGroupLink(chat, true, nil)
+		}})
 }
 
 // inviteByEmail opens a new email with the group's invite link.

@@ -110,6 +110,9 @@ func (b *Backend) DeleteGroupStatus(group, id string) error {
 	if cli == nil {
 		return errors.New("Connect to WhatsApp first.")
 	}
+	if group == "" {
+		return b.deleteOwnStatus(cli, id)
+	}
 	jid, err := types.ParseJID(group)
 	if err != nil || jid.Server != types.GroupServer {
 		return errors.New("That isn't a group.")
@@ -156,4 +159,29 @@ func (b *Backend) isGroupStatusRevoke(e *events.Message) bool {
 	var exists int
 	err := b.db.QueryRowContext(b.ctx, `SELECT 1 FROM wz_status WHERE id = ? AND group_jid = ?`, pm.GetKey().GetID(), e.Info.Chat.String()).Scan(&exists)
 	return err == nil
+}
+
+// deleteOwnStatus revokes one of your own status updates for everyone who
+// got it, as the viewer's Delete does: the revoke goes to the same
+// audience, and the update leaves your thread.
+func (b *Backend) deleteOwnStatus(cli *whatsmeow.Client, id string) error {
+	var fromMe bool
+	if err := b.db.QueryRowContext(b.ctx, `SELECT from_me FROM wz_status WHERE id = ? AND group_jid = ''`, id).Scan(&fromMe); err != nil || !fromMe {
+		return errors.New("No such status update of yours here.")
+	}
+	_, recipients, err := b.statusAudience(b.ctx)
+	if err != nil {
+		return errors.New("Couldn't delete the status update.")
+	}
+	revoke := cli.BuildRevoke(types.StatusBroadcastJID, types.EmptyJID, id)
+	if _, err := b.sendMessage(b.ctx, cli, types.StatusBroadcastJID, revoke,
+		whatsmeow.SendRequestExtra{StatusRecipients: recipients}); err != nil {
+		b.log.Warnf("delete status %s: %v", id, err)
+		return errors.New("Couldn't delete the status update.")
+	}
+	if err := b.store.putStatus(b.ctx, b.db, storedStatus{revoke: id, fromMe: true, ts: b.now()}); err != nil {
+		b.log.Warnf("drop deleted status %s: %v", id, err)
+	}
+	b.emit(model.StatusEvent{})
+	return nil
 }

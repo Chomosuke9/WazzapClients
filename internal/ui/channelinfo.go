@@ -2,12 +2,17 @@ package ui
 
 import (
 	"image"
+	"image/color"
 
 	"gioui.org/font"
 	"gioui.org/layout"
+	"gioui.org/op"
+	"gioui.org/op/clip"
 	"gioui.org/text"
+	"gioui.org/widget"
 
 	"github.com/chomosuke9/wazzapclients/internal/model"
+	"github.com/chomosuke9/wazzapclients/internal/ui/icon"
 	"github.com/chomosuke9/wazzapclients/internal/ui/styledtext"
 )
 
@@ -27,6 +32,20 @@ func (u *UI) channelMenuItems(ch *model.Channel, open bool) []menuItem {
 		}
 		u.openInfo(id)
 	}})
+	if open && ch.Following {
+		// The open channel's ⋮, as WhatsApp Web's: mute is the header's
+		// bell and the link is on the info page.
+		add(menuItem{key: "select", ic: icCheckBox, label: "Select updates", run: u.startSelectNone})
+		add(menuItem{key: "close", ic: icCancel, label: "Close channel", run: u.closeChat})
+		add(menuItem{divider: true})
+		add(menuItem{key: "report", ic: icThumbDown, label: "Report", run: func() { u.confirmReportChannel(ch) }})
+		if ch.Owner {
+			add(menuItem{key: "delete", ic: icDelete, label: "Delete channel", run: func() { u.confirmDeleteChannel(ch) }})
+		} else {
+			add(menuItem{key: "unfollow", ic: icLogout, label: "Unfollow", run: func() { u.confirmUnfollow(ch) }})
+		}
+		return items
+	}
 	if ch.Following {
 		if ch.Muted {
 			add(menuItem{key: "mute", ic: icBellLine, label: "Unmute notifications", run: func() { b.MuteChannel(id, false) }})
@@ -59,7 +78,7 @@ func (u *UI) channelMenuItems(ch *model.Channel, open bool) []menuItem {
 // channelAddItems is the Channels page's ⊕ menu.
 func (u *UI) channelAddItems() []menuItem {
 	return []menuItem{
-		{key: "create", ic: icAddCircle, label: "Create channel", run: u.openCreateChannel},
+		{key: "create", glyph: newChannelGlyph, label: "Create channel", run: u.openCreateChannel},
 		{key: "find", ic: icSearch, label: "Find channels", run: u.findChannels},
 	}
 }
@@ -163,6 +182,17 @@ func (u *UI) channelHeaderButton(gtx C, c *model.Chat) D {
 			u.toast("Link copied")
 		}
 		return u.iconButton(gtx, b, icLink, 40, 26, p.IconStrong)
+	case ch != nil && ch.Following:
+		// The bell mutes or unmutes it, as WhatsApp Web's header does.
+		b := u.btn("channel-head-mute")
+		if b.Clicked(gtx) {
+			u.backend.MuteChannel(ch.ID, !ch.Muted)
+		}
+		ic := icBellLine
+		if ch.Muted {
+			ic = icMuted
+		}
+		return u.iconButton(gtx, b, ic, 40, 24, p.IconStrong)
 	case ch == nil || !ch.Following:
 		b := u.btn("channel-follow")
 		if b.Clicked(gtx) {
@@ -199,14 +229,59 @@ func (u *UI) channelInfoRows(gtx C, c *model.Chat) []layout.Widget {
 			return layout.Flex{Axis: layout.Vertical, Alignment: layout.Middle}.Layout(gtx,
 				layout.Rigid(func(gtx C) D { return u.avatarOf(gtx, ch.ID, avatarChannel, 130) }),
 				layout.Rigid(layout.Spacer{Height: 16}.Layout),
-				layout.Rigid(func(gtx C) D { return u.nameWithBadge(gtx, ch.Name, 22, p.Text, ch.Verified) }),
+				layout.Rigid(func(gtx C) D {
+					gtx.Constraints.Min.X = 0 // centred, as WhatsApp Web's
+					return u.nameWithBadge(gtx, ch.Name, 22, p.Text, ch.Verified)
+				}),
 				layout.Rigid(layout.Spacer{Height: 4}.Layout),
-				layout.Rigid(u.label(15.5, "Channel · "+followers(ch.Followers), p.TextSecondary, labelOpts{maxLines: 1}).Layout),
+				layout.Rigid(func(gtx C) D {
+					gtx.Constraints.Min.X = 0
+					return u.label(15.5, "Channel · "+followers(ch.Followers), p.TextSecondary, labelOpts{maxLines: 1}).Layout(gtx)
+				}),
 			)
 		})
 	}}
+	// WhatsApp Web's round buttons under the name: Following (a click
+	// unfollows), Forward (the link, to chats you pick) and Copy link.
+	link := ""
+	if ch.Invite != "" {
+		link = model.ChannelLink(ch.Invite)
+	}
+	if u.btn("info-action:ch-following").Clicked(gtx) {
+		u.confirmUnfollow(ch)
+	}
+	if u.btn("info-action:ch-forward").Clicked(gtx) && link != "" {
+		u.openShareText(link)
+	}
+	if u.btn("info-action:ch-copy").Clicked(gtx) && link != "" {
+		u.pendingCopy = link
+		u.toast("Link copied")
+	}
+	var acts []layout.FlexChild
+	act := func(key string, ic *icon.Icon, label string) {
+		if len(acts) > 0 {
+			acts = append(acts, layout.Rigid(layout.Spacer{Width: 18}.Layout))
+		}
+		acts = append(acts, layout.Rigid(func(gtx C) D { return u.infoAction(gtx, key, ic, label) }))
+	}
+	if ch.Following && !ch.Owner {
+		act("ch-following", icon.Check, "Following")
+	}
+	if link != "" {
+		act("ch-forward", icForward, "Forward")
+		act("ch-copy", icLink, "Copy link")
+	}
+	if len(acts) > 0 {
+		rows = append(rows, func(gtx C) D {
+			return layout.Inset{Bottom: 24}.Layout(gtx, func(gtx C) D {
+				gtx.Constraints.Min.X = gtx.Constraints.Max.X
+				return layout.Center.Layout(gtx, func(gtx C) D { return layout.Flex{}.Layout(gtx, acts...) })
+			})
+		})
+	}
+	rows = append(rows, u.infoDivider(0, 8))
 	if ch.Description != "" {
-		rows = append(rows, u.infoDivider(0, 8), func(gtx C) D {
+		rows = append(rows, func(gtx C) D {
 			return layout.Inset{Left: infoPadX, Right: 24, Top: 8, Bottom: 14}.Layout(gtx, func(gtx C) D {
 				l := u.label(15.5, ch.Description, p.Text, labelOpts{align: text.Start})
 				l.MaxLines = 0
@@ -217,102 +292,206 @@ func (u *UI) channelInfoRows(gtx C, c *model.Chat) []layout.Widget {
 	if !ch.Created.IsZero() {
 		rows = append(rows, func(gtx C) D {
 			return layout.Inset{Left: infoPadX, Right: 24, Bottom: 14}.Layout(gtx,
-				u.label(14, "Created "+ch.Created.Format("02/01/2006"), p.TextSecondary, labelOpts{maxLines: 1}).Layout)
+				u.label(14, "Created "+shortDate(ch.Created)+" at "+ch.Created.Format("15:04"), p.TextSecondary, labelOpts{maxLines: 1}).Layout)
 		})
 	}
-	rows = append(rows, u.infoDivider(0, 6))
-	for _, it := range u.channelMenuItems(ch, false) {
-		if it.divider {
-			rows = append(rows, u.infoDivider(6, 6))
-			continue
+	if ch.Following {
+		// Muted, a switch, as WhatsApp Web's row.
+		b := u.btn("info:ch-muted")
+		if b.Clicked(gtx) {
+			u.backend.MuteChannel(ch.ID, !ch.Muted)
 		}
-		if it.key == "info" {
-			continue
+		ic := icBellLine
+		if ch.Muted {
+			ic = icMuted
 		}
-		li := listItem{ic: it.ic, title: it.label}
-		switch it.key {
-		case "mute":
-			li.title, li.sub, li.ic = "Notifications", "On", icBellLine
-			if ch.Muted {
-				li.sub, li.ic = "Muted", icMuted
+		rows = append(rows, func(gtx C) D {
+			return u.layoutListItem(gtx, b, listItem{ic: ic, title: "Muted",
+				trailing: u.infoSwitch("ch-muted:"+ch.ID, ch.Muted)}, infoGeom)
+		})
+	}
+	rows = append(rows,
+		func(gtx C) D {
+			return u.layoutListItem(gtx, u.btn("info:ch-public"), listItem{ic: icPublic, title: "Public channel",
+				sub: "Anyone can find this channel and see what's been shared."}, infoGeom)
+		},
+		func(gtx C) D {
+			c := u.btn("info:ch-privacy")
+			if c.Clicked(gtx) {
+				openURL(channelPrivacyHelp)
 			}
-		case "link":
-			li.title, li.sub = "Channel link", model.ChannelLink(ch.Invite)
-		case "delete", "unfollow":
-			li.danger = true
-		}
-		rows = append(rows, u.infoItem("ch-"+it.key, li))
+			return u.layoutListItem(gtx, c, listItem{glyph: dotsGlyph, title: "Profile privacy",
+				sub: "This channel has added privacy for your profile and phone number. Click to learn more."}, infoGeom)
+		},
+		u.infoDivider(6, 6),
+	)
+	switch {
+	case ch.Owner && ch.Following:
+		rows = append(rows, u.infoItem("ch-delete", listItem{ic: icDelete, title: "Delete channel", danger: true}))
+	case ch.Following:
+		rows = append(rows, u.infoItem("ch-unfollow", listItem{ic: icLogout, title: "Unfollow channel", danger: true}))
+	default:
+		rows = append(rows, u.infoItem("ch-follow", listItem{ic: icAddCircle, title: "Follow channel"}))
 	}
-	rows = append(rows, func(gtx C) D {
-		return layout.Inset{Left: infoPadX, Right: 24, Top: 14, Bottom: 40}.Layout(gtx, func(gtx C) D {
-			l := u.label(13.5, "Channel updates are visible to anyone who follows. Your phone number and profile aren't shown to the channel's admins or followers.", p.TextSecondary)
-			l.MaxLines = 0
-			return l.Layout(gtx)
-		})
-	})
+	if u.btn("info:ch-report").Clicked(gtx) {
+		u.confirmReportChannel(ch)
+	}
+	rows = append(rows, u.infoItem("ch-report", listItem{ic: icThumbDown, title: "Report channel", danger: true}), layout.Spacer{Height: 28}.Layout)
 	return rows
 }
 
-// openCreateChannel opens the Create channel dialog.
+// prefChannelIntro is set once the Create channel intro was shown.
+const prefChannelIntro = "channel_intro_seen"
+
+// openCreateChannel opens the Create channel dialog, after WhatsApp's
+// intro the first time.
 func (u *UI) openCreateChannel() {
-	u.channel.newName.SetText("")
-	u.channel.newDesc.SetText("")
-	u.channel.newName.SingleLine = true
-	u.dialog = dialogState{kind: dialogChannel}
-	u.requestFocus(&u.channel.newName)
+	if u.backend.Pref(prefChannelIntro) == "" {
+		u.openChannelIntro()
+		return
+	}
+	u.openChannelForm()
 }
 
-// createChannelPanel is the Create channel dialog: a name and a
-// description.
-func (u *UI) createChannelPanel(gtx C) D {
+// openChannelIntro is WhatsApp's "Create a channel to reach unlimited
+// followers", with an illustration of our own; Continue goes on to the
+// form.
+func (u *UI) openChannelIntro() {
 	p := u.pal
-	name := trimSpace(u.channel.newName.Text())
-	busy := u.channel.creating
-	if u.btn("channel-new:cancel").Clicked(gtx) {
-		u.closeDialog()
+	u.dialog = dialogState{kind: dialogConfirm, centred: true,
+		title: "Create a channel to reach unlimited followers",
+		art: func(gtx C) D {
+			sz := gtx.Dp(96)
+			fillCircle(gtx, image.Pt(sz/2, sz/2), sz/2, p.Green)
+			g := record(gtx, func(gtx C) D { return channelsIcon(gtx, 52, p.OnGreen, p.Green, false) })
+			g.at(gtx, (sz-g.size.X)/2, (sz-g.size.Y)/2)
+			return D{Size: image.Pt(sz, sz)}
+		},
+		bullets: []dialogBullet{
+			{ic: icon.Public, green: true, text: "Anyone can discover your channel",
+				sub: "Channels are public, so anyone can find them and see 30 days of history."},
+			{ic: icon.VisibilityOff, green: true, text: "People see your channel, not you",
+				sub: "Followers can't see your phone number, profile picture or name, but other admins can."},
+			{ic: icon.Security, green: true, text: "You're responsible for your channel",
+				sub: "Your channel needs to follow our guidelines and is reviewed against them."},
+		},
+		buttons: []dialogButton{
+			{label: "Continue", primary: true, run: func() {
+				u.backend.SetPref(prefChannelIntro, "1")
+				u.openChannelForm()
+			}},
+			{label: "Close", flat: true},
+		},
 	}
-	if u.btn("channel-new:create").Clicked(gtx) && name != "" && !busy && u.dialog.isOpen() {
+}
+
+// openChannelForm opens New channel, a page over the list as WhatsApp
+// Web's: a picture, the name and a description.
+func (u *UI) openChannelForm() {
+	nc := &u.newChat
+	u.ctx = ctxMenu{}
+	nc.step, nc.base = ncChanForm, ncChanForm
+	nc.chanName.SingleLine, nc.chanName.Submit = true, true
+	nc.chanName.MaxLen = groupNameMax
+	nc.chanDesc.MaxLen = 2048
+	nc.chanName.SetText("")
+	nc.chanDesc.SetText("")
+	nc.photo = nil
+	u.requestFocus(&nc.chanName)
+}
+
+// updateChannelForm handles New channel's buttons.
+func (u *UI) updateChannelForm(gtx C) {
+	nc := &u.newChat
+	if nc.step != ncChanForm {
+		return
+	}
+	for {
+		ev, ok := nc.chanName.Update(gtx)
+		if !ok {
+			break
+		}
+		if _, ok := ev.(widget.SubmitEvent); ok {
+			u.requestFocus(&nc.chanDesc)
+		}
+	}
+	if u.btn("nc:chanphoto").Clicked(gtx) {
+		if nc.photo == nil {
+			u.pickGroupPhoto()
+		} else {
+			u.ctx = ctxMenu{kind: ctxGroupPhoto, at: u.mouse}
+		}
+	}
+	name := trimSpace(nc.chanName.Text())
+	if u.btn("nc:chancreate").Clicked(gtx) && name != "" && !u.channel.creating {
 		u.channel.creating = true
-		u.backend.CreateChannel(name, trimSpace(u.channel.newDesc.Text()))
+		u.backend.CreateChannel(name, trimSpace(nc.chanDesc.Text()), nc.photo)
 	}
-	w := min(gtx.Dp(480), gtx.Constraints.Max.X-gtx.Dp(32))
-	gtx.Constraints = layout.Constraints{Min: image.Pt(w, 0), Max: image.Pt(w, gtx.Constraints.Max.Y)}
-	return layout.UniformInset(24).Layout(gtx, func(gtx C) D {
-		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-			layout.Rigid(u.label(19.5, "Create channel", p.Text, labelOpts{weight: font.Medium}).Layout),
-			layout.Rigid(layout.Spacer{Height: 8}.Layout),
-			layout.Rigid(func(gtx C) D {
-				l := u.label(14.5, "Share updates with anyone who follows. Only admins post in a channel; followers can react.", p.TextSecondary)
-				l.MaxLines = 0
-				return l.Layout(gtx)
-			}),
-			layout.Rigid(layout.Spacer{Height: 14}.Layout),
-			layout.Rigid(func(gtx C) D { return u.pollLine(gtx, &u.channel.newName, "Channel name", false) }),
-			layout.Rigid(layout.Spacer{Height: 10}.Layout),
-			layout.Rigid(func(gtx C) D {
-				gtx.Constraints.Max.Y = min(gtx.Constraints.Max.Y, gtx.Dp(160))
-				return u.pollLine(gtx, &u.channel.newDesc, "Describe your channel (optional)", false)
-			}),
-			layout.Rigid(layout.Spacer{Height: 26}.Layout),
-			layout.Rigid(func(gtx C) D {
-				label := "Create"
-				if busy {
-					label = "Creating…"
-				}
-				return layout.E.Layout(gtx, func(gtx C) D {
-					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-						layout.Rigid(func(gtx C) D {
-							return u.dialogButton(gtx, "channel-new:cancel", dialogButton{label: "Cancel"})
-						}),
-						layout.Rigid(layout.Spacer{Width: 12}.Layout),
-						layout.Rigid(func(gtx C) D {
-							return u.dialogButton(gtx, "channel-new:create",
-								dialogButton{label: label, primary: true, disabled: name == "" || busy})
-						}),
-					)
+}
+
+// layoutChannelForm draws New channel: the picture in a camera circle, the
+// name with its emoji button, the description box and Create channel.
+func (u *UI) layoutChannelForm(gtx C) D {
+	nc := &u.newChat
+	u.updateChannelForm(gtx)
+	label := "Create channel"
+	if u.channel.creating {
+		label = "Creating…"
+	}
+	off := trimSpace(nc.chanName.Text()) == "" || u.channel.creating
+	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+		layout.Rigid(func(gtx C) D { return u.ncHeader(gtx, "New channel") }),
+		layout.Flexed(1, func(gtx C) D {
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+				layout.Rigid(func(gtx C) D {
+					return layout.Inset{Top: 44, Bottom: 52}.Layout(gtx, func(gtx C) D {
+						gtx.Constraints.Min.X = gtx.Constraints.Max.X
+						return layout.N.Layout(gtx, u.channelPhotoButton)
+					})
+				}),
+				layout.Rigid(func(gtx C) D { return u.emojiField(gtx, "nc:chanemoji", &nc.chanName, "Channel name") }),
+				layout.Rigid(layout.Spacer{Height: 46}.Layout),
+				layout.Rigid(func(gtx C) D {
+					return layout.Inset{Left: 24, Right: 24}.Layout(gtx, func(gtx C) D {
+						return u.descBox(gtx, "nc:chandescemoji", &nc.chanDesc, "Channel description",
+							"Describe your channel. Include information to help people understand what your channel is about.")
+					})
+				}),
+			)
+		}),
+		layout.Rigid(func(gtx C) D {
+			return layout.Inset{Top: 16, Bottom: 38}.Layout(gtx, func(gtx C) D {
+				gtx.Constraints.Min.X = gtx.Constraints.Max.X
+				return layout.Center.Layout(gtx, func(gtx C) D {
+					gtx.Constraints.Max.X = min(gtx.Constraints.Max.X, gtx.Dp(220))
+					return u.wideButton(gtx, "nc:chancreate", label, off)
 				})
-			}),
-		)
+			})
+		}),
+	)
+}
+
+// channelPhotoButton is the new channel's picture, or a gray circle with a
+// camera asking for one.
+func (u *UI) channelPhotoButton(gtx C) D {
+	nc := &u.newChat
+	p := u.pal
+	c := u.btn("nc:chanphoto")
+	px := gtx.Dp(120)
+	return clickable(gtx, c, func(gtx C) D {
+		r := image.Rect(0, 0, px, px)
+		if nc.photo != nil {
+			data := nc.photo
+			if e := u.images.get("ngp:"+itoa(nc.photoN), avatarPx*2, func() []byte { return data }); e.state == imgReady {
+				cl := clip.UniformRRect(r, px/2).Push(gtx.Ops)
+				paintCover(gtx, e.op, e.size, r)
+				fillRect(gtx, r, faded(rgb(0x000000), 0.3*u.hover(gtx, c)))
+				cl.Pop()
+				return D{Size: r.Size()}
+			}
+		}
+		fillCircle(gtx, image.Pt(px/2, px/2), px/2, mix(p.Panel, p.Text, 0.06+0.05*u.hover(gtx, c)))
+		return centerIn(gtx, px, iconW(icAddPhoto, 40, p.Text))
 	})
 }
 
@@ -324,10 +503,53 @@ func (u *UI) channelCreated(e model.ChannelCreatedEvent) {
 		u.toast(e.Err)
 		return
 	}
-	if u.dialog.kind == dialogChannel {
-		u.closeDialog()
+	if u.newChat.step == ncChanForm {
+		u.newChat.step = ncNone // the page made it
 	}
 	if ch := u.channelByID(e.ID); ch != nil {
 		u.openChannel(e.ID)
 	}
+}
+
+// newChannelGlyph is Create channel's icon, as WhatsApp's: the Channels
+// bubble with a plus at its top right.
+func newChannelGlyph(gtx C, col color.NRGBA) D {
+	px := gtx.Dp(24)
+	t := op.Offset(image.Pt(-gtx.Dp(1), gtx.Dp(2))).Push(gtx.Ops)
+	channelsIcon(gtx, 21, col, color.NRGBA{}, false)
+	t.Pop()
+	// The plus, its arms 2dp thick, over the bubble's corner.
+	cx, cy, arm, w := px-gtx.Dp(4), gtx.Dp(4), gtx.Dp(4), max(1, gtx.Dp(2))
+	fillRect(gtx, image.Rect(cx-arm, cy-w/2, cx+arm, cy-w/2+w), col)
+	fillRect(gtx, image.Rect(cx-w/2, cy-arm, cx-w/2+w, cy+arm), col)
+	return D{Size: image.Pt(px, px)}
+}
+
+// confirmReportChannel answers Report with WhatsApp's question. Reports
+// only go from the phone, so the dialog says so; a channel you follow can
+// be unfollowed here.
+func (u *UI) confirmReportChannel(ch *model.Channel) {
+	const title = "Report this channel to WhatsApp?"
+	body := "WhatsApp would get the channel's most recent updates, and its admins won't be notified. " +
+		"This app can't send reports yet: report it from your phone."
+	if ch.Owner || !ch.Following {
+		u.inform(title, body)
+		return
+	}
+	u.confirm(title, body+" You can unfollow it here.",
+		dialogButton{label: "Unfollow", danger: true, run: func() { u.backend.UnfollowChannel(ch.ID) }})
+}
+
+// dotsGlyph is Profile privacy's icon: a grid of dots, as a keypad's.
+func dotsGlyph(gtx C, col color.NRGBA) D {
+	sz := gtx.Dp(24)
+	r := max(1, gtx.Dp(1.4))
+	for row := 0; row < 4; row++ {
+		for c := 0; c < 3; c++ {
+			x := sz/2 + (c-1)*gtx.Dp(5)
+			y := gtx.Dp(4) + row*gtx.Dp(5)
+			fillCircle(gtx, image.Pt(x, y), r, col)
+		}
+	}
+	return D{Size: image.Pt(sz, sz)}
 }

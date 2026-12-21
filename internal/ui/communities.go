@@ -11,8 +11,11 @@ import (
 )
 
 type communityState struct {
-	list     widget.List
-	expanded map[string]bool // communities showing all their groups
+	list widget.List
+	// home is the community whose home page covers the list, as WhatsApp
+	// Web opens it from its name or View all; "" for the list.
+	home     string
+	homeList widget.List
 }
 
 // communityGroupsShown is how many linked groups a collapsed community
@@ -50,21 +53,15 @@ func (u *UI) communityEntries() []communityEntry {
 				groups = append(groups, ch)
 			}
 		}
-		more := len(groups) > communityGroupsShown
-		if more && !u.commun.expanded[c.ID] {
-			groups = groups[:communityGroupsShown]
+		if len(groups) > communityGroupsShown {
+			groups = groups[:communityGroupsShown] // the rest are on its home
 		}
 		for _, ch := range groups {
 			entries = append(entries, communityEntry{kind: entryGroup, community: c, chat: ch})
 		}
-		// WhatsApp always offers View all, which opens the community's home.
-		// Ours unfolds the groups you're in, so it shows only when some are
-		// folded.
-		end := entryEnd
-		if more {
-			end = entryViewAll
-		}
-		entries = append(entries, communityEntry{kind: end, community: c})
+		// View all, which opens the community's home, as WhatsApp offers it
+		// under every community.
+		entries = append(entries, communityEntry{kind: entryViewAll, community: c})
 	}
 	return entries
 }
@@ -72,40 +69,67 @@ func (u *UI) communityEntries() []communityEntry {
 // layoutCommunityList draws the Communities page: each community with its
 // announcements and most recent groups.
 func (u *UI) layoutCommunityList(gtx C) D {
+	if u.commun.home != "" {
+		if c := u.communityByID(u.commun.home); c != nil {
+			return u.layoutCommunityHome(gtx, c)
+		}
+		u.commun.home = ""
+	}
 	entries := u.communityEntries()
+	add := u.btn("communities:add")
+	if add.Clicked(gtx) || u.btn("communities:new").Clicked(gtx) {
+		u.openNewCommunity()
+	}
+	// WhatsApp Web's "New community" row leads the list.
+	newRow := func(gtx C) D {
+		return u.simpleRow(gtx, u.btn("communities:new"), func(gtx C) D {
+			return roundedSquare(gtx, 51, 12, u.pal.Green, icGroups, 27, u.pal.OnGreen)
+		}, "New community", font.Normal)
+	}
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(func(gtx C) D {
-			return u.pageHeader(gtx, "Communities")
+			return u.pageHeader(gtx, "Communities", u.headerButton(add, icAddCircle, 27))
 		}),
 		layout.Flexed(1, func(gtx C) D {
 			if len(entries) == 0 {
-				return layout.Inset{Left: 27, Right: 27, Top: 20}.Layout(gtx, func(gtx C) D {
-					l := u.label(15.2, "No communities yet. The ones you create or join on your phone show here.", u.pal.TextSecondary)
-					l.MaxLines = 0
-					return l.Layout(gtx)
-				})
+				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+					layout.Rigid(newRow),
+					layout.Rigid(func(gtx C) D {
+						return layout.Inset{Left: 27, Right: 27, Top: 20}.Layout(gtx, func(gtx C) D {
+							l := u.label(15.2, "No communities yet. The ones you create or join show here.", u.pal.TextSecondary)
+							l.MaxLines = 0
+							return l.Layout(gtx)
+						})
+					}))
 			}
-			return u.scrollList(gtx, &u.commun.list, len(entries), func(gtx C, i int) D {
-				return u.layoutCommunityEntry(gtx, entries[i])
+			return u.scrollList(gtx, &u.commun.list, len(entries)+1, func(gtx C, i int) D {
+				if i == 0 {
+					return newRow(gtx)
+				}
+				return u.layoutCommunityEntry(gtx, entries[i-1])
 			})
 		}),
 	)
+}
+
+// openNewCommunity starts New community over the Communities list: its
+// intro, then the form.
+func (u *UI) openNewCommunity() {
+	nc := &u.newChat
+	u.ctx = ctxMenu{}
+	nc.step, nc.base = ncCommIntro, ncCommIntro
 }
 
 func (u *UI) layoutCommunityEntry(gtx C, e communityEntry) D {
 	p := u.pal
 	switch e.kind {
 	case entryHeader:
-		// The name opens the announcements, once there are some.
+		// The name opens the community's home page, as WhatsApp Web's does.
 		click := u.btn("community:" + e.community.ID)
-		ch := u.chatByID(e.community.Announcements)
-		if ch != nil && click.Clicked(gtx) {
-			u.open(ch)
+		if click.Clicked(gtx) {
+			u.openCommunityHome(e.community.ID)
 		}
 		defer u.hiding(gtx, "community:"+e.community.ID, click.Hovered())()
-		if ch == nil {
-			click = nil
-		}
 		return u.simpleRow(gtx, click, func(gtx C) D {
 			return u.avatarOf(gtx, e.community.ID, avatarCommunity, 52)
 		}, e.community.Name, font.SemiBold)
@@ -137,15 +161,9 @@ func (u *UI) layoutCommunityEntry(gtx C, e communityEntry) D {
 	case entryViewAll:
 		click := u.btn("viewall:" + e.community.ID)
 		if click.Clicked(gtx) {
-			if u.commun.expanded == nil {
-				u.commun.expanded = map[string]bool{}
-			}
-			u.commun.expanded[e.community.ID] = !u.commun.expanded[e.community.ID]
+			u.openCommunityHome(e.community.ID)
 		}
 		label := "View all"
-		if u.commun.expanded[e.community.ID] {
-			label = "Show less"
-		}
 		return layout.Inset{Left: 91.5, Top: 17, Bottom: 29}.Layout(gtx, func(gtx C) D {
 			return clickable(gtx, click, u.label(16.7, label, p.Green).Layout)
 		})
@@ -189,4 +207,94 @@ func (u *UI) simpleRow(gtx C, c *widget.Clickable, pic layout.Widget, title stri
 		}
 		return clickable(gtx, c, row)
 	})
+}
+
+// openCommunityHome shows a community's home page over the list.
+func (u *UI) openCommunityHome(id string) {
+	u.commun.home = id
+	u.commun.homeList.Axis = layout.Vertical
+	u.commun.homeList.Position = layout.Position{}
+}
+
+// communityByID finds one of your communities.
+func (u *UI) communityByID(id string) *model.Community {
+	for _, c := range u.communities {
+		if c.ID == id {
+			return c
+		}
+	}
+	return nil
+}
+
+// layoutCommunityHome is a community's home, as WhatsApp Web's left pane
+// shows it: ← and its name, its announcements, then every group you're
+// in under "Groups you're in".
+func (u *UI) layoutCommunityHome(gtx C, c *model.Community) D {
+	p := u.pal
+	back := u.btn("community:home:back")
+	if back.Clicked(gtx) {
+		u.commun.home = ""
+	}
+	menu := u.btn("community:home:menu")
+	if menu.Clicked(gtx) {
+		u.ctx = ctxMenu{kind: ctxCommunityHome, chatID: c.ID, at: u.mouse}
+	}
+	var entries []communityEntry
+	if ch := u.chatByID(c.Announcements); ch != nil {
+		entries = append(entries, communityEntry{kind: entryGroup, community: c, chat: ch, announce: true})
+	}
+	var groups []communityEntry
+	for _, id := range c.Groups {
+		if ch := u.chatByID(id); ch != nil {
+			groups = append(groups, communityEntry{kind: entryGroup, community: c, chat: ch})
+		}
+	}
+	rows := []layout.Widget{}
+	for _, e := range entries {
+		rows = append(rows, func(gtx C) D { return u.layoutCommunityEntry(gtx, e) })
+	}
+	if len(groups) > 0 {
+		rows = append(rows, func(gtx C) D {
+			return u.sectionLabel(gtx, "Groups you're in", layout.Inset{Left: 27, Top: 20, Bottom: 10}, labelOpts{maxLines: 1})
+		})
+		for _, e := range groups {
+			rows = append(rows, func(gtx C) D { return u.layoutCommunityEntry(gtx, e) })
+		}
+	}
+	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+		layout.Rigid(func(gtx C) D {
+			return vcenter(gtx, gtx.Dp(68), func(gtx C) D {
+				return layout.Inset{Left: 12, Right: 16}.Layout(gtx, func(gtx C) D {
+					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+						layout.Rigid(func(gtx C) D { return u.iconButton(gtx, back, icBack, 40, 24, p.IconStrong) }),
+						layout.Rigid(layout.Spacer{Width: 12}.Layout),
+						layout.Flexed(1, u.label(17, c.Name, p.Text, labelOpts{weight: font.Medium, maxLines: 1}).Layout),
+						layout.Rigid(func(gtx C) D { return u.iconButton(gtx, menu, icMenu, 40, 24, p.IconStrong) }),
+					)
+				})
+			})
+		}),
+		layout.Flexed(1, func(gtx C) D {
+			return u.scrollList(gtx, &u.commun.homeList, len(rows), func(gtx C, i int) D { return rows[i](gtx) })
+		}),
+	)
+}
+
+// communityHomeItems is the community home's ⋮: its info (the
+// announcements' info until the app has a community info page).
+func (u *UI) communityHomeItems(id string) []menuItem {
+	c := u.communityByID(id)
+	if c == nil {
+		return nil
+	}
+	var items []menuItem
+	if u.chatByID(c.Announcements) != nil {
+		items = append(items, menuItem{key: "comm-info", ic: icInfo, label: "Community info", run: func() {
+			if ch := u.chatByID(c.Announcements); ch != nil {
+				u.open(ch)
+				u.openInfo(ch.ID)
+			}
+		}})
+	}
+	return items
 }

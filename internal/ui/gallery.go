@@ -36,6 +36,9 @@ type galleryState struct {
 	tab    model.GalleryKind
 	tabX   follower // the tab underline sliding between tabs
 	oldest bool
+	// from and largest are the sort menu's Sent by and Largest.
+	from    model.GalleryFrom
+	largest bool
 
 	searching bool
 	query     widget.Editor
@@ -69,20 +72,6 @@ func (u *UI) openGallery(chatID, name string) {
 	u.loadGallery()
 }
 
-// openStarred opens the panel on every chat's starred messages (the ⋮
-// menu's "Starred messages"), without tabs.
-func (u *UI) openStarred() {
-	g := &u.gallery
-	if !g.open || g.tab != model.GalleryStarred {
-		*g = galleryState{tab: model.GalleryStarred, anim: g.anim}
-	}
-	g.open = true
-	g.query.SingleLine = true
-	g.scroll.Axis = layout.Vertical
-	u.ctx = ctxMenu{}
-	u.loadGallery()
-}
-
 func (u *UI) closeGallery() {
 	g := &u.gallery
 	g.open, g.selecting, g.picked, g.searching = false, false, nil, false
@@ -93,7 +82,7 @@ func (u *UI) loadGallery() {
 	g := &u.gallery
 	g.ran = g.query.Text()
 	g.scroll.Position = layout.Position{}
-	q := model.GalleryQuery{Kind: g.tab, ChatID: g.chatID, Oldest: g.oldest, Limit: galleryPage}
+	q := model.GalleryQuery{Kind: g.tab, ChatID: g.chatID, Oldest: g.oldest, From: g.from, Largest: g.largest, Limit: galleryPage}
 	if g.searching {
 		q.Text = g.ran
 	}
@@ -125,10 +114,18 @@ func (u *UI) galleryClick(g *galleryState, m *model.Message) {
 	switch g.tab {
 	case model.GalleryMedia:
 		var items []*model.Message
+		in := false
 		for _, x := range g.list.msgs {
-			if x.Kind == model.KindImage || x.Media == model.MediaImage {
+			if x.Kind == model.KindImage || x.Media == model.MediaImage || x.ID == m.ID {
+				// The tile clicked always goes in: one of another kind (a
+				// GIF, a video note) left out found no picture to open on,
+				// and the click did nothing (group info's thumbnails).
 				items = append(items, x)
+				in = in || x.ID == m.ID
 			}
+		}
+		if !in {
+			items = append(items, m)
 		}
 		if g.chatID == "" || !g.oldest {
 			// The viewer goes oldest to newest, left to right.
@@ -220,17 +217,33 @@ func (u *UI) galleryUpdate(gtx C) {
 // gallerySortItems is the sort button's menu.
 func (u *UI) gallerySortItems() []menuItem {
 	g := &u.gallery
-	set := func(oldest bool) func() {
+	from := func(f model.GalleryFrom) func() {
 		return func() {
-			if g.oldest != oldest {
-				g.oldest = oldest
+			if g.from != f {
+				g.from = f
 				u.loadGallery()
 			}
 		}
 	}
+	order := func(oldest, largest bool) func() {
+		return func() {
+			if g.oldest != oldest || g.largest != largest {
+				g.oldest, g.largest = oldest, largest
+				u.loadGallery()
+			}
+		}
+	}
+	// WhatsApp Web's sort menu: Sent by, then Sort by.
 	return []menuItem{
-		{key: "newest", label: "Newest", tick: !g.oldest, run: set(false)},
-		{key: "oldest", label: "Oldest", tick: g.oldest, run: set(true)},
+		{label: "Sent by", note: true},
+		{key: "from-all", label: "All", tick: g.from == model.GalleryAll, run: from(model.GalleryAll)},
+		{key: "from-you", label: "You", tick: g.from == model.GalleryMine, run: from(model.GalleryMine)},
+		{key: "from-others", label: "Others", tick: g.from == model.GalleryOthers, run: from(model.GalleryOthers)},
+		{divider: true},
+		{label: "Sort by", note: true},
+		{key: "newest", label: "Newest", tick: !g.oldest && !g.largest, run: order(false, false)},
+		{key: "oldest", label: "Oldest", tick: g.oldest && !g.largest, run: order(true, false)},
+		{key: "largest", label: "Largest", tick: g.largest, run: order(false, true)},
 	}
 }
 
@@ -263,9 +276,12 @@ func (u *UI) layoutGallery(gtx C) {
 		focusTrap(gtx)
 		clickable(sg, noFocus(u.btn("gal:scrim")), func(gtx C) D { return fill(gtx, faded(p.Scrim, e)) })
 	}
-	// The panel slides up; a fade would need a window-sized layer.
-	m := gtx.Dp(12)
-	r := image.Rect(m, m, sz.X-m, sz.Y-m)
+	// A card floating in the middle, as WhatsApp Web's (about three
+	// quarters of the window's width); it slides up, as a fade would need
+	// a window-sized layer.
+	mx := max(gtx.Dp(12), min(sz.X*12/100, (sz.X-gtx.Dp(720))/2))
+	my := max(gtx.Dp(12), min(sz.Y*8/100, (sz.Y-gtx.Dp(480))/2))
+	r := image.Rect(mx, my, sz.X-mx, sz.Y-my)
 	dy := int(float32(sz.Y) * (1 - e))
 	defer op.Offset(image.Pt(r.Min.X, r.Min.Y+dy)).Push(gtx.Ops).Pop()
 	pg := gtx
@@ -406,7 +422,7 @@ func (g *galleryState) galleryLines(cols int, now time.Time) []galleryLine {
 	msgs := g.list.msgs
 	for i := 0; i < len(msgs); {
 		end := len(msgs)
-		if g.tab != model.GalleryStarred {
+		if g.tab != model.GalleryStarred && !g.largest { // biggest first has no dates to head
 			per := periodOf(msgs[i].Time, now)
 			for end = i + 1; end < len(msgs) && per.has(msgs[end].Time); {
 				end++
@@ -514,11 +530,25 @@ func (u *UI) galleryBody(gtx C) D {
 	}
 	cols := 1
 	if g.tab == model.GalleryMedia {
-		cols = max(2, (sz.X+gtx.Dp(120))/gtx.Dp(240))
+		cols = max(2, (sz.X+gtx.Dp(95))/gtx.Dp(190)) // tiles of about 190dp, as WhatsApp's
 	}
 	lines := g.galleryLines(cols, u.now())
-	n := len(lines)
 	gtx.Constraints.Min = sz
+	if g.tab == model.GalleryDocs || g.tab == model.GalleryLinks {
+		// WhatsApp Web's table: its column names stay over the rows.
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Rigid(func(gtx C) D { return u.galleryTableHead(gtx, g.tab) }),
+			layout.Flexed(1, func(gtx C) D { return u.galleryLinesList(gtx, g, lines, cols) }),
+		)
+	}
+	return u.galleryLinesList(gtx, g, lines, cols)
+}
+
+// galleryLinesList is the panel's scrolling lines: headings, tiles and
+// table rows.
+func (u *UI) galleryLinesList(gtx C, g *galleryState, lines []galleryLine, cols int) D {
+	l := &g.list
+	n := len(lines)
 	return u.scrollList(gtx, &g.scroll, n, func(gtx C, i int) D {
 		if i == n-1 {
 			l.next(u.backend) // the last row is in view: load the next page
@@ -531,7 +561,7 @@ func (u *UI) galleryBody(gtx C) D {
 		case model.GalleryStarred:
 			return u.starredRow(gtx, l.msgs[ln.from], true)
 		case model.GalleryDocs, model.GalleryLinks:
-			return u.galleryRow(gtx, g, l.msgs[ln.from])
+			return u.galleryTableRow(gtx, g, l.msgs[ln.from])
 		}
 		gap := gtx.Dp(3)
 		w := gtx.Constraints.Max.X
@@ -578,6 +608,10 @@ func (u *UI) galleryTile(gtx C, g *galleryState, m *model.Message) D {
 			u.viewer.origin = u.viewerOrigin(gtx, c, sz)
 		}
 	}
+	// A chat's own page shows no names, as WhatsApp Web's: they're all
+	// from one chat.
+	bare := g.keys == "info:"
+	video := m.Media == model.MediaVideo || m.Media == model.MediaGIF
 	return clickable(gtx, c, func(gtx C) D {
 		r := image.Rectangle{Max: sz}
 		img := u.messageImage(m, sz.X)
@@ -595,12 +629,14 @@ func (u *UI) galleryTile(gtx C, g *galleryState, m *model.Message) D {
 				t.Pop()
 			}
 			// A shade at the bottom for the sender's name.
-			sh := gtx.Dp(64)
-			paint.LinearGradientOp{
-				Stop1: f32.Pt(0, float32(sz.Y-sh)), Color1: color.NRGBA{},
-				Stop2: f32.Pt(0, float32(sz.Y)), Color2: color.NRGBA{A: 0xa0},
-			}.Add(gtx.Ops)
-			paint.PaintOp{}.Add(gtx.Ops)
+			if !bare || video {
+				sh := gtx.Dp(64)
+				paint.LinearGradientOp{
+					Stop1: f32.Pt(0, float32(sz.Y-sh)), Color1: color.NRGBA{},
+					Stop2: f32.Pt(0, float32(sz.Y)), Color2: color.NRGBA{A: 0xa0},
+				}.Add(gtx.Ops)
+				paint.PaintOp{}.Add(gtx.Ops)
+			}
 			if a := u.hover(gtx, c); a > 0 {
 				fillRect(gtx, r, faded(argb(0x000000, 0x30), a))
 			}
@@ -612,7 +648,11 @@ func (u *UI) galleryTile(gtx C, g *galleryState, m *model.Message) D {
 			return u.label(15.5, u.galleryWho(m), white, labelOpts{weight: font.SemiBold, maxLines: 1}).Layout(gtx)
 		})
 		y := sz.Y - name.size.Y - gtx.Dp(8)
-		name.at(gtx, gtx.Dp(12), y)
+		if bare {
+			y = sz.Y - gtx.Dp(4)
+		} else {
+			name.at(gtx, gtx.Dp(12), y)
+		}
 		if m.Media == model.MediaVideo || m.Media == model.MediaGIF {
 			kind := record(gtx, func(gtx C) D {
 				label := clock(m.Duration)
@@ -626,6 +666,15 @@ func (u *UI) galleryTile(gtx C, g *galleryState, m *model.Message) D {
 				)
 			})
 			kind.at(gtx, gtx.Dp(12), y-kind.size.Y-gtx.Dp(2))
+		}
+		if (m.Media == model.MediaVideo || m.Media == model.MediaGIF) && !u.fileReady(m) {
+			// Not downloaded yet: WhatsApp's round ⬇ over the tile.
+			d := gtx.Dp(44)
+			ctr := image.Pt(sz.X/2, sz.Y/2)
+			fillCircle(gtx, ctr, d/2, argb(0x000000, 0x80))
+			t := op.Offset(ctr.Sub(image.Pt(gtx.Dp(12), gtx.Dp(12)))).Push(gtx.Ops)
+			drawIcon(gtx, icDownload, 24, white)
+			t.Pop()
 		}
 		if g.selecting {
 			box := icCheckBoxEmpty

@@ -223,7 +223,7 @@ func (b *Backend) RequestAgain(m *model.Message) {
 
 func (b *Backend) DeleteGroupStatus(group, id string) error {
 	for _, t := range b.statuses {
-		if t.Group && t.ID == group {
+		if group == "" && t.Mine || t.Group && t.ID == group {
 			t.Updates = slices.DeleteFunc(t.Updates, func(u *model.StatusUpdate) bool { return u.ID == id })
 			b.emit(model.StatusEvent{})
 			return nil
@@ -241,7 +241,7 @@ func (b *Backend) OpenedViewOnce(m *model.Message) {
 }
 
 func (b *Backend) PinMessage(m *model.Message, d time.Duration) {
-	pinned := d > 0
+	pinned := d != 0
 	keep := b.pins[m.ChatID][:0:0]
 	if pinned {
 		keep = append(keep, m.ID)
@@ -417,6 +417,10 @@ func (b *Backend) ChatLock() model.ChatLock { return model.ChatLock{Code: true, 
 
 func (b *Backend) CheckLockCode(code string) bool { return code == DemoLockCode }
 
+func (b *Backend) SetMuteAll(id string, on bool) {
+	b.setChat(id, func(c *model.Chat) { c.MuteAll = on })
+}
+
 func (b *Backend) SetMuted(id string, v bool, d time.Duration) {
 	b.setChat(id, func(c *model.Chat) {
 		c.Muted, c.MuteUntil = v, time.Time{}
@@ -472,9 +476,22 @@ func (b *Backend) CreateList(name string, chats []string) {
 	b.emit(model.ListsEvent{})
 }
 
-func (b *Backend) ClearChat(id string) {
-	b.msgs[id] = nil
-	b.setChat(id, func(c *model.Chat) { c.Last = nil })
+func (b *Backend) ClearChat(id string, keepStarred bool) {
+	var kept []*model.Message
+	if keepStarred {
+		for _, m := range b.msgs[id] {
+			if m.Starred {
+				kept = append(kept, m)
+			}
+		}
+	}
+	b.msgs[id] = kept
+	b.setChat(id, func(c *model.Chat) {
+		c.Last = nil
+		if len(kept) > 0 {
+			c.Last = kept[len(kept)-1]
+		}
+	})
 	b.emit(model.DeletedEvent{ChatID: id})
 }
 
@@ -550,7 +567,7 @@ func (b *Backend) SetBlocked(id string, blocked bool) {
 	b.emit(model.InfoEvent{ChatID: id})
 }
 
-func (b *Backend) ExportChat(string) {
+func (b *Backend) ExportChat(string, time.Time, time.Time) {
 	b.emit(model.NoticeEvent{Text: "Demo mode doesn't export chats."})
 }
 

@@ -1052,3 +1052,57 @@ index adf3aa9..9bbf3df 100644
  func (cli *Client) UploadSticker(ctx context.Context, plaintext []byte) (UploadResponse, error) {
  	return cli.upload(ctx, plaintext, MediaImage, "sticker", nil)
  }
+diff --git a/disappearing_patch.go b/disappearing_patch.go
+new file mode 100644
+--- /dev/null
++++ b/disappearing_patch.go
+@@ -0,0 +1,49 @@
++// WazzapClients patch: read a user's default disappearing-messages timer.
++
++package whatsmeow
++
++import (
++	"context"
++	"time"
++
++	waBinary "github.com/polymorfa/hypermeow/binary"
++	"github.com/polymorfa/hypermeow/types"
++)
++
++// DisappearingMode is a user's default disappearing-messages timer as
++// usync's disappearing_mode reports it.
++type DisappearingMode struct {
++	// Duration is the timer; zero means off.
++	Duration time.Duration
++	// Set is when it was last changed, zero when not given.
++	Set time.Time
++}
++
++// GetDisappearingModes asks the server for the users' default
++// disappearing-messages timers (WhatsApp Web reads your own this way, for
++// Settings > Privacy > Default message timer). A user the answer doesn't
++// cover is left out of the map.
++func (cli *Client) GetDisappearingModes(ctx context.Context, jids []types.JID) (map[types.JID]DisappearingMode, error) {
++	list, err := cli.usync(ctx, jids, "query", "interactive", []waBinary.Node{{Tag: "disappearing_mode"}})
++	if err != nil {
++		return nil, err
++	}
++	out := make(map[types.JID]DisappearingMode, len(jids))
++	for _, child := range list.GetChildren() {
++		jid, ok := child.Attrs["jid"].(types.JID)
++		if child.Tag != "user" || !ok {
++			continue
++		}
++		dm, ok := child.GetOptionalChildByTag("disappearing_mode")
++		if !ok {
++			continue
++		}
++		ag := dm.AttrGetter()
++		mode := DisappearingMode{Duration: time.Duration(ag.OptionalInt("duration")) * time.Second}
++		if t := ag.OptionalUnixTime("t"); !t.IsZero() {
++			mode.Set = t
++		}
++		out[jid.ToNonAD()] = mode
++	}
++	return out, nil
++}

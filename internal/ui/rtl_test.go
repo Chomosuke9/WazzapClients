@@ -704,7 +704,7 @@ func TestSearchResultWrapsUnderSender(t *testing.T) {
 	lay := func(sender string) (runes, secondX int) {
 		ops.Reset()
 		m := &model.Message{ID: "m", ChatID: grp.ID, Sender: sender, Text: long, Time: now}
-		u.searchResultText(gtx, grp, m, "the", 4)
+		u.searchResultText(gtx, grp, m, "the", 4, false)
 		cs := u.search.carets
 		if len(cs) == 0 {
 			t.Fatalf("%s: no carets", sender)

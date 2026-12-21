@@ -237,7 +237,7 @@ func (u *UI) invitePanel(gtx C) D {
 			}))
 		if !g.Created.IsZero() {
 			children = append(children, gap(6),
-				center(note(14.5, "Created on "+g.Created.Format("02/01/2006"), p.TextSecondary)))
+				center(note(14.5, "Created on "+shortDate(g.Created), p.TextSecondary)))
 		}
 		if len(g.Faces) > 0 {
 			children = append(children, gap(18), center(func(gtx C) D { return u.inviteFaces(gtx, g) }))

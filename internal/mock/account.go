@@ -11,7 +11,7 @@ func (b *Backend) demoAccount() *model.Account {
 	if b.acc == nil {
 		b.acc = &model.Account{
 			ID: "15550100@s.whatsapp.net", Phone: "+1 555 0100", LID: "me@lid",
-			Name: b.me(), About: "Hey there! I am using WhatsApp.",
+			Name: b.me(), About: "Hey there! I am using WhatsApp.", Username: "me.myself",
 			Linked: b.now().AddDate(0, -2, -3),
 			Privacy: map[string]string{
 				model.PrivacyLastSeen:     model.WhoContacts,
@@ -20,6 +20,7 @@ func (b *Backend) demoAccount() *model.Account {
 				model.PrivacyAbout:        model.WhoEveryone,
 				model.PrivacyGroups:       model.WhoContacts,
 				model.PrivacyReadReceipts: model.WhoEveryone,
+				model.PrivacyDefense:      "off",
 			},
 			TimerKnown:   true,
 			BlockedKnown: true,

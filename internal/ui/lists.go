@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"slices"
 	"strings"
 
 	"gioui.org/layout"
@@ -26,6 +27,9 @@ type chipItem struct {
 func (u *UI) chipItems() []chipItem {
 	out := u.sidebar.chipBuf[:0]
 	for i, name := range filterNames {
+		if i == filterCommunities && len(u.communities) == 0 {
+			continue // like WhatsApp, only for someone in a community
+		}
 		out = append(out, chipItem{name: name, filter: i})
 	}
 	for _, l := range u.lists {
@@ -147,10 +151,10 @@ func (u *UI) updateNewList(gtx C) {
 		u.createList()
 	}
 	if u.btn("nc:listadd").Clicked(gtx) && nc.step == ncList {
-		nc.step = ncListChats
-		nc.listSearch.SetText("")
-		nc.lclist.Position = layout.Position{}
-		u.requestFocus(&nc.listSearch)
+		// WhatsApp's "Add to list": the chat picker, the list's ticked.
+		u.openChatPicker(nil)
+		u.dialog.toList = true
+		u.dialog.picked = slices.Clone(nc.listPicked)
 	}
 	if u.btn("nc:listdone").Clicked(gtx) && nc.step == ncListChats {
 		u.newChatBack()
@@ -177,9 +181,9 @@ func (u *UI) layoutNewListPage(gtx C) D {
 	nc := &u.newChat
 	rows := []layout.Widget{
 		func(gtx C) D {
-			return u.sectionLabel(gtx, "List name", layout.Inset{Left: 24, Right: 24, Top: 6}, labelOpts{})
+			return layout.Inset{Left: 24, Right: 24, Top: 6}.Layout(gtx, u.label(13, "List name", u.pal.TextSecondary).Layout)
 		},
-		func(gtx C) D { return u.pollField(gtx, &nc.listName, "List name") },
+		func(gtx C) D { return u.emojiField(gtx, "nc:listemoji", &nc.listName, "List name") },
 		func(gtx C) D {
 			return u.sectionLabel(gtx, "Included", layout.Inset{Left: 24, Right: 24, Top: 40, Bottom: 12}, labelOpts{})
 		},

@@ -131,3 +131,31 @@ func TestStatusPrivacyText(t *testing.T) {
 		}
 	}
 }
+
+// TestStatusAudienceChip checks the text composer's audience chip opens
+// Status privacy over the composer (it did nothing), Escape goes back out
+// of it before closing the composer, and closing the composer closes it.
+func TestStatusAudienceChip(t *testing.T) {
+	u, _, frame := selectUI(t)
+	u.setPage(pageStatus)
+	u.openStatusText()
+	frame()
+	if u.status.text.audience == "" {
+		t.Skip("the demo has no status audience")
+	}
+	u.btn("stt:audience").Click()
+	frame()
+	if !u.status.text.privacy || !u.status.privacy.open() {
+		t.Fatal("the audience chip didn't open Status privacy")
+	}
+	u.Escape()
+	if u.status.privacy.open() || !u.status.text.isOpen() {
+		t.Fatal("Escape didn't go back to the composer first")
+	}
+	u.btn("stt:audience").Click()
+	frame()
+	u.closeStatusText()
+	if u.status.privacy.open() || u.status.text.privacy {
+		t.Error("closing the composer left Status privacy open")
+	}
+}

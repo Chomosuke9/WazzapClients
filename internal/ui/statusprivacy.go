@@ -561,6 +561,17 @@ func (u *UI) layoutStatusPrivacy(gtx C) {
 
 // statusPrivacyCovers reports whether a page of the panel hides the
 // Status list.
+// statusPrivacyShown reports whether any of the panel's pages still
+// shows, sliding out included.
+func (u *UI) statusPrivacyShown() bool {
+	for _, t := range u.status.privacy.in {
+		if t.v > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func (u *UI) statusPrivacyCovers() bool {
 	sp := &u.status.privacy
 	for _, s := range sp.stack {
@@ -657,14 +668,14 @@ func (u *UI) layoutAudiencesPage(gtx C) D {
 	}
 	rows = append(rows,
 		func(gtx C) D {
-			return u.audienceRow(gtx, "contacts", u.audienceIcon(icContact), "My contacts", "", on(model.AudienceContacts, ""))
+			return u.audienceRow(gtx, "contacts", "My contacts", "Share with all of your contacts", "", on(model.AudienceContacts, ""))
 		},
 		func(gtx C) D {
-			return u.audienceRow(gtx, "except", u.audienceIcon(icPersonRemove), "My contacts except…",
+			return u.audienceRow(gtx, "except", "My contacts except…", "Share with your contacts except people you select",
 				sub(model.AudienceExcept, "excluded", "excluded"), on(model.AudienceExcept, ""))
 		},
 		func(gtx C) D {
-			return u.audienceRow(gtx, "only", u.audienceIcon(icPersonCheck), "Only share with…",
+			return u.audienceRow(gtx, "only", "Only share with…", "Only share with selected contacts",
 				sub(model.AudienceOnly, "included", "included"), on(model.AudienceOnly, ""))
 		},
 	)
@@ -677,11 +688,11 @@ func (u *UI) layoutAudiencesPage(gtx C) D {
 			closeSub = edit(count(n, "person", "people"))
 		}
 		rows = append(rows, func(gtx C) D {
-			return u.audienceRow(gtx, "close", u.audienceEmoji("💜"), "Close friends", closeSub, on(model.AudienceClose, ""))
+			return u.audienceRow(gtx, "close", "💜 Close friends", "Share with a list of people you choose", closeSub, on(model.AudienceClose, ""))
 		})
 		for i, l := range p.Lists {
 			rows = append(rows, func(gtx C) D {
-				return u.audienceRow(gtx, "list:"+itoa(i), u.audienceEmoji(l.Emoji), l.Name,
+				return u.audienceRow(gtx, "list:"+itoa(i), strings.TrimSpace(l.Emoji+" "+l.Name), "Share with a list of people you choose",
 					edit(count(len(l.Members), "person", "people")), on(model.AudienceList, l.ID))
 			})
 		}
@@ -714,7 +725,7 @@ func (u *UI) layoutAudiencesPage(gtx C) D {
 	)
 }
 
-// audiencesHeading is "Audience who can see my status" and, once the
+// audiencesHeading is "Who can see my statuses on WhatsApp" and, once the
 // setting can be changed, the New button.
 func (u *UI) audiencesHeading(gtx C, known bool) D {
 	p := u.pal
@@ -722,7 +733,7 @@ func (u *UI) audiencesHeading(gtx C, known bool) D {
 		return vcenter(gtx, gtx.Dp(44), func(gtx C) D {
 			gtx.Constraints.Min.X = gtx.Constraints.Max.X
 			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-				layout.Flexed(1, u.label(15.2, "Audience who can see my status", p.TextSecondary, labelOpts{maxLines: 1}).Layout),
+				layout.Flexed(1, u.label(15.2, "Who can see my statuses on WhatsApp", p.TextSecondary, labelOpts{maxLines: 1}).Layout),
 				layout.Rigid(func(gtx C) D {
 					if !known {
 						return D{}
@@ -766,14 +777,34 @@ func (u *UI) audienceEmoji(emoji string) layout.Widget {
 	}
 }
 
-// audienceRow is an audience: its picture, name and (green) its people
-// with an Edit link, and a radio button. A click on the row chooses it,
-// one on the green line opens its people.
-func (u *UI) audienceRow(gtx C, key string, pic layout.Widget, title, sub string, on bool) D {
+// audienceRow is an audience as WhatsApp Web lists it: a radio button on
+// the left, its name and what it does, and (green, this app's) its people
+// with an Edit link. A click on the row chooses it, one on the green line
+// opens its people.
+func (u *UI) audienceRow(gtx C, key string, title, desc, sub string, on bool) D {
 	p := u.pal
 	c, ec := u.btn("sp:"+key), u.btn("sp:"+key+":edit")
-	w, h := gtx.Constraints.Max.X, gtx.Dp(76)
-	inner := image.Rect(gtx.Dp(13), 0, w-gtx.Dp(18), h)
+	w := gtx.Constraints.Max.X
+	rs := gtx.Dp(20)
+	inner0 := gtx.Dp(13)
+	rx := inner0 + gtx.Dp(16)
+	tx := rx + rs + gtx.Dp(22)
+	tg := gtx
+	tg.Constraints = layout.Constraints{Max: image.Pt(max(0, w-gtx.Dp(22)-tx), gtx.Constraints.Max.Y)}
+	tl := record(tg, u.label(17, title, p.Text, labelOpts{maxLines: 1}).Layout)
+	dl := record(tg, u.label(14, desc, p.TextSecondary, labelOpts{maxLines: 2}).Layout)
+	var sl part
+	if sub != "" {
+		col := mix(p.Green, p.Text, 0.2*u.hover(gtx, ec))
+		sl = record(tg, u.label(14, sub, col, labelOpts{weight: font.Medium, maxLines: 1}).Layout)
+	}
+	gap := gtx.Dp(2)
+	textH := tl.size.Y + gap + dl.size.Y
+	if sub != "" {
+		textH += gap + sl.size.Y
+	}
+	h := max(gtx.Dp(64), textH+gtx.Dp(22))
+	inner := image.Rect(inner0, 0, w-gtx.Dp(18), h)
 	var subRect image.Rectangle
 	rg := gtx
 	rg.Constraints = layout.Exact(image.Pt(w, h))
@@ -781,32 +812,17 @@ func (u *UI) audienceRow(gtx C, key string, pic layout.Widget, title, sub string
 		if v := u.hover(gtx, c); v > 0 {
 			fillRRect(gtx, inner, gtx.Dp(10), mix(p.Panel, p.Hover, v))
 		}
-		ps := gtx.Dp(48)
-		x := inner.Min.X + gtx.Dp(11)
-		t := op.Offset(image.Pt(x, (h-ps)/2)).Push(gtx.Ops)
-		pic(gtx)
-		t.Pop()
-		tx := x + ps + gtx.Dp(15)
-		rs := gtx.Dp(20)
-		rx := inner.Max.X - gtx.Dp(14) - rs
-		tg := gtx
-		tg.Constraints = layout.Constraints{Max: image.Pt(max(0, rx-gtx.Dp(12)-tx), h)}
-		tl := record(tg, u.label(17, title, p.Text, labelOpts{maxLines: 1}).Layout)
-		var sl part
-		gap := 0
-		if sub != "" {
-			col := mix(p.Green, p.Text, 0.2*u.hover(gtx, ec))
-			sl = record(tg, u.label(15, sub, col, labelOpts{weight: font.Medium, maxLines: 1}).Layout)
-			gap = gtx.Dp(3)
-		}
-		y := (h - tl.size.Y - gap - sl.size.Y) / 2
+		y := (h - textH) / 2
 		tl.at(gtx, tx, y)
+		y += tl.size.Y + gap
+		dl.at(gtx, tx, y)
+		y += dl.size.Y + gap
 		if sub != "" {
-			subRect = image.Rectangle{Min: image.Pt(tx, y+tl.size.Y+gap)}
+			subRect = image.Rectangle{Min: image.Pt(tx, y)}
 			subRect.Max = subRect.Min.Add(sl.size)
-			sl.at(gtx, subRect.Min.X, subRect.Min.Y)
+			sl.at(gtx, tx, y)
 		}
-		t = op.Offset(image.Pt(rx, (h-rs)/2)).Push(gtx.Ops)
+		t := op.Offset(image.Pt(rx, (h-rs)/2)).Push(gtx.Ops)
 		u.radioRing(gtx, on)
 		t.Pop()
 		return D{Size: image.Pt(w, h)}
@@ -1068,7 +1084,7 @@ func (u *UI) wideButton(gtx C, key, txt string, off bool) D {
 	w, h := gtx.Constraints.Max.X, gtx.Dp(48)
 	bg, fg := mix(p.Green, p.Text, 0.08*u.hover(gtx, c)), p.OnGreen
 	if off {
-		bg, fg = p.Chip, p.TextSecondary
+		bg, fg = p.Search, p.TextSecondary
 	}
 	bgtx := gtx
 	bgtx.Constraints = layout.Exact(image.Pt(w, h))

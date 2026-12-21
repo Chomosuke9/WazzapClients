@@ -46,6 +46,10 @@ func TestSecurityCodeQuiet(t *testing.T) {
 			if c.Last == nil || c.Last.ID != "hi" || c.Time.Unix() != 1000 {
 				t.Errorf("Ana's chat = last %+v at %v, want hi at 1000", c.Last, c.Time.Unix())
 			}
+			// WhatsApp still shows it as the preview.
+			if c.Notice == nil || c.Notice.Notice != model.NoticeSecurity {
+				t.Errorf("Ana's preview notice = %+v", c.Notice)
+			}
 		}
 	}
 	if !listedAna {

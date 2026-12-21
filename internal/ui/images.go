@@ -156,10 +156,15 @@ func (c *imageCache) get(key string, maxSide int, load func() []byte) *imgEntry 
 // getWide is get for a picture shown w pixels wide and cropped: a tall
 // one is decoded taller than w rather than scaled up to its place.
 func (c *imageCache) getWide(key string, w int, load func() []byte) *imgEntry {
+	return c.getWideUpTo(key, w, 4, load)
+}
+
+// getWideUpTo is getWide decoding a tall picture at most tall times w.
+func (c *imageCache) getWideUpTo(key string, w, tall int, load func() []byte) *imgEntry {
 	return c.getSized(key, load, func(data []byte) (image.Image, bool) {
 		side := w
 		if cfg, _, err := image.DecodeConfig(bytes.NewReader(data)); err == nil && cfg.Width > 0 && cfg.Height > cfg.Width {
-			side = min((w*cfg.Height+cfg.Width-1)/cfg.Width, 4*w)
+			side = min((w*cfg.Height+cfg.Width-1)/cfg.Width, tall*w)
 		}
 		return decodeScaled(data, side)
 	}, func(e *imgEntry) bool { return e.covers(w) }, imgEntry{askedW: w})

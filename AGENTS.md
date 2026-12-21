@@ -121,6 +121,28 @@ Gotchas already found in the pinned version (v0.10.x):
   capture, Windows then reports the pointer in DPI-unaware coordinates (divided by the
   display scale), so every dragged thing lagged the pointer. `dpi_windows.go` makes the
   whole process per-monitor aware at init.
+- On Wayland a compositor composes soon after it sends the frame callbacks (niri
+  about 3 ms after, at 165 Hz). Upstream Gio drew a frame only once the callback
+  came, so any frame over ~3 ms waited a refresh and scrolling juddered between 6
+  and 12 ms frames. `patches/gio.patch` draws an animating window's next frame
+  ahead and has its present wait for the callback (`waitFrame`). The iGPU is shared
+  (niri's compositing and other apps took ~75% of it while measuring): read each
+  process's GPU time from `/proc/<pid>/fdinfo` (`drm-engine-render`).
+- On Wayland Gio's patch scrolls a wheel notch 120 px (as on Windows) and a
+  touchpad's deltas in pixels: `wheelNotch` eases notches only. A touchpad's events
+  (about 125 Hz) are resampled at each frame's time, one interval behind
+  (`padScroll`, `internal/ui/scroll.go`), from their timestamps
+  (`scrollEventTime`, CLOCK_MONOTONIC); moved as they came, some frames got two and
+  others none. Linux used to ease every delta as a notch, which lagged the fingers
+  by ~200 ms at half their speed.
+- Upstream Gio drew Wayland windows at the outputs' integer scale, rounded up (2
+  on niri's 1.5), and the compositor scaled them down: 78% more pixels, blurrier
+  text. `patches/gio.patch` draws at the compositor's preferred scale
+  (`wp_fractional_scale_v1` with `wp_viewporter`); `bufScale` is what positions,
+  scrolling and the metric go by. Windows already drew at its fractional DPI.
+- A page of the open chat took up to 22 ms to read. Backends that allow it
+  (`PagesAsync`, `wa`'s) load the next page on a goroutine, `asyncAhead` rows ahead
+  (`pageMessages`, `paging.go`); the demo's mock loads in place.
 - `material.List`'s scrollbar turns thumb drags into "scroll by N items" against a length
   re-estimated from the visible rows, so the thumb drifts from the pointer. Use
   `u.scrollList` (`internal/ui/scrollbar.go`) for every list. The open chat has a bar of

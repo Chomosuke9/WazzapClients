@@ -109,6 +109,27 @@ func (u *UI) uploadQuality() []settingsSection {
 	return []settingsSection{sec}
 }
 
+// autoQualityLabel names the Auto-download quality chosen.
+func autoQualityLabel(b model.Backend) string {
+	if b.Pref(model.PrefAutoHD) == "on" {
+		return "HD quality"
+	}
+	return "Standard quality"
+}
+
+// autoQuality is the Auto-download quality page: whether pictures sent in
+// HD download in HD by themselves.
+func (u *UI) autoQuality() []settingsSection {
+	b := u.backend
+	hd := b.Pref(model.PrefAutoHD) == "on"
+	return []settingsSection{{rows: []settingRow{
+		{key: "autohd:off", kind: setRadio, title: "Standard quality", sub: "You can choose which photos to download in HD quality.",
+			on: !hd, run: func() { b.SetPref(model.PrefAutoHD, "") }},
+		{key: "autohd:on", kind: setRadio, title: "HD quality", sub: "Photos will be automatically downloaded in HD quality.",
+			on: hd, run: func() { b.SetPref(model.PrefAutoHD, "on") }},
+	}}}
+}
+
 // autoDownloads is the Media auto-download page: which media downloads by
 // itself.
 func (u *UI) autoDownloads() []settingsSection {
@@ -127,5 +148,22 @@ func (u *UI) autoDownloads() []settingsSection {
 			}
 		}})
 	}
-	return []settingsSection{sec}
+	// WhatsApp's Reset auto-download settings, greyed while nothing was
+	// changed.
+	changed := false
+	for _, p := range autoDownloadPrefs {
+		changed = changed || b.Pref(p.key) != ""
+	}
+	reset := settingsSection{rows: []settingRow{{key: "autodl:reset", ic: icRefresh, title: "Reset auto-download settings",
+		dim: !changed, run: func() {
+			if !changed {
+				return
+			}
+			for _, p := range autoDownloadPrefs {
+				b.SetPref(p.key, "")
+			}
+			u.autoPhotos = model.AutoDownload(b.Pref, model.MediaImage)
+			u.toast("Auto-download settings reset")
+		}}}}
+	return []settingsSection{sec, reset}
 }

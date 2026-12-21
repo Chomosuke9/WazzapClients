@@ -65,7 +65,20 @@ func formatted(txt string) bool {
 
 // composerRich reports whether the composer text needs paintComposerText.
 func (u *UI) composerRich(txt string) bool {
-	return formatted(txt) || len(u.mentionRanges(txt)) > 0 || u.commandName(txt) > 0
+	return formatted(txt) || len(u.mentionRanges(txt)) > 0 || u.commandName(txt) > 0 || linkRe.MatchString(txt)
+}
+
+// markLinks flags the links of txt outside code to show in green, as
+// WhatsApp's composer does (with the mentions' flag: they share the color).
+func markLinks(txt string, fl []uint8) {
+	for _, loc := range linkRe.FindAllStringIndex(txt, -1) {
+		end := loc[0] + len(trimLink(txt[loc[0]:loc[1]]))
+		for j := loc[0]; j < end; j++ {
+			if fl[j]&(uint8(styleMono)|uint8(styleCode)|cMark) == 0 {
+				fl[j] |= cMention
+			}
+		}
+	}
 }
 
 // quoteAt reports whether the byte at i of txt starts a quoted line: "> "
@@ -171,6 +184,7 @@ func (u *UI) richFlags(c *richEdit, txt string) []uint8 {
 	for i := range u.commandName(txt) {
 		fl[i] |= cCommand
 	}
+	markLinks(txt, fl)
 	c.richFor, c.richFlags = txt, fl
 	return fl
 }

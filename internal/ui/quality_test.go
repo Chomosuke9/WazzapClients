@@ -36,3 +36,22 @@ func TestQualityRemembered(t *testing.T) {
 		t.Fatalf("Raw with its feature: %v", q)
 	}
 }
+
+// HD on a photo that's no bigger than Standard says so, like WhatsApp.
+func TestCantSetHD(t *testing.T) {
+	u := New(mock.New())
+	u.attach.files = []*attachFile{{Attachment: model.Attachment{Path: "small.jpg", Media: model.MediaImage}}}
+	e := &photoEst{ready: true}
+	for q := range e.W {
+		e.W[q], e.H[q] = 640, 480
+	}
+	u.attach.est = map[string]*photoEst{"small.jpg": e}
+	for _, it := range u.qualityMenuItems() {
+		if it.key == "hd" {
+			it.run()
+		}
+	}
+	if u.attach.quality != model.QualityStandard || u.dialog.title != "Can't set to HD" {
+		t.Fatalf("quality %v, dialog %q", u.attach.quality, u.dialog.title)
+	}
+}

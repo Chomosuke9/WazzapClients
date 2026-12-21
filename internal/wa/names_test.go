@@ -67,3 +67,19 @@ func TestLastPush(t *testing.T) {
 		t.Errorf("unknown sender: %q", got)
 	}
 }
+
+func TestFormatPhoneGroups(t *testing.T) {
+	for in, want := range map[string]string{
+		"12897518055":   "+1 (289) 751-8055",
+		"6281234567890": "+62 812-3456-7890",
+		"919876543210":  "+91 98765 43210",
+		"6591234567":    "+65 9123 4567",
+		"447911123456":  "+44 7911 123456",
+		"601123456789":  "+60 11-2345 6789",
+		"4930123456":    "+4930123456",
+	} {
+		if got := formatPhone(in); got != want {
+			t.Errorf("formatPhone(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

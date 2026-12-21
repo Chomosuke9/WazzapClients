@@ -266,3 +266,22 @@ func sortReactors(rs []model.Reactor) {
 		return b.Time.Compare(a.Time)
 	})
 }
+
+// reactionNoticeAge is how old a reaction may be and still notify: older
+// ones came while this computer was away, and phones showed them.
+const reactionNoticeAge = time.Hour
+
+// noteReaction tells the UI that someone just reacted to a message of
+// yours, for its notification.
+func (b *Backend) noteReaction(ctx context.Context, chat, id string, info *types.MessageInfo, emoji string) {
+	if time.Since(info.Timestamp) > reactionNoticeAge {
+		return
+	}
+	r, ok := b.store.message(ctx, chat, id)
+	if !ok || !r.FromMe {
+		return
+	}
+	m := b.resolve(ctx, r, info.IsGroup)
+	b.emit(model.ReactionNoticeEvent{ChatID: chat, MsgID: id, Msg: m, Emoji: emoji,
+		From: b.senderName(ctx, info.Sender, info.PushName), Time: info.Timestamp})
+}

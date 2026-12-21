@@ -4,6 +4,7 @@ import (
 	"image"
 	"image/color"
 	"strings"
+	"time"
 
 	"gioui.org/font"
 	"gioui.org/io/system"
@@ -36,6 +37,12 @@ type chatSearchState struct {
 	// covers is set while the panel covers the whole conversation (a
 	// narrow window), so a jump to a result closes it.
 	covers bool
+	// The date button's calendar (searchdate.go): whether it's open, the
+	// month it shows, and when the chat's oldest stored message was sent.
+	dateOpen bool
+	month    time.Time
+	oldest   time.Time
+	dateIn   tween
 }
 
 // shown reports whether the panel is open or still sliding away.
@@ -64,6 +71,8 @@ func (u *UI) openChatSearch() {
 	}
 	s.chatID = u.selected.ID
 	s.open = true
+	s.dateOpen = false
+	_, s.oldest = u.backend.MessageAt(s.chatID, u.now())
 	s.stale = true // messages may have changed while it was closed
 	u.requestFocus(&s.query)
 }
@@ -146,8 +155,12 @@ func (u *UI) layoutChatSearch(gtx C) D {
 			})
 		}),
 		layout.Rigid(func(gtx C) D {
-			return layout.Inset{Left: 16, Right: 16, Top: 2, Bottom: 10}.Layout(gtx, func(gtx C) D {
-				return u.searchField(gtx, &s.query, "Search")
+			return layout.Inset{Left: 11.5, Right: 16, Top: 2, Bottom: 10}.Layout(gtx, func(gtx C) D {
+				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+					layout.Rigid(u.searchDateButton),
+					layout.Rigid(layout.Spacer{Width: 8}.Layout),
+					layout.Flexed(1, func(gtx C) D { return u.searchField(gtx, &s.query, "Search") }),
+				)
 			})
 		}),
 		layout.Flexed(1, func(gtx C) D {
@@ -170,12 +183,40 @@ func (u *UI) layoutChatSearch(gtx C) D {
 					return u.label(15, hint, p.TextSecondary, labelOpts{align: text.Middle}).Layout(gtx)
 				})
 			}
-			return u.scrollList(gtx, &s.list, len(s.results), func(gtx C, i int) D {
+			return u.scrollList(gtx, &s.list, len(s.results)+1, func(gtx C, i int) D {
+				if i == len(s.results) {
+					return u.searchFooter(gtx)
+				}
 				return u.searchResult(gtx, c, s.results[i], s.got)
 			})
 		}),
 	)
+	u.layoutSearchDate(gtx)
 	return dims
+}
+
+// searchFooter ends the results as WhatsApp's do: a line, and how far back
+// they go.
+func (u *UI) searchFooter(gtx C) D {
+	p := u.pal
+	s := &u.search
+	if s.oldest.IsZero() {
+		return D{}
+	}
+	gtx.Constraints.Min.X = gtx.Constraints.Max.X
+	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+		layout.Rigid(func(gtx C) D {
+			fillRect(gtx, image.Rect(0, 0, gtx.Constraints.Max.X, max(1, gtx.Dp(1))), p.Divider)
+			return D{Size: image.Pt(gtx.Constraints.Max.X, max(1, gtx.Dp(1)))}
+		}),
+		layout.Rigid(func(gtx C) D {
+			return layout.Inset{Left: 22, Right: 22, Top: 18, Bottom: 18}.Layout(gtx, func(gtx C) D {
+				l := u.label(15, "Use WhatsApp on your phone to search messages from before "+shortDate(s.oldest), p.TextSecondary, labelOpts{})
+				l.MaxLines = 0
+				return l.Layout(gtx)
+			})
+		}),
+	)
 }
 
 // searchResult is one found message: its date, then the text (after the
@@ -199,22 +240,20 @@ func (u *UI) searchResult(gtx C, c *model.Chat, m *model.Message, q string) D {
 					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 						layout.Rigid(u.label(13.5, listTime(m.Time, u.now()), p.TextSecondary, labelOpts{maxLines: 1}).Layout),
 						layout.Rigid(layout.Spacer{Height: 4}.Layout),
-						layout.Rigid(func(gtx C) D { return u.searchResultText(gtx, c, m, q, 2) }),
+						layout.Rigid(func(gtx C) D { return u.searchResultText(gtx, c, m, q, 1, true) }),
 					)
 				})
 			})
 		})
 	})
-	// A divider between results, like WhatsApp's.
-	h := max(1, gtx.Dp(1))
-	fillRect(gtx, image.Rect(gtx.Dp(22), d.Size.Y-h, d.Size.X-gtx.Dp(28), d.Size.Y), p.Hover)
 	return d
 }
 
 // searchResultText is a result's receipt or media glyph and its text, at
 // most lines lines, starting a little before the first match when that is
-// far into the message.
-func (u *UI) searchResultText(gtx C, c *model.Chat, m *model.Message, q string, lines int) D {
+// far into the message, unless fromStart (a chat's search shows each
+// message from its start, as WhatsApp's does).
+func (u *UI) searchResultText(gtx C, c *model.Chat, m *model.Message, q string, lines int, fromStart bool) D {
 	p := u.pal
 	const size = unit.Sp(15.5)
 	var row []layout.FlexChild
@@ -235,7 +274,7 @@ func (u *UI) searchResultText(gtx C, c *model.Chat, m *model.Message, q string, 
 	}
 	txt := []rune(strings.Join(strings.Fields(displayText(plainText(m.Text))), " "))
 	ranges := matchRanges(txt, []rune(q))
-	if len(ranges) > 0 && ranges[0][0] > 40 {
+	if len(ranges) > 0 && ranges[0][0] > 40 && !fromStart {
 		// Start at a word near 25 runes before the match.
 		cut := ranges[0][0] - 25
 		for i := cut; i < ranges[0][0]-10; i++ {

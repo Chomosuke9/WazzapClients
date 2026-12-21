@@ -563,18 +563,23 @@ func (u *UI) drawEmojiGlyph(gtx C, g text.Glyph, r image.Rectangle, animate bool
 	if name == "" {
 		return false
 	}
-	if animate {
-		// The font's pictures are 136x128 with the emoji 128 high; the
-		// animations are squares.
-		side := r.Dy()
-		at := image.Pt(r.Min.X+(r.Dx()-side)/2, r.Min.Y)
-		if u.drawEmojiAnim(gtx, name, side, at) {
-			return true
-		}
-	}
+	// The still picture is asked for every frame, even while the
+	// animation shows: it stays cached, ready the moment the animation
+	// stops (its sheet let go, the budget spent, the app at rest). Asked
+	// for only then, it was loading, and the emoji blank, a frame or more:
+	// the animated emojis of a chat's name flickered out.
 	side := max(r.Dx(), r.Dy())
 	gid := fontapi.GID(uint64(g.ID) & (1<<32 - 1))
 	e := u.emojiImgs.get(u.textEmojiKey(name, side), side, func() []byte { return glyphPNG(gid) })
+	if animate {
+		// The font's pictures are 136x128 with the emoji 128 high; the
+		// animations are squares.
+		aside := r.Dy()
+		at := image.Pt(r.Min.X+(r.Dx()-aside)/2, r.Min.Y)
+		if u.drawEmojiAnim(gtx, name, aside, at) {
+			return true
+		}
+	}
 	switch e.state {
 	case imgMissing:
 		return false

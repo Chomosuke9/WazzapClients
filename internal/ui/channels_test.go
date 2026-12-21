@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/chomosuke9/wazzapclients/internal/mock"
 	"github.com/chomosuke9/wazzapclients/internal/model"
 )
 
@@ -75,7 +76,8 @@ func TestChannelActions(t *testing.T) {
 		t.Errorf("a followed channel shows the composer")
 	}
 	got := labels(tech, true)
-	for _, want := range []string{"Channel info", "Mute notifications", "Copy link", "Unfollow channel", "Close channel"} {
+	// The open channel's ⋮ is WhatsApp Web's; mute is the header's bell.
+	for _, want := range []string{"Channel info", "Select updates", "Close channel", "Report", "Unfollow"} {
 		if !slices.Contains(got, want) {
 			t.Errorf("channel menu %q lacks %q", got, want)
 		}
@@ -105,14 +107,14 @@ func TestChannelActions(t *testing.T) {
 	if u.channelFooter(u.selected) != nil {
 		t.Errorf("your own channel has no composer")
 	}
-	if got := labels(mine, true); !slices.Contains(got, "Delete channel") || slices.Contains(got, "Unfollow channel") {
+	if got := labels(mine, true); !slices.Contains(got, "Delete channel") || slices.Contains(got, "Unfollow") {
 		t.Errorf("own channel's menu %q", got)
 	}
 
 	// Creating one opens it.
 	u.openCreateChannel()
 	st.frame()
-	u.backend.CreateChannel("Morning notes", "Short daily notes")
+	u.backend.CreateChannel("Morning notes", "Short daily notes", nil)
 	u.applyEvents()
 	st.frame()
 	if u.selected == nil || !u.ownsChannel(u.selected.ID) || u.selected.Name != "Morning notes" {
@@ -158,5 +160,102 @@ func TestChannelsOffChatList(t *testing.T) {
 		Text: "Your security code with Rina changed", Time: testNow().Add(time.Hour)})
 	if rina.Last != last || !rina.Time.Equal(at) {
 		t.Errorf("a security code change became Rina's latest activity: last %+v at %v", rina.Last, rina.Time)
+	}
+}
+
+// Your own channel's last post shows one tick in the list; others' none.
+func TestChannelRowTick(t *testing.T) {
+	own := channelChat(&model.Channel{ID: "x@newsletter", Owner: true, Last: &model.Message{FromMe: true, Receipt: model.Read}})
+	if !own.Last.FromMe || own.Last.Receipt != model.Sent {
+		t.Errorf("own post: fromMe %v receipt %v", own.Last.FromMe, own.Last.Receipt)
+	}
+	other := channelChat(&model.Channel{ID: "y@newsletter", Last: &model.Message{}})
+	if other.Last.FromMe {
+		t.Error("someone else's post is marked yours")
+	}
+}
+
+// A channel post's menu copies its own link.
+func TestChannelPostLink(t *testing.T) {
+	u := New(mock.New())
+	u.Start(func() {})
+	u.applyEvents()
+	var ch *model.Channel
+	for _, c := range u.channels {
+		if c.Invite != "" && len(u.backend.Messages(c.ID, 50)) > 0 {
+			ch = c
+			break
+		}
+	}
+	if ch == nil {
+		t.Skip("no channel with a link and posts in the mock")
+	}
+	m := u.backend.Messages(ch.ID, 50)[0]
+	for _, it := range u.messageMenuItems(channelChat(ch), m) {
+		if it.key == "postlink" {
+			it.run()
+			if want := model.ChannelLink(ch.Invite) + "/1"; u.pendingCopy != want {
+				t.Errorf("copied %q, want %q", u.pendingCopy, want)
+			}
+			return
+		}
+	}
+	t.Error("no Copy link on a channel post")
+}
+
+// New channel is a page: a name makes Create channel make it and open it.
+func TestNewChannelPage(t *testing.T) {
+	st := newSlashTest(t, "rina")
+	u := st.u
+	u.setPage(pageChannels)
+	u.openChannelForm()
+	if u.newChat.step != ncChanForm {
+		t.Fatal("New channel didn't open")
+	}
+	u.newChat.chanName.SetText("Morning notes")
+	for range 30 {
+		st.frame() // the page slides in
+	}
+	u.btn("nc:chancreate").Click()
+	st.frame()
+	u.applyEvents()
+	st.frame()
+	if u.newChat.step != ncNone || u.selected == nil || !isChannelID(u.selected.ID) {
+		t.Errorf("step %v, selected %+v", u.newChat.step, u.selected)
+	}
+}
+
+// TestViewChannel opens a forwarded post's channel from View channel: one
+// the UI doesn't know yet opens as a preview once the server answers, with
+// no dialog in between, as on WhatsApp Web, and one that can't be found
+// says so.
+func TestViewChannel(t *testing.T) {
+	st := newSlashTest(t, "rina")
+	u := st.u
+	u.suggested = nil // known to the server, not to the UI
+	if u.channelByID("bola@newsletter") != nil {
+		t.Fatal("bola is still known")
+	}
+	u.viewChannel("bola@newsletter")
+	u.applyEvents()
+	st.frame()
+	if u.dialog.isOpen() {
+		t.Errorf("View channel opened a dialog")
+	}
+	if u.selected == nil || u.selected.ID != "bola@newsletter" || u.page != pageChannels {
+		t.Fatalf("View channel opened %+v on page %v, want bola's preview", u.selected, u.page)
+	}
+	if ch := u.channelByID("bola@newsletter"); ch == nil || ch.Following {
+		t.Errorf("the viewed channel = %+v, want one to preview", ch)
+	}
+	if u.channelFooter(u.selected) == nil {
+		t.Errorf("the preview has no Follow bar")
+	}
+
+	u.viewChannel("gone@newsletter")
+	u.applyEvents()
+	st.frame()
+	if u.selected.ID != "bola@newsletter" || u.dialog.isOpen() {
+		t.Errorf("a channel that isn't there opened %q (dialog %v)", u.selected.ID, u.dialog.isOpen())
 	}
 }

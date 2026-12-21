@@ -207,11 +207,15 @@ type listItem struct {
 	trailing layout.Widget // after the text, e.g. a count or badge
 	content  layout.Widget // replaces title and subtitle
 	wrap     bool          // the title takes as many lines as it needs
+	dim      bool          // greyed: nothing to do yet
 }
 
 func (u *UI) layoutListItem(gtx C, c *widget.Clickable, it listItem, g listGeom) D {
 	p := u.pal
 	fg, sub, icCol := p.Text, p.TextSecondary, p.TextSecondary
+	if it.dim {
+		fg, icCol = faded(p.TextSecondary, 0.6), faded(p.TextSecondary, 0.45)
+	}
 	if it.danger {
 		fg, icCol = p.Danger, p.Danger
 		if g.softDanger {
@@ -222,6 +226,9 @@ func (u *UI) layoutListItem(gtx C, c *widget.Clickable, it listItem, g listGeom)
 		return clickable(gtx, c, func(gtx C) D {
 			gtx.Constraints.Min.X = gtx.Constraints.Max.X
 			bg := mix(p.Panel, p.RowHover, u.hover(gtx, c))
+			if g.noHover {
+				bg = p.Panel
+			}
 			return background(gtx, u.rowBg(bg), 10, func(gtx C) D {
 				minH := g.height
 				if it.sub != "" || it.content != nil {
@@ -235,6 +242,10 @@ func (u *UI) layoutListItem(gtx C, c *widget.Clickable, it listItem, g listGeom)
 					return layout.Inset{Top: g.padY, Bottom: pb}.Layout(gtx, func(gtx C) D {
 						return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 							layout.Rigid(func(gtx C) D {
+								if it.ic == nil && it.glyph == nil {
+									// No icon: the text starts where one would.
+									return D{Size: image.Pt(gtx.Dp(g.iconCenter-13), 0)}
+								}
 								// The icon (or picture) is centered on iconCenter.
 								pic := record(gtx, func(gtx C) D {
 									gtx.Constraints.Min = image.Point{}
@@ -303,4 +314,5 @@ type listGeom struct {
 	padBottom             unit.Dp // defaults to padY
 	padRight              unit.Dp // between the text and the right edge
 	softDanger            bool    // paler red for destructive items, as in the info panel
+	noHover               bool    // no background under the pointer, as WhatsApp Web's info rows
 }

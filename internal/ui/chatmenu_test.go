@@ -49,6 +49,16 @@ func TestDisappearingAndTheme(t *testing.T) {
 	u.Start(func() {})
 	u.SelectID("family")
 	u.openTimerMenu(u.selected)
+	// The first time, the intro comes first; its OK goes on to the timers.
+	if !u.dialog.isOpen() || u.dialog.title != "Get started with disappearing messages" {
+		t.Fatalf("intro %q", u.dialog.title)
+	}
+	u.dialog.buttons[0].run()
+	u.closeDialog()
+	u.openTimerMenu(u.selected) // and only the first time
+	if u.dialog.isOpen() && !u.dialog.closing {
+		t.Error("intro shown twice")
+	}
 	if !u.info.open || u.info.chatID != "family" || u.info.sub != infoTimer {
 		t.Errorf("Disappearing messages: info open %v on %q, page %q", u.info.open, u.info.chatID, u.info.sub)
 	}

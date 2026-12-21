@@ -75,8 +75,8 @@ func TestGalleryLines(t *testing.T) {
 }
 
 // TestCommunityControls checks that everything on the Communities page
-// does something: a name opens the announcements, and View all shows only
-// where groups are folded.
+// does something: a name and View all open the community's home, whose ←
+// goes back, and View all shows under every community, as on WhatsApp Web.
 func TestCommunityControls(t *testing.T) {
 	st := newSlashTest(t, "rina")
 	u := st.u
@@ -86,8 +86,14 @@ func TestCommunityControls(t *testing.T) {
 	u.btn("community:" + c.ID).Click()
 	st.frame()
 	st.frame()
-	if u.selected == nil || u.selected.ID != c.Announcements || u.selPage != pageCommunities {
-		t.Errorf("the name opened %+v, want %s", u.selected, c.Announcements)
+	if u.commun.home != c.ID {
+		t.Errorf("the name opened home %q, want %s", u.commun.home, c.ID)
+	}
+	u.btn("community:home:back").Click()
+	st.frame()
+	st.frame()
+	if u.commun.home != "" {
+		t.Error("← didn't go back to the list")
 	}
 	shown := func(kind int) (n int) {
 		for _, e := range u.communityEntries() {
@@ -98,24 +104,22 @@ func TestCommunityControls(t *testing.T) {
 		return n
 	}
 	c.Groups = []string{"work", "family"}
-	if shown(entryViewAll) != 0 || shown(entryGroup) != 3 {
+	if shown(entryViewAll) != 1 || shown(entryGroup) != 3 {
 		t.Errorf("two groups: %d View all, %d rows", shown(entryViewAll), shown(entryGroup))
 	}
 	c.Groups = []string{"work", "family", "design"}
 	if shown(entryViewAll) != 1 || shown(entryGroup) != 3 {
 		t.Errorf("three groups: %d View all, %d rows", shown(entryViewAll), shown(entryGroup))
 	}
-	for _, want := range []int{4, 3} {
-		st.frame()
-		u.btn("viewall:" + c.ID).Click()
-		st.frame()
-		st.frame()
-		if shown(entryViewAll) != 1 || shown(entryGroup) != want {
-			t.Errorf("unfolding: %d View all, %d rows, want %d", shown(entryViewAll), shown(entryGroup), want)
-		}
+	st.frame()
+	u.btn("viewall:" + c.ID).Click()
+	st.frame()
+	st.frame()
+	if u.commun.home != c.ID {
+		t.Error("View all didn't open the community's home")
 	}
-	// Without its announcements the name isn't a button, and none at all
-	// still draws.
+	u.commun.home = ""
+	// Without its announcements, and with none at all, it still draws.
 	c.Announcements = ""
 	st.frame()
 	u.communities = nil
@@ -145,16 +149,22 @@ func TestEmptyPaneActions(t *testing.T) {
 		t.Error("Explore channels asked for no suggestions")
 	}
 	press("pane:ch-create")
-	if u.dialog.kind != dialogChannel {
-		t.Error("Create channel didn't open its dialog")
+	// The first time, WhatsApp's intro comes first; Continue opens the form.
+	if u.dialog.title != "Create a channel to reach unlimited followers" {
+		t.Fatalf("no intro: %q", u.dialog.title)
+	}
+	u.dialog.buttons[0].run()
+	if u.newChat.step != ncChanForm {
+		t.Error("Create channel didn't open New channel")
 	}
 
 	// Following none.
 	u.dialog = dialogState{}
+	u.newChat.step = ncNone
 	u.channels = nil
 	press("channel-create")
-	if u.dialog.kind != dialogChannel {
-		t.Error("the list's Create channel didn't open its dialog")
+	if u.newChat.step != ncChanForm {
+		t.Error("the list's Create channel didn't open New channel")
 	}
 }
 

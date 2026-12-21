@@ -564,6 +564,14 @@ func (b *Backend) sendCopy(src *model.Message, chatID string, forwarded bool, re
 	if src.ChatID == stickerChat {
 		raw, ok = rawMsg{Message: &model.Message{Kind: model.KindSticker, Media: model.MediaSticker}}, true
 	}
+	if src.ChatID == statusChat {
+		// A status update forwarded from the viewer: its text or caption
+		// and its media, as WhatsApp Web's Forward sends one.
+		var txt string
+		if b.store.db.QueryRowContext(ctx, `SELECT text FROM wz_status WHERE id = ?`, src.ID).Scan(&txt) == nil {
+			raw, ok = rawMsg{Message: &model.Message{Text: txt, Media: media}}, true
+		}
+	}
 	if !ok {
 		return false
 	}
@@ -948,13 +956,21 @@ func (b *Backend) OpenedViewOnce(m *model.Message) {
 
 // PinMessage implements model.Backend.
 func (b *Backend) PinMessage(m *model.Message, d time.Duration) {
-	pinned := d > 0
+	pinned := d != 0
+	forever := d < 0 // model.PinForever: no duration, no end
+	if forever {
+		d = 0
+	}
 	cli := b.connected()
 	if cli == nil {
 		return
 	}
 	ctx := b.ctx
 	now := b.sendTime()
+	until := now.Add(d).Unix()
+	if forever {
+		until = 0
+	}
 	jid, key := b.messageKey(m)
 	if m.Whole != nil && m.Album != "" {
 		// A whole album is pinned by its own message's ID, as phones do;
@@ -973,7 +989,7 @@ func (b *Backend) PinMessage(m *model.Message, d time.Duration) {
 			MessageAddOnDurationInSecs: proto.Uint32(uint32(d / time.Second)),
 		},
 	}
-	if err := b.store.setPin(ctx, b.db, m.ChatID, m.ID, pinned, now.UnixMilli(), now.Add(d).Unix()); err != nil {
+	if err := b.store.setPin(ctx, b.db, m.ChatID, m.ID, pinned, now.UnixMilli(), until); err != nil {
 		b.log.Warnf("pin %s in %s: %v", m.ID, m.ChatID, err)
 	}
 	b.emitAllMessages(m.ChatID)
@@ -1232,9 +1248,41 @@ func (b *Backend) SetMuted(chatID string, muted bool, d time.Duration) {
 	case muted:
 		v = -1
 	}
+	all := false
+	if rc, ok := b.store.chat(b.ctx, chatID); ok && rc.Chat != nil {
+		all = rc.MuteAll
+	}
 	b.chatAction(chatID, "muted_until", v, func(j types.JID) appstate.PatchInfo {
-		return appstate.BuildMuteAbs(j, muted, end)
+		return mutePatch(j, muted, end, all)
 	})
+}
+
+// SetMuteAll implements model.Backend: "Mute @all mentions", which rides
+// on the chat's mute action with the mute as it is.
+func (b *Backend) SetMuteAll(chatID string, on bool) {
+	muted, end := false, (*int64)(nil)
+	if rc, ok := b.store.chat(b.ctx, chatID); ok && rc.Chat != nil && rc.Muted {
+		muted = true
+		if !rc.MuteUntil.IsZero() {
+			end = proto.Int64(rc.MuteUntil.UnixMilli())
+		}
+	}
+	v := int64(0)
+	if on {
+		v = -1
+	}
+	b.chatAction(chatID, "mute_all", v, func(j types.JID) appstate.PatchInfo {
+		return mutePatch(j, muted, end, on)
+	})
+}
+
+// mutePatch is a chat's mute action, with its "Mute @all mentions".
+func mutePatch(j types.JID, muted bool, end *int64, all bool) appstate.PatchInfo {
+	p := appstate.BuildMuteAbs(j, muted, end)
+	if all {
+		p.Mutations[0].Value.MuteAction.MuteEveryoneMentionEndTimestamp = proto.Int64(-1)
+	}
+	return p
 }
 
 func (b *Backend) SetPinned(chatID string, pinned bool) {
@@ -1341,13 +1389,13 @@ func (b *Backend) CreateList(name string, chats []string) {
 }
 
 // ClearChat implements model.Backend.
-func (b *Backend) ClearChat(chatID string) {
+func (b *Backend) ClearChat(chatID string, keepStarred bool) {
 	jid, err := types.ParseJID(chatID)
 	if err != nil {
 		return
 	}
 	ts, key := b.lastKey(chatID)
-	_ = b.store.clearChat(b.ctx, chatID, 0)
+	_ = b.store.clearChat(b.ctx, chatID, 0, keepStarred)
 	b.emit(model.DeletedEvent{ChatID: chatID})
 	b.emitChat(chatID)
 	if b.connected() == nil {
@@ -1359,7 +1407,9 @@ func (b *Backend) ClearChat(chatID string) {
 	b.sendAppState(appstate.PatchInfo{
 		Type: appstate.WAPatchRegularHigh,
 		Mutations: []appstate.MutationInfo{{
-			Index:   []string{appstate.IndexClearChat, jid.String(), "1", "0"},
+			// The third field asks the other devices to delete starred
+			// messages too, the fourth their media files.
+			Index:   []string{appstate.IndexClearChat, jid.String(), boolIndex(!keepStarred), "0"},
 			Version: 6,
 			Value: &waSyncAction.SyncActionValue{ClearChatAction: &waSyncAction.ClearChatAction{
 				MessageRange: &waSyncAction.SyncActionMessageRange{
@@ -1369,6 +1419,14 @@ func (b *Backend) ClearChat(chatID string) {
 			}},
 		}},
 	})
+}
+
+// boolIndex is a flag as an app state index field.
+func boolIndex(v bool) string {
+	if v {
+		return "1"
+	}
+	return "0"
 }
 
 func messageRange(key *waCommon.MessageKey, ts time.Time) []*waSyncAction.SyncActionMessage {
@@ -1513,9 +1571,9 @@ const dropOrphanEdits = `DELETE FROM wz_edits WHERE chat = ?1 AND NOT EXISTS
 
 // clearChat deletes the chat's unstarred messages sent at or before upTo
 // (unix seconds), or all of them when upTo is 0.
-func (s *msgStore) clearChat(ctx context.Context, chat string, upTo int64) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM wz_messages WHERE chat = ?1 AND starred = 0 AND (?2 = 0 OR ts <= ?2);
-		`+dropOrphanEdits, chat, upTo)
+func (s *msgStore) clearChat(ctx context.Context, chat string, upTo int64, keepStarred bool) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM wz_messages WHERE chat = ?1 AND (?3 = 0 OR starred = 0) AND (?2 = 0 OR ts <= ?2);
+		`+dropOrphanEdits, chat, upTo, boolInt(keepStarred))
 	return err
 }
 

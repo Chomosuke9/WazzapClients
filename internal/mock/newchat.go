@@ -63,9 +63,20 @@ func (b *Backend) LookupPhone(phone string) {
 
 // CreateGroup adds the group to the demo chats.
 func (b *Backend) CreateGroup(g model.NewGroup) {
+	if g.Community {
+		id := fmt.Sprintf("community-%d", len(b.communities))
+		ann := id + "-announcements"
+		b.chats = append(b.chats, &model.Chat{ID: ann, Name: g.Name, IsGroup: true, Time: b.now()})
+		b.communities = append(b.communities, &model.Community{ID: id, Name: g.Name, Announcements: ann})
+		b.emitChat(ann)
+		b.emit(model.CommunitiesEvent{})
+		b.emit(model.GroupCreatedEvent{ChatID: id, Community: true})
+		return
+	}
 	id := fmt.Sprintf("group-%d", len(b.chats))
 	b.chats = append(b.chats, &model.Chat{ID: id, Name: g.Name, IsGroup: true, Time: b.now()})
 	info := &model.ChatInfo{ID: id, Name: g.Name, IsGroup: true, Created: b.now(), Disappearing: g.Disappearing,
+		Locked: g.Locked, Announce: g.Announce, AdminsAdd: g.AdminsAdd, Approval: g.Approval,
 		Members: []model.Member{{ID: "me", Name: "You", Admin: true, Me: true}}}
 	names := map[string]string{}
 	for _, c := range b.Contacts() {

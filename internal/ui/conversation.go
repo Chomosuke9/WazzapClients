@@ -11,6 +11,7 @@ import (
 
 	"gioui.org/f32"
 	"gioui.org/font"
+	"gioui.org/io/semantic"
 	"gioui.org/io/system"
 	"gioui.org/layout"
 	"gioui.org/op"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/chomosuke9/wazzapclients/internal/model"
 	"github.com/chomosuke9/wazzapclients/internal/textdirection"
+	"github.com/chomosuke9/wazzapclients/internal/ui/icon"
 	"github.com/chomosuke9/wazzapclients/internal/ui/styledtext"
 )
 
@@ -164,6 +166,9 @@ func (u *UI) rows(c *model.Chat) []convRow {
 			addJob(s)
 		}
 	}
+	if !ann {
+		rows = autoAlbums(rows)
+	}
 	u.conv.rows, u.conv.rowsFor, u.conv.rowsVer, u.conv.rowsJobs = rows, c, u.msgsVer, jobsVer
 	return rows
 }
@@ -183,8 +188,10 @@ func (u *UI) layoutConversation(gtx C) D {
 	sv := u.sendViewStep(gtx)
 	u.conv.editorElsewhere = sv > 0
 	if sv >= 1 {
-		u.layoutSendView(gtx, sv)
-		u.layoutDropHint(gtx)
+		if !u.conv.sendWide {
+			u.layoutSendPane(gtx, c, sv)
+			u.layoutDropHint(gtx)
+		}
 		return D{Size: gtx.Constraints.Max}
 	}
 	d := layout.Flex{Axis: layout.Vertical}.Layout(gtx,
@@ -194,6 +201,12 @@ func (u *UI) layoutConversation(gtx C) D {
 				return D{}
 			}
 			return u.layoutPinnedBanner(gtx, pinned)
+		}),
+		layout.Rigid(func(gtx C) D {
+			if !isBotChat(c) {
+				return D{}
+			}
+			return u.metaAIBanner(gtx)
 		}),
 		layout.Flexed(1, func(gtx C) D {
 			sz := gtx.Constraints.Max
@@ -240,11 +253,26 @@ func (u *UI) layoutConversation(gtx C) D {
 			return D{Size: sz}
 		}),
 	)
-	if sv > 0 {
-		u.layoutSendView(gtx, sv)
+	if sv > 0 && !u.conv.sendWide {
+		u.layoutSendPane(gtx, c, sv)
 	}
 	u.layoutDropHint(gtx)
 	return d
+}
+
+// layoutSendPane is the send view under the chat's header, which stays
+// (without input) as WhatsApp Web keeps it.
+func (u *UI) layoutSendPane(gtx C, c *model.Chat, sv float32) {
+	sz := gtx.Constraints.Max
+	hg := gtx.Disabled()
+	hg.Constraints = layout.Constraints{Min: image.Pt(sz.X, 0), Max: sz}
+	head := record(hg, func(gtx C) D { return u.layoutConvHeader(gtx, c) })
+	head.at(gtx, 0, 0)
+	sg := gtx
+	sg.Constraints = layout.Exact(image.Pt(sz.X, max(0, sz.Y-head.size.Y)))
+	t := op.Offset(image.Pt(0, head.size.Y)).Push(gtx.Ops)
+	u.layoutSendView(sg, sv)
+	t.Pop()
 }
 
 func (u *UI) layoutConvHeader(gtx C, c *model.Chat) D {
@@ -268,7 +296,7 @@ func (u *UI) layoutConvHeader(gtx C, c *model.Chat) D {
 				if c.Self {
 					sub = "Message yourself"
 				}
-				if sub == "" {
+				if sub == "" && !isBotChat(c) { // WhatsApp's Meta AI header has none
 					sub = "click here for contact info"
 					if c.IsGroup {
 						sub = "click here for group info"
@@ -281,23 +309,8 @@ func (u *UI) layoutConvHeader(gtx C, c *model.Chat) D {
 				if cm != nil {
 					name = cm.Name
 				}
-				calls := func(gtx C) D {
-					// A group's: video call with a drop-down arrow, like
-					// WhatsApp's call picker.
-					return clickable(gtx, &u.conv.video, func(gtx C) D {
-						h := gtx.Dp(40)
-						if a := u.hover(gtx, &u.conv.video); a > 0 {
-							fillRRect(gtx, image.Rect(0, 0, gtx.Dp(60), h), h/2, faded(p.Hover, a))
-						}
-						gtx.Constraints = layout.Exact(image.Pt(gtx.Dp(60), h))
-						return layout.Center.Layout(gtx, func(gtx C) D {
-							return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-								layout.Rigid(iconW(icVideo, 27, p.IconStrong)),
-								layout.Rigid(iconW(icDropDown, 22, p.IconStrong)),
-							)
-						})
-					})
-				}
+				// WhatsApp Web's group header has no call button.
+				calls := func(C) D { return D{} }
 				gap := unit.Dp(12) // beside the divider
 				divider := func(gtx C) D {
 					h := gtx.Dp(24)
@@ -322,7 +335,10 @@ func (u *UI) layoutConvHeader(gtx C, c *model.Chat) D {
 						u.callsUnsupported()
 					}
 				}
-				if isChannelID(c.ID) || c.Self || isAgentID(c.ID) {
+				if c.IsGroup && cm == nil {
+					divider = func(C) D { return D{} }
+				}
+				if isChannelID(c.ID) || c.Self || isBotChat(c) {
 					// Nobody calls a channel, themselves or an agent.
 					calls = func(C) D { return D{} }
 				}
@@ -347,7 +363,13 @@ func (u *UI) layoutConvHeader(gtx C, c *model.Chat) D {
 								layout.Rigid(layout.Spacer{Width: 16}.Layout),
 								layout.Flexed(1, func(gtx C) D {
 									return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-										layout.Rigid(u.label(17, name, p.Text, labelOpts{weight: font.SemiBold, maxLines: 1}).Layout),
+										layout.Rigid(func(gtx C) D {
+											if isBotChat(c) {
+												// Meta AI, with WhatsApp's verified badge.
+												return u.nameWithBadge(gtx, name, 17, p.Text, true, labelOpts{weight: font.SemiBold, maxLines: 1})
+											}
+											return u.label(17, name, p.Text, labelOpts{weight: font.SemiBold, maxLines: 1}).Layout(gtx)
+										}),
 										layout.Rigid(layout.Spacer{Height: 1}.Layout),
 										layout.Rigid(u.label(14, sub, p.TextSecondary).Layout),
 									)
@@ -375,6 +397,10 @@ func (u *UI) layoutConvHeader(gtx C, c *model.Chat) D {
 
 // isAgentID reports whether id is a chat with one of Meta's AI agents.
 func isAgentID(id string) bool { return strings.HasSuffix(id, "@bot") }
+
+// isBotChat reports whether c is a chat with an AI bot (Meta AI), under
+// its bot JID or the LID the backend recognised as one (Chat.Bot).
+func isBotChat(c *model.Chat) bool { return c != nil && (c.Bot || isAgentID(c.ID)) }
 
 func dp(gtx C, px int) unit.Dp { return unit.Dp(float32(px) / gtx.Metric.PxPerDp) }
 
@@ -779,7 +805,7 @@ func (u *UI) layoutMessageRow(gtx C, c *model.Chat, r convRow, maxW, margin int)
 		}
 		chev := u.btn("chev:" + m.ID)
 		if chev.Clicked(gtx) {
-			u.openMessageMenu(m)
+			u.openChevronMenu(m)
 		}
 		// The chevron covers part of the bubble's hover area, so it keeps
 		// itself visible while it is hovered. It fades and slides in.
@@ -869,6 +895,9 @@ func (u *UI) encryptionNotice(gtx C, maxW int) D {
 				txt = "🔒 Messages to yourself are end-to-end encrypted. No one else, not even WhatsApp, can read, listen to, or share them."
 			case isAgentID(c.ID):
 				txt = "Messages in this chat are sent through a secure Meta service."
+			case c.Bot:
+				// WhatsApp's note at the top of a Meta AI chat.
+				txt = "Messages are generated by AI. Some may be inaccurate or inappropriate."
 			}
 			l := u.label(12.5, txt, p.EncryptionText, labelOpts{align: text.Middle})
 			l.MaxLines = 0
@@ -947,6 +976,12 @@ func (u *UI) layoutMeta(gtx C, m *model.Message, col color.NRGBA, tickCol *color
 			layout.Rigid(iconW(icStarFill, 14, col)),
 			layout.Rigid(layout.Spacer{Width: 3}.Layout))
 	}
+	if m.Pinned && m.Kind != model.KindDeleted {
+		// Pinned, as WhatsApp Web marks it beside the time.
+		children = append(children,
+			layout.Rigid(iconW(icPinFill, 13, col)),
+			layout.Rigid(layout.Spacer{Width: 3}.Layout))
+	}
 	if m.Kept && m.Kind != model.KindDeleted {
 		// Kept in a disappearing chat.
 		children = append(children,
@@ -975,7 +1010,8 @@ func (u *UI) layoutMeta(gtx C, m *model.Message, col color.NRGBA, tickCol *color
 		}
 		children = append(children, layout.Rigid(layout.Spacer{Width: 4}.Layout))
 	}
-	if !m.Edited.IsZero() && m.Kind != model.KindDeleted {
+	// A bot's answer streams in as edits; WhatsApp doesn't mark it edited.
+	if !m.Edited.IsZero() && m.Kind != model.KindDeleted && (m.FromMe || !isBotChat(u.chatByID(m.ChatID))) {
 		children = append(children,
 			layout.Rigid(u.label(12.5, "Edited", col).Layout),
 			layout.Rigid(layout.Spacer{Width: 4}.Layout))
@@ -1146,11 +1182,24 @@ func (u *UI) layoutBubble(gtx C, c *model.Chat, m *model.Message, tail bool, max
 
 	// Measure natural widths first; the quote and image stretch to the widest part.
 	contentW := 0
-	var sender, body part
+	var sender, senderPhone, body part
 	hasSender := c.IsGroup && !out && tail && m.Sender != ""
+	phoneGap := gtx.Dp(16)
 	if hasSender {
-		sender = record(cgtx, func(gtx C) D { return u.layoutSenderName(gtx, m, p.BubbleIn) })
+		sgtx := cgtx
+		if m.SenderPhone != "" {
+			// Someone you haven't saved: their number at the line's other
+			// end, as on WhatsApp. The name gives way first.
+			senderPhone = record(cgtx, func(gtx C) D {
+				return u.label(13, m.SenderPhone, secondary, labelOpts{maxLines: 1}).Layout(gtx)
+			})
+			sgtx.Constraints.Max.X = max(0, sgtx.Constraints.Max.X-senderPhone.size.X-phoneGap)
+		}
+		sender = record(sgtx, func(gtx C) D { return u.layoutSenderName(gtx, m, p.BubbleIn) })
 		contentW = max(contentW, sender.size.X)
+		if senderPhone.size.X > 0 {
+			contentW = max(contentW, sender.size.X+phoneGap+senderPhone.size.X)
+		}
 	}
 	var head part
 	headX := gtx.Dp(9) - padL // the header lines up with text
@@ -1467,6 +1516,9 @@ func (u *UI) layoutBubble(gtx C, c *model.Chat, m *model.Message, tail bool, max
 		}
 		sender.at(gtx, sx, y)
 		u.senderButton(gtx, m, image.Pt(sx, y), sender.size)
+		if senderPhone.size.X > 0 {
+			senderPhone.at(gtx, contentW-sx-senderPhone.size.X, y+(sender.size.Y-senderPhone.size.Y)/2)
+		}
 		y += sender.size.Y + gtx.Dp(2)
 		if framed {
 			y += gtx.Dp(3)
@@ -1828,7 +1880,11 @@ func (u *UI) layoutQuote(gtx C, chat string, q *model.Quote, bg, secondary color
 	gtx.Constraints.Max.X = width
 	m := op.Record(gtx.Ops)
 	right := unit.Dp(10)
-	if qm != nil && qm.Kind == model.KindImage {
+	// A photo's quote shows it at the right, and so does a link's with a
+	// picture, as WhatsApp's do.
+	thumb := qm != nil && (qm.Kind == model.KindImage ||
+		hasLinkCard(qm) && (len(qm.Thumb) > 0 || qm.ImageA != 0 || qm.ImageB != 0))
+	if thumb {
 		right = 66 // room for the thumbnail
 	}
 	dims := layout.Inset{Left: 12, Right: right, Top: 6, Bottom: 7}.Layout(gtx, func(gtx C) D {
@@ -1842,7 +1898,8 @@ func (u *UI) layoutQuote(gtx C, chat string, q *model.Quote, bg, secondary color
 						return layout.Inset{Right: 4}.Layout(gtx, iconW(ic, 16, secondary))
 					}))
 				}
-				children = append(children, layout.Flexed(1, u.label(13.5, plainText(txt), secondary, labelOpts{maxLines: 2}).Layout))
+				// One line, cut with an ellipsis, as WhatsApp's.
+				children = append(children, layout.Flexed(1, u.label(13.5, plainText(txt), secondary, labelOpts{maxLines: 1}).Layout))
 				return layout.Flex{Alignment: layout.Middle}.Layout(gtx, children...)
 			}),
 		)
@@ -1854,7 +1911,7 @@ func (u *UI) layoutQuote(gtx C, chat string, q *model.Quote, bg, secondary color
 	fillRect(gtx, image.Rectangle{Max: dims.Size}, bg)
 	fillRect(gtx, image.Rect(0, 0, gtx.Dp(4), dims.Size.Y), col)
 	call.Add(gtx.Ops)
-	if qm != nil && qm.Kind == model.KindImage {
+	if thumb {
 		s := dims.Size.Y
 		tr := image.Rect(width-s, 0, width, s)
 		if img := u.messageImage(qm, s*2); img != nil && img.state == imgReady {
@@ -1880,8 +1937,14 @@ func (u *UI) clearImage(m *model.Message, maxPx int) *imgEntry {
 	b := u.backend
 	if (m.Media == model.MediaImage && u.photoWanted(m)) || m.Media == model.MediaSticker || wideLink(m) {
 		get := u.images.get
-		if perf.sharpPhotos && m.Media == model.MediaImage {
+		switch {
+		case perf.sharpPhotos && m.Media == model.MediaImage:
 			get = u.images.getWide // tall photos too fill their place unscaled
+		case m.Media == model.MediaImage:
+			// A portrait photo fills its bubble's width, as WhatsApp's do:
+			// decoded only to its longest side, it would be scaled up and
+			// look soft. Up to twice as tall as wide, then softer.
+			get = func(key string, w int, load func() []byte) *imgEntry { return u.images.getWideUpTo(key, w, 2, load) }
 		}
 		full := get("m:"+m.ChatID+"/"+m.ID, maxPx, func() []byte { return b.MediaData(m.ChatID, m.ID) })
 		if full.state == imgReady {
@@ -2221,37 +2284,149 @@ func (u *UI) gradientImage(gtx C, r image.Rectangle, a, b uint32) {
 	paint.PaintOp{}.Add(gtx.Ops)
 }
 
-// layoutEmpty is the welcome pane shown when no chat is open.
+// layoutEmpty is the Chats page's right pane with no chat open: like
+// WhatsApp's, only its four quick actions.
 func (u *UI) layoutEmpty(gtx C) D {
 	p := u.pal
+	type quick struct {
+		key, label string
+		ic         *icon.Icon
+		glyph      func(gtx C) D
+		run        func()
+	}
+	actions := []quick{
+		{key: "doc", label: "Send document", ic: icDocument, run: func() { u.pickFiles("", "Send document", nil) }},
+		{key: "contact", label: "Add contact", ic: icPersonAdd, run: u.openManageContacts},
+		{key: "invite", label: "Invite a friend", ic: icMail, run: u.inviteFriend},
+	}
+	if !u.hideMetaAI {
+		actions = append(actions, quick{key: "metaai", label: "Ask Meta AI", glyph: func(gtx C) D { return u.metaAIIcon(gtx, 26) }, run: u.openMetaAI})
+	}
+	for _, a := range actions {
+		if u.btn("home:" + a.key).Clicked(gtx) {
+			a.run()
+			gtx.Execute(op.InvalidateCmd{}) // it may change what's drawn already
+		}
+	}
 	dims := fill(gtx, p.EmptyPane)
 	gtx.Constraints.Min = gtx.Constraints.Max
 	layout.Center.Layout(gtx, func(gtx C) D {
-		gtx.Constraints.Max.X = min(gtx.Constraints.Max.X, gtx.Dp(460))
-		return layout.Flex{Axis: layout.Vertical, Alignment: layout.Middle}.Layout(gtx,
-			layout.Rigid(func(gtx C) D {
-				sz := gtx.Dp(150)
-				fillCircle(gtx, image.Pt(sz/2, sz/2), sz/2, p.Hover)
-				return centerIn(gtx, sz, iconW(icChats, 72, p.Green))
-			}),
-			layout.Rigid(layout.Spacer{Height: 28}.Layout),
-			layout.Rigid(u.label(30, "WazzapClients for "+osName(), p.Text, labelOpts{weight: font.Light, maxLines: 1, align: text.Middle}).Layout),
-			layout.Rigid(layout.Spacer{Height: 14}.Layout),
-			layout.Rigid(u.label(14, "Send and receive messages without keeping your phone online. Native, lightweight, and no browser inside.",
-				p.TextSecondary, labelOpts{maxLines: 0, align: text.Middle}).Layout),
-		)
-	})
-	layout.S.Layout(gtx, func(gtx C) D {
-		gtx.Constraints.Min.X = 0 // S only clears Min.Y
-		return layout.Inset{Bottom: 36}.Layout(gtx, func(gtx C) D {
-			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-				layout.Rigid(iconW(icLock, 14, p.TextSecondary)),
-				layout.Rigid(layout.Spacer{Width: 5}.Layout),
-				layout.Rigid(u.label(13, "Your personal messages are end-to-end encrypted", p.TextSecondary).Layout),
-			)
-		})
+		children := make([]layout.FlexChild, 0, 2*len(actions))
+		for i, a := range actions {
+			if i > 0 {
+				children = append(children, layout.Rigid(layout.Spacer{Width: 18}.Layout))
+			}
+			children = append(children, layout.Rigid(func(gtx C) D {
+				c := u.btn("home:" + a.key)
+				return clickable(gtx, c, func(gtx C) D {
+					semantic.LabelOp(a.label).Add(gtx.Ops)
+					return layout.Flex{Axis: layout.Vertical, Alignment: layout.Middle}.Layout(gtx,
+						layout.Rigid(func(gtx C) D {
+							sz := gtx.Dp(58)
+							fillCircle(gtx, image.Pt(sz/2, sz/2), sz/2, mix(p.Hover, p.Text, 0.08*u.hover(gtx, c)))
+							if a.glyph != nil {
+								return centerIn(gtx, sz, a.glyph)
+							}
+							return centerIn(gtx, sz, iconW(a.ic, 26, p.IconStrong))
+						}),
+						layout.Rigid(layout.Spacer{Height: 10}.Layout),
+						layout.Rigid(u.label(14, a.label, p.Text, labelOpts{maxLines: 1}).Layout),
+					)
+				})
+			}))
+		}
+		return layout.Flex{Alignment: layout.Start}.Layout(gtx, children...)
 	})
 	return dims
+}
+
+// metaAIGlyph is our own mark for Meta AI: a ring in its colours (no
+// WhatsApp art is bundled).
+func metaAIGlyph(gtx C, size unit.Dp) D {
+	px := float32(gtx.Dp(size))
+	c := f32.Pt(px/2, px/2)
+	w := px / 7
+	strokeArc(gtx, c, px/2-w, 0, 2*math.Pi, w, color.NRGBA{R: 0x00, G: 0x8c, B: 0xff, A: 0xff})
+	strokeArc(gtx, c, px/2-w, -math.Pi/2, math.Pi, w, color.NRGBA{R: 0xa3, G: 0x3b, B: 0xff, A: 0xff})
+	return D{Size: image.Pt(int(px), int(px))}
+}
+
+// metaAIJID is Meta AI's bot JID (hypermeow's types.NewMetaAIJID), the
+// chat it answers in now. Its older phone number (13135550002, kept under
+// the LID it maps to) no longer answers: a chat with it keeps only its
+// history.
+const metaAIJID = "867051314767696@bot"
+
+// metaAIChat is the ID of Meta AI's chat: what the backend files metaAIJID
+// under, or metaAIJID itself (the backend leaves bot JIDs as they are). It's
+// asked again only when Meta AI is opened.
+func (u *UI) metaAIChat() string {
+	if u.metaAIID == "" || u.metaAIID == metaAIJID {
+		u.metaAIID = metaAIJID
+		if id := u.backend.ChatID(metaAIJID); id != "" {
+			u.metaAIID = id
+		}
+	}
+	return u.metaAIID
+}
+
+// isMetaAIChat reports whether c is Meta AI's chat, under either ID.
+func (u *UI) isMetaAIChat(c *model.Chat) bool {
+	return c != nil && (c.ID == metaAIJID || c.ID == u.metaAIID)
+}
+
+// metaAIIcon is Meta AI's profile picture, which WhatsApp serves for its
+// chat (none is bundled), or our own mark until it's here.
+func (u *UI) metaAIIcon(gtx C, size unit.Dp) D {
+	if u.metaAIID == "" {
+		u.metaAIChat()
+	}
+	if u.avatarImage(u.metaAIID) != nil {
+		return u.avatarOf(gtx, u.metaAIID, avatarPerson, size)
+	}
+	return metaAIGlyph(gtx, size)
+}
+
+// openMetaAI opens the chat with Meta AI.
+func (u *UI) openMetaAI() {
+	u.metaAIID = ""
+	id := u.metaAIChat()
+	if !u.openChatByID(id) && !u.openChatByID(metaAIJID) {
+		u.openDirect(id, "Meta AI")
+	}
+}
+
+// inviteFriend opens a new email inviting someone to WhatsApp.
+func (u *UI) inviteFriend() {
+	if !openMail("Let's chat on WhatsApp", "Let's chat on WhatsApp! It's a fast, simple, and secure app we can use to message and call each other for free. Get it at https://whatsapp.com/dl/") {
+		u.toast("Couldn't open your email app.")
+	}
+}
+
+// openManageContacts is WhatsApp's "Manage contacts from web": contacts
+// are added on the phone.
+func (u *UI) openManageContacts() {
+	p := u.pal
+	u.dialog = dialogState{kind: dialogConfirm, stacked: true,
+		title: "Manage contacts from web",
+		body: "On your phone, turn on WhatsApp contacts to start managing contacts from web. " +
+			"Go to WhatsApp > Settings > Privacy > Contacts.",
+		art: func(gtx C) D {
+			w, h := gtx.Dp(76), gtx.Dp(92)
+			white, black := color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff}, color.NRGBA{A: 0xff}
+			ink := mix(p.Green, black, 0.35)
+			fillRRect(gtx, image.Rect(gtx.Dp(10), gtx.Dp(4), w+gtx.Dp(10), h+gtx.Dp(4)), gtx.Dp(10), mix(white, color.NRGBA{R: 0xf5, G: 0xe6, B: 0xd8, A: 0xff}, 0.6))
+			fillRRect(gtx, image.Rect(0, 0, w, h), gtx.Dp(10), mix(p.Green, white, 0.8))
+			ic := record(gtx, iconW(icon.AccountCircle, 36, ink))
+			ic.at(gtx, (w-ic.size.X)/2, gtx.Dp(14))
+			for i, lw := range []int{44, 36, 24} {
+				y := gtx.Dp(58 + unit.Dp(i*9))
+				fillRRect(gtx, image.Rect((w-gtx.Dp(unit.Dp(lw)))/2, y, (w+gtx.Dp(unit.Dp(lw)))/2, y+gtx.Dp(3)), gtx.Dp(2), ink)
+			}
+			return D{Size: image.Pt(w+gtx.Dp(10), h+gtx.Dp(4))}
+		},
+		buttons: []dialogButton{{label: "OK", primary: true}},
+	}
 }
 
 // quoteRunes is more of a quoted text than a quote ever shows.

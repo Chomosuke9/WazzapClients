@@ -86,6 +86,13 @@ type contactNames struct {
 	saved, business, push, phone, redacted string
 }
 
+// canLookup reports whether the device store is there to look names up in
+// (a backend without a session, in tests, has none).
+func (b *Backend) canLookup() bool {
+	cli := b.client()
+	return cli != nil && cli.Store != nil && cli.Store.Contacts != nil && cli.Store.LIDs != nil
+}
+
 // lookup gathers every name the device store knows for a user, following
 // the LID↔phone-number alias in either direction.
 func (b *Backend) lookup(ctx context.Context, j types.JID) contactNames {
@@ -151,6 +158,22 @@ func formatPhone(user string) string {
 		r := user[2:]
 		return "+62 " + r[:3] + "-" + r[3:7] + "-" + r[7:]
 	}
+	// North America (US, Canada, the Caribbean): "+1 (289) 751-8055".
+	if len(user) == 11 && user[0] == '1' {
+		return "+1 (" + user[1:4] + ") " + user[4:7] + "-" + user[7:]
+	}
+	// A few others WhatsApp groups the same way everywhere.
+	switch {
+	case strings.HasPrefix(user, "91") && len(user) == 12: // India
+		return "+91 " + user[2:7] + " " + user[7:]
+	case strings.HasPrefix(user, "65") && len(user) == 10: // Singapore
+		return "+65 " + user[2:6] + " " + user[6:]
+	case strings.HasPrefix(user, "60") && (len(user) == 11 || len(user) == 12): // Malaysia
+		r := user[2:]
+		return "+60 " + r[:2] + "-" + r[2:len(r)-4] + " " + r[len(r)-4:]
+	case strings.HasPrefix(user, "44") && len(user) == 12: // the UK's mobiles
+		return "+44 " + user[2:6] + " " + user[6:]
+	}
 	return "+" + user
 }
 
@@ -185,6 +208,11 @@ func (b *Backend) chatName(ctx context.Context, j types.JID) string {
 	if v, ok := b.names.get(k); ok {
 		return v
 	}
+	if b.isBot(ctx, j) {
+		name := b.botName(j)
+		b.names.put(k, name)
+		return name
+	}
 	n := b.lookup(ctx, j)
 	name := first(n.saved, n.business, n.phone, tilde(n.push), n.redacted, j.User)
 	b.names.put(k, name)
@@ -215,6 +243,25 @@ func (b *Backend) senderName(ctx context.Context, j types.JID, push string) stri
 	name := first(n.saved, n.business, tilde(n.push), n.phone, n.redacted, j.User)
 	b.names.put(k, name)
 	return name
+}
+
+// senderPhone is the phone number of a sender shown by their push name,
+// as WhatsApp shows it beside the name: in full when it's known, else as
+// the server gave it to us redacted, else "".
+func (b *Backend) senderPhone(ctx context.Context, jid string) string {
+	j, err := types.ParseJID(jid)
+	if err != nil || j.IsEmpty() {
+		return ""
+	}
+	j = j.ToNonAD()
+	k := "phone:" + j.String()
+	if v, ok := b.names.get(k); ok {
+		return v
+	}
+	n := b.lookup(ctx, j)
+	p := first(n.phone, n.redacted)
+	b.names.put(k, p)
+	return p
 }
 
 func (b *Backend) senderNameStr(ctx context.Context, jid, push string) string {
@@ -402,6 +449,7 @@ func (b *Backend) resolve(ctx context.Context, r rawMsg, isGroup bool) *model.Me
 		m.Text, m.Notice = b.systemText(ctx, r, r.stub, r.stubParams)
 		return m
 	}
+	b.standardQuality(r)
 	if m.FromMe && m.Receipt >= model.Sent && !isGroup && b.isMeID(m.ChatID) {
 		m.Receipt = model.Read // you've read what you sent yourself
 	}
@@ -411,6 +459,9 @@ func (b *Backend) resolve(ctx context.Context, r rawMsg, isGroup bool) *model.Me
 	}
 	if isGroup && !m.FromMe && r.senderJID != "" {
 		m.Sender = b.senderNameStr(ctx, r.senderJID, r.senderPush)
+		if strings.HasPrefix(m.Sender, "~") {
+			m.SenderPhone = b.senderPhone(ctx, r.senderJID)
+		}
 		if l, ok := b.memberLabelOf(ctx, m.ChatID, r.senderJID); ok {
 			m.SenderLabel = l
 		}
@@ -510,9 +561,21 @@ func (b *Backend) guessMentions(ctx context.Context, text string) string {
 
 func (b *Backend) resolveChat(ctx context.Context, rc rawChat) *model.Chat {
 	c := rc.Chat
-	if j, err := types.ParseJID(c.ID); err == nil && b.isMe(j) {
-		c.Self = true
-		c.Name = b.chatName(ctx, j)
+	if j, err := types.ParseJID(c.ID); err == nil {
+		switch {
+		case b.isMe(j):
+			c.Self = true
+			c.Name = b.chatName(ctx, j)
+		case c.IsGroup || isChannel(j):
+		case b.isBot(ctx, j):
+			c.Bot = true
+			c.Name = b.chatName(ctx, j)
+		case (c.Name == "" || c.Name == j.User) && b.canLookup():
+			// Stored before a name or the phone number was known: the
+			// bare LID it fell back to isn't a name, and one may be
+			// known now.
+			c.Name = b.chatName(ctx, j)
+		}
 	}
 	if rc.last != nil {
 		c.Last = b.resolve(ctx, *rc.last, c.IsGroup)
@@ -536,7 +599,8 @@ func (b *Backend) groupSubtitle(ctx context.Context, participants []types.GroupP
 		}
 		switch {
 		case n.saved != "":
-			saved = append(saved, n.saved)
+			// WhatsApp's header lists saved contacts by first name.
+			saved = append(saved, firstWord(n.saved))
 		case n.push != "":
 			pushes = append(pushes, tilde(n.push))
 		case n.phone != "":
@@ -574,4 +638,13 @@ func first(s ...string) string {
 		}
 	}
 	return ""
+}
+
+// firstWord is a name's first word ("Agus" of "Agus Kebab"), or the name
+// when it has one word.
+func firstWord(name string) string {
+	if f := strings.Fields(name); len(f) > 0 {
+		return f[0]
+	}
+	return name
 }

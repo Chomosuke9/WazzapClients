@@ -16,6 +16,7 @@ import (
 
 	"github.com/chomosuke9/wazzapclients/internal/model"
 	"github.com/chomosuke9/wazzapclients/internal/ui/icon"
+	"github.com/chomosuke9/wazzapclients/internal/ui/styledtext"
 )
 
 // layoutSidebar draws the chat list column: header, search, filter chips
@@ -77,7 +78,8 @@ func (u *UI) layoutSidebarHeader(gtx C) D {
 	return vcenter(gtx, h, func(gtx C) D {
 		return layout.Inset{Left: 21, Right: 21}.Layout(gtx, func(gtx C) D {
 			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-				layout.Flexed(1, u.label(23.5, "Chats", p.Text, labelOpts{weight: font.Medium, maxLines: 1}).Layout),
+				// WhatsApp titles its chat list with its name; ours is the app's.
+				layout.Flexed(1, u.label(23.5, appName, p.Text, labelOpts{weight: font.Bold, maxLines: 1}).Layout),
 				layout.Rigid(func(gtx C) D { return u.iconButton(gtx, &u.sidebar.menu, icMenu, 40, 25, p.IconStrong) }),
 				layout.Rigid(layout.Spacer{Width: 8}.Layout),
 				layout.Rigid(func(gtx C) D {
@@ -104,7 +106,18 @@ func (u *UI) layoutSearch(gtx C) D {
 						layout.Rigid(iconW(icSearch, 22, p.TextSecondary)),
 						layout.Rigid(layout.Spacer{Width: 12}.Layout),
 						layout.Flexed(1, func(gtx C) D {
-							e := u.editor(&u.sidebar.search, "Search or start a new chat")
+							hint := "Search or start a new chat"
+							switch u.sidebar.filter {
+							case filterCommunities:
+								hint = "Search community chats"
+							case filterUnread:
+								hint = "Search unread chats"
+							case filterFavorites:
+								hint = "Search favourite chats"
+							case filterGroups:
+								hint = "Search group chats"
+							}
+							e := u.editor(&u.sidebar.search, hint)
 							e.TextSize = 15.5
 							e.Color = p.Text
 							e.HintColor = p.TextSecondary
@@ -172,6 +185,10 @@ func (u *UI) filteredChats() []*model.Chat {
 			if !c.IsGroup {
 				continue
 			}
+		case filterCommunities:
+			if u.inCommunity[c.ID] == nil {
+				continue
+			}
 		case filterList:
 			if !u.inOpenList(c.ID) {
 				continue
@@ -193,6 +210,11 @@ func (u *UI) layoutChatList(gtx C) D {
 	}
 	chats := u.sidebar.visible
 	first := u.listRow(0)
+	if len(chats) == 0 && first == 0 && !u.sidebar.showArchived && !u.sidebar.showLocked {
+		if d, ok := u.layoutFilterEmpty(gtx); ok {
+			return d
+		}
+	}
 	u.listRows.begin(gtx, u, &u.sidebar.list)
 	n := first + len(chats)
 	hs := slices.Grow(u.sidebar.heights[:0], n)[:n]
@@ -325,11 +347,21 @@ func (u *UI) layoutArchivedNote(gtx C) D {
 	return layout.Inset{Left: 23, Right: 23, Bottom: 8}.Layout(gtx, func(gtx C) D {
 		gtx.Constraints.Min.X = gtx.Constraints.Max.X
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-			layout.Rigid(u.label(14.5, "These chats stay archived when new messages are received.", u.pal.TextSecondary, labelOpts{maxLines: 3}).Layout),
+			layout.Rigid(func(gtx C) D {
+				// WhatsApp's whole note, its path in bold.
+				f, bold := font.Font{Typeface: u.th.Face}, font.Font{Typeface: u.th.Face, Weight: font.Bold}
+				col := u.pal.TextSecondary
+				return u.layoutSpansLH(gtx, []styledtext.SpanStyle{
+					{Font: f, Size: 14.5, Color: col, Content: "These chats stay archived when new messages are received. To change this experience, go to "},
+					{Font: bold, Size: 14.5, Color: col, Content: "Settings > Chats"},
+					{Font: f, Size: 14.5, Color: col, Content: " on your phone."},
+				}, nil, 20, nil, nil)
+			}),
 			layout.Rigid(layout.Spacer{Height: 16}.Layout),
 			layout.Rigid(func(gtx C) D {
+				// A light rule, as WhatsApp draws it under the note.
 				d := D{Size: image.Pt(gtx.Constraints.Max.X, max(1, gtx.Dp(1)))}
-				fillRect(gtx, image.Rectangle{Max: d.Size}, u.pal.Divider)
+				fillRect(gtx, image.Rectangle{Max: d.Size}, withAlpha(u.pal.Text, 0x55))
 				return d
 			}),
 		)
@@ -469,7 +501,8 @@ func (u *UI) layoutChatRow(gtx C, c *model.Chat) D {
 		sel:   max(u.sidebar.openSel.of(c.ID), u.sidebar.menuSel.of(c.ID)),
 		// The chevron's button covers part of the row, so the row counts
 		// as hovered while the chevron is.
-		hovered: chev.Hovered(),
+		hovered:  chev.Hovered(),
+		verified: isBotChat(c), // Meta AI's badge, as in WhatsApp
 	}
 	// Select mode moves the avatar over for a checkbox.
 	pick := &u.sidebar.pick
@@ -557,6 +590,9 @@ func (u *UI) chatRow(gtx C, c *model.Chat, o rowOpts) D {
 	p := u.pal
 	click := o.click
 	last := c.Last
+	if n := c.Notice; n != nil && (last == nil || !n.Time.Before(last.Time)) {
+		last = n
+	}
 	avatar := o.avatar
 	timer := avatar == nil // Channels and Communities pass their own
 	if avatar == nil {
@@ -620,16 +656,16 @@ func (u *UI) chatRow(gtx C, c *model.Chat, o rowOpts) D {
 
 // nameWithBadge draws a name that truncates before a trailing verified
 // badge, which always stays visible.
-func (u *UI) nameWithBadge(gtx C, name string, size unit.Sp, col color.NRGBA, verified bool) D {
+func (u *UI) nameWithBadge(gtx C, name string, size unit.Sp, col color.NRGBA, verified bool, opts ...labelOpts) D {
 	if !verified {
-		return u.label(size, name, col).Layout(gtx)
+		return u.label(size, name, col, opts...).Layout(gtx)
 	}
 	badge := gtx.Dp(22)
 	ngtx := gtx
 	ngtx.Constraints.Min.X = 0
 	ngtx.Constraints.Max.X = max(0, gtx.Constraints.Max.X-badge)
 	return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-		layout.Rigid(func(gtx C) D { return u.label(size, name, col).Layout(ngtx) }),
+		layout.Rigid(func(gtx C) D { return u.label(size, name, col, opts...).Layout(ngtx) }),
 		layout.Rigid(func(gtx C) D {
 			return layout.Inset{Left: 4}.Layout(gtx, iconW(icVerified, 18, u.pal.Verified))
 		}),
@@ -647,6 +683,11 @@ func (u *UI) layoutRowTitle(gtx C, c *model.Chat, verified bool) D {
 // layoutRowName draws a chat row's name.
 func (u *UI) layoutRowName(gtx C, c *model.Chat, verified bool) D {
 	p := u.pal
+	if q := u.listQuery(); q != "" && u.page == pageChats && !verified && !c.Self {
+		// The chat list's search: the part of the name that matches in
+		// green, as WhatsApp marks it.
+		return u.matchedName(gtx, c.Name, q, 17.5)
+	}
 	if !c.Self {
 		return u.nameWithBadge(gtx, c.Name, 17.5, p.Text, verified)
 	}
@@ -862,8 +903,21 @@ func (u *UI) previewParts(c *model.Chat, last *model.Message) []layout.FlexChild
 		if last.FromMe && last.Kind != model.KindDeleted && last.Kind != model.KindSystem && last.Call == nil {
 			ic, col := receiptIcon(last.Receipt, p, false)
 			children = append(children, small(ic, col, 18, 3))
+			if c.IsGroup {
+				// A group's: "✓✓ You: 🖼 Photo", like WhatsApp's.
+				children = append(children, layout.Rigid(u.label(size, "You: ", fg).Layout))
+			}
 		}
 		txt := last.Text
+		if last == c.Notice {
+			// WhatsApp's preview words it short: "Your security code with
+			// Dani changed", without the chat's "Click to learn more."
+			txt = strings.TrimSuffix(strings.TrimSuffix(txt, " Click to learn more."), ".")
+		} else if last.Kind == model.KindSystem {
+			// WhatsApp's list words a group event as a sentence: "You left.",
+			// `You created the group "Test 2".`
+			txt = withStop(txt)
+		}
 		italic := false
 		if !last.Revoked.IsZero() && last.Kind != model.KindDeleted {
 			children = append(children, small(icBlock, p.Danger, 17, 4))
@@ -984,4 +1038,38 @@ func receiptIcon(r model.Receipt, p *Palette, out bool) (*icon.Icon, color.NRGBA
 func mix(a, b color.NRGBA, t float32) color.NRGBA {
 	l := func(x, y uint8) uint8 { return uint8(float32(x) + (float32(y)-float32(x))*t) }
 	return color.NRGBA{R: l(a.R, b.R), G: l(a.G, b.G), B: l(a.B, b.B), A: l(a.A, b.A)}
+}
+
+// matchedName draws a one-line name with the first part matching q (any
+// case) in green, the rest in the text's color; it truncates at the end.
+func (u *UI) matchedName(gtx C, name, q string, size unit.Sp) D {
+	p := u.pal
+	rs, qs := []rune(name), []rune(strings.ToLower(q))
+	low := []rune(strings.ToLower(name))
+	at := -1
+	if len(low) == len(rs) {
+		for i := 0; i+len(qs) <= len(low); i++ {
+			if string(low[i:i+len(qs)]) == string(qs) {
+				at = i
+				break
+			}
+		}
+	}
+	if at < 0 || len(qs) == 0 {
+		return u.label(size, name, p.Text, labelOpts{maxLines: 1}).Layout(gtx)
+	}
+	before, match, after := string(rs[:at]), string(rs[at:at+len(qs)]), string(rs[at+len(qs):])
+	gtx.Constraints.Min.X = 0
+	var kids []layout.FlexChild
+	if before != "" {
+		kids = append(kids, layout.Rigid(u.label(size, before, p.Text, labelOpts{maxLines: 1}).Layout))
+	}
+	kids = append(kids, layout.Rigid(u.label(size, match, p.Green, labelOpts{maxLines: 1}).Layout))
+	if after != "" {
+		kids = append(kids, layout.Flexed(1, func(gtx C) D {
+			gtx.Constraints.Min.X = 0
+			return u.label(size, after, p.Text, labelOpts{maxLines: 1}).Layout(gtx)
+		}))
+	}
+	return layout.Flex{Alignment: layout.Baseline}.Layout(gtx, kids...)
 }

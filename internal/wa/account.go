@@ -17,6 +17,7 @@ import (
 	"github.com/polymorfa/hypermeow"
 	"github.com/polymorfa/hypermeow/appstate"
 	waBinary "github.com/polymorfa/hypermeow/binary"
+	mstore "github.com/polymorfa/hypermeow/store"
 	"github.com/polymorfa/hypermeow/types"
 	"github.com/polymorfa/hypermeow/types/events"
 
@@ -32,7 +33,8 @@ const (
 	linkedKey       = "linked_at"     // when this device was paired (RFC 3339)
 	defaultTimerKey = "default_timer" // seconds; set by history sync and SetDefaultTimer
 	// prefSecurityNotify mirrors the UI's pref of the same name: show a
-	// notice when a contact's security code changes. Off unless "on".
+	// notice when a contact's security code changes. On unless "off", as
+	// WhatsApp Web's toggle starts.
 	prefSecurityNotify = "security_notifications"
 )
 
@@ -110,6 +112,34 @@ func (b *Backend) refreshAccount() {
 		b.saveAccount(func(a *model.Account) { a.Privacy = privacyMap(ps) })
 	}
 	b.refreshBlocklist(ctx)
+	b.refreshDefaultTimer(ctx, me)
+	b.refreshBots()
+}
+
+// refreshDefaultTimer asks the server for your default message timer.
+// History sync brings it only when a device is linked, so a device linked
+// earlier (or whose sync didn't carry it) showed "Unknown" where WhatsApp
+// shows the setting (Off, most often).
+func (b *Backend) refreshDefaultTimer(ctx context.Context, me types.JID) {
+	cli := b.client()
+	if cli == nil {
+		return
+	}
+	modes, err := cli.GetDisappearingModes(ctx, []types.JID{me})
+	if err != nil {
+		b.log.Debugf("default timer: %v", err)
+		return
+	}
+	m, ok := modes[me]
+	if !ok {
+		return
+	}
+	v := strconv.Itoa(int(m.Duration.Seconds()))
+	if b.store.meta(ctx, defaultTimerKey) == v {
+		return
+	}
+	_ = b.store.setMetaValue(ctx, defaultTimerKey, v)
+	b.emit(model.AccountEvent{})
 }
 
 func (b *Backend) refreshBlocklist(ctx context.Context) {
@@ -129,10 +159,35 @@ func (b *Backend) setBlocklist(ctx context.Context, list *types.Blocklist) {
 	if list == nil {
 		return
 	}
+	// The list gives each LID its phone number (pn_jid), inactive
+	// accounts' too; hypermeow keeps only the active ones' mappings, so
+	// the rest were listed by their bare LID where WhatsApp shows the
+	// number. Keep them all, then name each.
+	var maps []mstore.LIDMapping
+	cli := b.client()
+	for _, it := range list.Items {
+		if it.LID.Server == types.HiddenUserServer && it.PN.Server == types.DefaultUserServer && !it.Active {
+			maps = append(maps, mstore.LIDMapping{LID: it.LID, PN: it.PN})
+		}
+	}
+	if len(maps) > 0 && cli != nil {
+		if err := cli.Store.LIDs.PutManyLIDMappings(ctx, maps); err != nil {
+			b.log.Debugf("blocklist LID mappings: %v", err)
+		} else {
+			b.names.clear()
+		}
+	}
 	blocked := make([]model.Contact, 0, len(list.Items))
 	for _, it := range list.Items {
 		j := b.canonical(ctx, it.LID)
-		blocked = append(blocked, model.Contact{ID: j.String(), Name: b.chatName(ctx, j)})
+		c := model.Contact{ID: j.String(), Name: b.chatName(ctx, j), Inactive: !it.Active}
+		if !it.PN.IsEmpty() {
+			c.Phone = formatPhone(it.PN.User)
+			if c.Name == j.User {
+				c.Name = c.Phone
+			}
+		}
+		blocked = append(blocked, c)
 	}
 	b.saveAccount(func(a *model.Account) { a.Blocked, a.BlockedKnown = blocked, true })
 }
@@ -150,6 +205,7 @@ func privacyMap(ps *types.PrivacySettings) map[string]string {
 	set(model.PrivacyAbout, ps.Status)
 	set(model.PrivacyGroups, ps.GroupAdd)
 	set(model.PrivacyReadReceipts, ps.ReadReceipts)
+	set(model.PrivacyDefense, ps.Defense)
 	return m
 }
 
@@ -173,7 +229,7 @@ func (b *Backend) onAccountEvent(evt any) {
 	case *events.Picture:
 		b.onPicture(e)
 	case *events.IdentityChange:
-		if b.Pref(prefSecurityNotify) != "on" || e.JID.Server == types.GroupServer {
+		if b.Pref(prefSecurityNotify) == "off" || e.JID.Server == types.GroupServer {
 			return
 		}
 		name := b.chatName(ctx, b.canonical(ctx, e.JID))

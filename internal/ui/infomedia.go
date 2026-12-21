@@ -2,7 +2,6 @@ package ui
 
 import (
 	"image"
-	"strings"
 	"time"
 
 	"gioui.org/font"
@@ -26,7 +25,9 @@ func (u *UI) openInfoGallery() {
 func (u *UI) loadInfoGallery() {
 	g := &u.info.gallery
 	u.info.list.Position = layout.Position{}
-	g.list.start(u.backend, model.GalleryQuery{Kind: g.tab, ChatID: g.chatID, Limit: galleryPage})
+	// Docs and links read oldest first, as WhatsApp lists them there.
+	g.oldest = g.tab != model.GalleryMedia
+	g.list.start(u.backend, model.GalleryQuery{Kind: g.tab, ChatID: g.chatID, Oldest: g.oldest, Limit: galleryPage})
 }
 
 // mediaRow is a row of the page: a month's heading, or the messages from
@@ -34,6 +35,7 @@ func (u *UI) loadInfoGallery() {
 type mediaRow struct {
 	heading  string
 	from, to int
+	note     bool // the closing "Use WhatsApp on your phone…" line
 }
 
 // mediaRows splits a tab's messages into rows; media go cols to a row, under
@@ -65,11 +67,11 @@ func mediaMonth(t, now time.Time) string {
 	t = t.In(now.Location())
 	switch {
 	case t.Year() != now.Year():
-		return strings.ToUpper(t.Format("January 2006"))
+		return t.Format("January 2006")
 	case t.Month() != now.Month():
-		return strings.ToUpper(t.Month().String())
+		return t.Month().String()
 	}
-	return "THIS MONTH"
+	return "This month"
 }
 
 // layoutInfoGallery draws the page under the panel's header.
@@ -143,22 +145,31 @@ func (u *UI) infoGalleryBody(gtx C) D {
 		return layout.Center.Layout(gtx, u.label(16, txt, p.TextSecondary).Layout)
 	}
 	const padX = unit.Dp(infoPadX)
-	gap := gtx.Dp(6)
+	gap := gtx.Dp(4)
 	w := sz.X - 2*gtx.Dp(padX)
 	cols := max(3, w/gtx.Dp(140))
 	tile := (w - (cols-1)*gap) / cols
 	rows := mediaRows(l.msgs, g.tab, cols, u.now())
+	if g.tab != model.GalleryMedia && !l.more && !l.loading {
+		rows = append(rows, mediaRow{note: true}) // after the oldest-first list
+	}
 	return u.scrollList(gtx, &u.info.list, len(rows), func(gtx C, i int) D {
-		if i == len(rows)-1 {
+		if i == len(rows)-1 && !rows[i].note {
 			l.next(u.backend) // the last row is in view: load the next page
 		}
 		r := rows[i]
 		switch {
 		case r.heading != "":
-			return layout.Inset{Left: padX, Right: padX, Top: 16, Bottom: 8}.Layout(gtx,
-				u.label(13.5, r.heading, p.Text, labelOpts{maxLines: 1}).Layout)
+			return layout.Inset{Left: padX, Right: padX, Top: 16, Bottom: 10}.Layout(gtx,
+				u.label(14.5, r.heading, p.TextSecondary, labelOpts{maxLines: 1}).Layout)
+		case r.note:
+			return layout.Inset{Left: padX, Right: padX, Top: 20, Bottom: 20}.Layout(gtx,
+				u.label(14, "Use WhatsApp on your phone to see older messages.", p.TextSecondary).Layout)
 		case g.tab != model.GalleryMedia:
-			return u.galleryRow(gtx, g, l.msgs[r.from])
+			if g.selecting {
+				return u.galleryRow(gtx, g, l.msgs[r.from])
+			}
+			return u.infoBubbleRow(gtx, g, l.msgs[r.from])
 		}
 		for k := r.from; k < r.to; k++ {
 			tr := op.Offset(image.Pt(gtx.Dp(padX)+(k-r.from)*(tile+gap), 0)).Push(gtx.Ops)
@@ -169,6 +180,13 @@ func (u *UI) infoGalleryBody(gtx C) D {
 		}
 		return D{Size: image.Pt(gtx.Constraints.Max.X, tile+gap)}
 	})
+}
+
+// infoGalleryAll is the footer's text for each tab, as WhatsApp words it.
+var infoGalleryAll = map[model.GalleryKind]string{
+	model.GalleryMedia: "View media from all chats",
+	model.GalleryDocs:  "View docs from all chats",
+	model.GalleryLinks: "View links from all chats",
 }
 
 // infoGalleryFooter leads to the Media panel.
@@ -186,7 +204,7 @@ func (u *UI) infoGalleryFooter(gtx C) D {
 			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 				layout.Rigid(iconW(icPhotoLibrary, 22, p.Green)),
 				layout.Rigid(layout.Spacer{Width: 10}.Layout),
-				layout.Rigid(u.label(15, "View media from all chats", p.Green, labelOpts{weight: font.Medium, maxLines: 1}).Layout),
+				layout.Rigid(u.label(15, infoGalleryAll[u.info.gallery.tab], p.Green, labelOpts{weight: font.Medium, maxLines: 1}).Layout),
 			)
 		})
 	})

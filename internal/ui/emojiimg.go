@@ -135,6 +135,11 @@ func splitEmojis(s string) []string {
 // animation is ready. It reports false when ch has no picture to draw, and
 // the caller should fall back to a label.
 func (u *UI) layoutEmojiImage(gtx C, ch string, px int, size image.Point, animate bool) bool {
+	// Gio draws a bitmap glyph scaled by px/ppem. The still picture is
+	// asked for even while the animation shows, so it's ready when the
+	// animation stops (see drawEmojiGlyph).
+	side := px * notoWidth / notoPpem
+	e := u.emojiImgs.get(ch, side, func() []byte { return emojiPNG(ch) })
 	if animate {
 		// An animation is square, as high as the still picture.
 		s := px * 128 / notoPpem
@@ -142,9 +147,6 @@ func (u *UI) layoutEmojiImage(gtx C, ch string, px int, size image.Point, animat
 			return true
 		}
 	}
-	// Gio draws a bitmap glyph scaled by px/ppem.
-	side := px * notoWidth / notoPpem
-	e := u.emojiImgs.get(ch, side, func() []byte { return emojiPNG(ch) })
 	if e.state == imgMissing {
 		return false
 	}

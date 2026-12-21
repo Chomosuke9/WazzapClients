@@ -94,6 +94,47 @@ func (c *Client) Recent(ctx context.Context, page int) (Page, error) {
 	return c.list(ctx, "gifs/recent/"+url.PathEscape(c.CustomerID)+"?"+pageQuery(page).Encode())
 }
 
+// stickerFormats are the renditions a sticker search asks for.
+const stickerFormats = "png,webp,gif"
+
+// SearchStickers returns a page (from 1) of KLIPY's stickers for q, or
+// of the trending ones when q is empty. A sticker's Preview is a small
+// still or animated picture for the grid and its Video the biggest
+// picture, to make the sticker that is sent from (sticker.Make).
+func (c *Client) SearchStickers(ctx context.Context, q string, page int) (Page, error) {
+	v := pageQuery(page)
+	v.Set("format_filter", stickerFormats)
+	if c.CustomerID != "" {
+		v.Set("customer_id", c.CustomerID)
+	}
+	what := "trending"
+	if q = strings.TrimSpace(q); q != "" {
+		what = "search"
+		v.Set("q", q)
+	}
+	var resp listResp
+	if err := c.do(ctx, http.MethodGet, "stickers/"+what+"?"+v.Encode(), nil, &resp); err != nil {
+		return Page{}, err
+	}
+	p := Page{HasNext: resp.Data.HasNext}
+	for _, it := range resp.Data.Data {
+		if g, ok := it.sticker(); ok {
+			p.GIFs = append(p.GIFs, g)
+		}
+	}
+	return p, nil
+}
+
+// ShareSticker tells KLIPY a sticker was sent, as Share does for GIFs.
+func (c *Client) ShareSticker(ctx context.Context, slug, q string) error {
+	body := map[string]string{"customer_id": c.CustomerID}
+	if q = strings.TrimSpace(q); q != "" {
+		body["q"] = q
+	}
+	data, _ := json.Marshal(body)
+	return c.do(ctx, http.MethodPost, "stickers/share/"+url.PathEscape(slug), data, nil)
+}
+
 // HideRecent takes a GIF off this user's recent ones.
 func (c *Client) HideRecent(ctx context.Context, slug string) error {
 	v := url.Values{}
@@ -149,13 +190,7 @@ func pageQuery(page int) url.Values {
 
 // list reads a list of GIFs from an endpoint.
 func (c *Client) list(ctx context.Context, path string) (Page, error) {
-	var resp struct {
-		Result bool `json:"result"`
-		Data   struct {
-			Data    []item `json:"data"`
-			HasNext bool   `json:"has_next"`
-		} `json:"data"`
-	}
+	var resp listResp
 	if err := c.do(ctx, http.MethodGet, path, nil, &resp); err != nil {
 		return Page{}, err
 	}
@@ -166,6 +201,15 @@ func (c *Client) list(ctx context.Context, path string) (Page, error) {
 		}
 	}
 	return p, nil
+}
+
+// listResp is a list endpoint's answer.
+type listResp struct {
+	Result bool `json:"result"`
+	Data   struct {
+		Data    []item `json:"data"`
+		HasNext bool   `json:"has_next"`
+	} `json:"data"`
 }
 
 // Share tells KLIPY a GIF was sent, found by searching q ("" for
@@ -283,5 +327,33 @@ func (it item) gif() (GIF, bool) {
 		Preview: pick("jpg", "sm", "xs", "md", "hd"),
 		Anim:    pick("webp", "sm", "xs"),
 		Video:   pick("mp4", "hd", "md", "sm", "xs")}
+	return g, g.Preview.URL != "" && g.Video.URL != ""
+}
+
+// sticker picks a sticker result's renditions: a small picture for the
+// grid (Preview, a still PNG or WebP; Anim an animated WebP or GIF when
+// there is one) and the biggest picture to send (Video, despite its name:
+// a WebP, a GIF or a PNG). Anything but a sticker is left out.
+func (it item) sticker() (GIF, bool) {
+	if it.Type != "" && it.Type != "sticker" || it.Slug == "" {
+		return GIF{}, false
+	}
+	pick := func(formats []string, sizes ...string) Media {
+		for _, s := range sizes {
+			for _, f := range formats {
+				if r, ok := it.File[s][f]; ok && r.URL != "" && r.Width > 0 && r.Height > 0 {
+					return Media{URL: r.URL, W: r.Width, H: r.Height, Size: r.Size}
+				}
+			}
+		}
+		return Media{}
+	}
+	g := GIF{Slug: it.Slug, Title: it.Title,
+		Preview: pick([]string{"png", "webp"}, "sm", "xs", "md", "hd"),
+		Anim:    pick([]string{"webp", "gif"}, "sm", "xs"),
+		Video:   pick([]string{"webp", "gif", "png"}, "hd", "md", "sm")}
+	if g.Preview.URL == "" {
+		g.Preview = g.Anim
+	}
 	return g, g.Preview.URL != "" && g.Video.URL != ""
 }

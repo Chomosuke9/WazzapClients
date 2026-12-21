@@ -257,7 +257,7 @@ func (b *Backend) DiscoverChannels() {
 	b.emit(model.ChannelsEvent{})
 }
 
-func (b *Backend) CreateChannel(name, description string) {
+func (b *Backend) CreateChannel(name, description string, picture []byte) {
 	b.created++
 	ch := &model.Channel{ID: fmt.Sprintf("mine%d@newsletter", b.created), Name: name, Description: description,
 		Invite: fmt.Sprintf("DemoChannelMine%d", b.created), Following: true, Owner: true, Followers: 1,
@@ -648,4 +648,15 @@ func referenceExtras(at func(daysAgo, h, m int) time.Time) extras {
 			},
 		},
 	}
+}
+
+// PostServerID numbers the demo's channel posts by their place in the
+// channel, from 1.
+func (b *Backend) PostServerID(chat, id string) int {
+	for i, m := range b.msgs[chat] {
+		if m.ID == id {
+			return i + 1
+		}
+	}
+	return 0
 }

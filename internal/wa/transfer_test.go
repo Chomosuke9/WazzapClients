@@ -194,8 +194,14 @@ func TestHDSize(t *testing.T) {
 	hd := hdPhoto()
 	hdImage(hd).FileLength = proto.Uint64(5000)
 	arrive(t, b, copyChild, 1001, hd)
+	// Auto-download quality Standard: the HD file is offered.
 	m = b.Messages(copyChat, 10)[0]
-	if !m.HD || m.FileSize != 5000 {
+	if m.HD || !m.HDOffered || m.FileSize != 1000 {
+		t.Fatalf("standard: HD %v, offered %v, %d bytes", m.HD, m.HDOffered, m.FileSize)
+	}
+	b.WantHD(m)
+	m = b.Messages(copyChat, 10)[0]
+	if !m.HD || m.HDOffered || m.FileSize != 5000 {
 		t.Fatalf("HD %v, %d bytes", m.HD, m.FileSize)
 	}
 }

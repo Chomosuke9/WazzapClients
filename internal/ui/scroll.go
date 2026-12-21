@@ -25,6 +25,18 @@ import (
 // the list at once, as notches do with Smooth scrolling off (perf.go).
 // Touch drags still go to the list.
 //
+// A touchpad's deltas come at its own rate (about 125 Hz), which isn't the
+// display's: at 165 Hz some frames got two and others none, and the list
+// moved unevenly though the fingers didn't. Where the events say when they
+// happened (Linux), the list follows the touchpad's path resampled at each
+// frame's time, less one interval between events, as Chrome resamples its
+// scroll input: each frame moves by how far the fingers went by then,
+// interpolated between the events around it (padScroll).
+//
+// On Linux every scroll used to be eased like a notch, a touchpad's too:
+// each delta started a new 100 to 200 ms glide, so the list lagged the
+// fingers by about 200 ms and wobbled as it caught up.
+//
 // It used to be a critically damped spring, whose speed peaked 30 ms into
 // a notch and then crawled to a stop for 300 ms more: a lunge, then a
 // drift that read as sluggish.
@@ -61,6 +73,85 @@ type wheelScroll struct {
 	y1    float64
 	moved float32
 	at    layout.Position // where the last frame left the list
+	// pad is the touchpad's deltas still to move, oldest first, and padAt
+	// when the last one moved in full happened (see padScroll).
+	pad   []padDelta
+	padAt time.Time
+}
+
+// padDelta is a touchpad's delta of d px at a time, of which moved is
+// already moved.
+type padDelta struct {
+	at       time.Time
+	d, moved float32
+}
+
+// padGapDefault is the interval between a touchpad's events until it is
+// measured; padGapMax the longest that still counts as one: the fingers
+// stood still in a longer one.
+const (
+	padGapDefault = 8 * time.Millisecond
+	padGapMax     = 40 * time.Millisecond
+)
+
+// addPad queues a touchpad delta that happened at, after the last frame's
+// ones. gap is the measured interval between the touchpad's events.
+func (w *wheelScroll) addPad(at time.Time, d float32, gap *time.Duration) {
+	last := w.padAt
+	if n := len(w.pad); n > 0 {
+		last = w.pad[n-1].at
+	}
+	if !last.IsZero() {
+		if dt := at.Sub(last); dt > 0 && dt < padGapMax {
+			// An average of the latest intervals, which jitter.
+			*gap += (dt - *gap) / 4
+		}
+		if !at.After(last) {
+			// Several in one batch, or a clock step: keep them in order.
+			at = last.Add(time.Microsecond)
+		}
+	}
+	w.pad = append(w.pad, padDelta{at: at, d: d})
+}
+
+// padScroll moves what the touchpad's deltas moved by t into frac:
+// the deltas that happened by then whole, and the share of the next one
+// that t is into its interval.
+func (w *wheelScroll) padScroll(t time.Time, gap time.Duration) {
+	for len(w.pad) > 0 {
+		p := &w.pad[0]
+		if !p.at.After(t) {
+			w.frac += p.d - p.moved
+			w.padAt = p.at
+			w.pad = w.pad[1:]
+			continue
+		}
+		from := w.padAt
+		if from.IsZero() || p.at.Sub(from) > padGapMax {
+			// The first delta after a pause spans an interval of its own.
+			from = p.at.Add(-gap)
+		}
+		if t.After(from) {
+			share := float32(t.Sub(from)) / float32(p.at.Sub(from))
+			if want := p.d * min(1, share); math.Abs(float64(want)) > math.Abs(float64(p.moved)) {
+				w.frac += want - p.moved
+				p.moved = want
+			}
+		}
+		break
+	}
+	if len(w.pad) == 0 {
+		w.pad = nil
+	}
+}
+
+// padAhead is how much of the touchpad's deltas is still to move.
+func (w *wheelScroll) padAhead() float32 {
+	var a float32
+	for _, p := range w.pad {
+		a += p.d - p.moved
+	}
+	return a
 }
 
 // bezier is one coordinate of a cubic Bézier curve from 0 to 1 with
@@ -132,11 +223,14 @@ func (w *wheelScroll) retarget(t time.Time, d, pxPerDp float32) {
 		return
 	}
 	// The curve's slope at its start is y1/x1 times the average speed.
-	// Faster than the curve can start, shorten it rather than overshoot:
-	// either way, since a notch that turns the list around starts it
-	// still moving the old way (a negative slope).
+	// Faster than the curve can start, shorten it rather than overshoot.
+	// Not a notch that turns the list around: it starts the list still
+	// moving the old way (a negative slope), as fast as the curve can,
+	// and takes its full time. Shortened to keep all the speed, the way
+	// back from near a short list's end took 3 frames, which read as a
+	// jump to the end.
 	slope := vel * w.dur / float64(w.dist)
-	if math.Abs(slope*wheelX1) > 1 {
+	if slope*wheelX1 > 1 {
 		w.dur = max(0.05, math.Abs(float64(w.dist)/(vel*wheelX1)))
 		slope = vel * w.dur / float64(w.dist)
 	}
@@ -150,10 +244,29 @@ func (w *wheelScroll) done(t time.Time) bool {
 
 // wheelNotch reports whether a scroll of d px comes from a mouse wheel's
 // notches, which are eased in. Windows sends multiples of 120 for those,
-// and any amount from a precision touchpad. Other systems' deltas are all
-// eased.
+// and any amount from a precision touchpad; so does Wayland (Gio's patch),
+// and X11 sends 10 px a click of the wheel (or of an old touchpad's
+// emulation). Other systems' deltas are all eased.
 func wheelNotch(d float32) bool {
-	return runtime.GOOS != "windows" || math.Mod(float64(d), 120) == 0
+	notch := math.Mod(float64(d), 120) == 0
+	switch runtime.GOOS {
+	case "windows":
+		return notch
+	case "linux", "freebsd":
+		return notch || d == 10 || d == -10
+	}
+	return true
+}
+
+// notchPx is how far a notch of d px scrolls with pxPerDp px to a dp. On
+// Wayland (and X11) a notch is 120 px whatever the scale, which at 2 px a
+// dp was 60 dp: as Windows' are at 150%, 80 dp, as WhatsApp Web's about
+// are in Chrome.
+func notchPx(d, pxPerDp float32) float32 {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" || d == 10 || d == -10 {
+		return d
+	}
+	return d * max(1, pxPerDp/1.5)
 }
 
 // wheelList lays out list l with lay, smoothing its mouse wheel scrolling.
@@ -175,7 +288,7 @@ func (u *UI) wheelList(gtx C, l *layout.List, lay layout.Widget) D {
 	// ends go on to whatever is under it. The list clamps the rest.
 	var ahead float32 // px still to move
 	if w != nil {
-		ahead = w.left + w.frac
+		ahead = w.left + w.frac + w.padAhead()
 	}
 	pos := l.Position
 	rng := pointer.ScrollRange{Min: -1e6, Max: 1e6}
@@ -199,24 +312,44 @@ func (u *UI) wheelList(gtx C, l *layout.List, lay layout.Widget) D {
 			w = &wheelScroll{start: gtx.Now.Add(-wheelLead), at: l.Position}
 			u.wheels[l] = w
 		}
-		if wheelNotch(e.Scroll.Y) && perf.smoothScroll && !gtx.Now.IsZero() {
+		switch {
+		case wheelNotch(e.Scroll.Y) && perf.smoothScroll && !gtx.Now.IsZero():
 			start := gtx.Now
 			if w.dur == 0 {
 				start = w.start // a new glide: lead into it
 			}
-			w.retarget(start, e.Scroll.Y, max(gtx.Metric.PxPerDp, 0.1))
-		} else {
-			w.frac += e.Scroll.Y
+			w.retarget(start, notchPx(e.Scroll.Y, gtx.Metric.PxPerDp), max(gtx.Metric.PxPerDp, 0.1))
+		case wheelNotch(e.Scroll.Y):
+			w.frac += notchPx(e.Scroll.Y, gtx.Metric.PxPerDp)
+		default:
+			if at, ok := scrollEventTime(e.Time); ok && !gtx.Now.IsZero() && perf.smoothScroll {
+				if u.padGap == 0 {
+					u.padGap = padGapDefault
+				}
+				w.addPad(at, e.Scroll.Y, &u.padGap)
+			} else {
+				w.frac += e.Scroll.Y
+			}
 		}
 	}
 
 	if w != nil {
 		w.advance(gtx.Now)
-		done := gtx.Now.IsZero() || w.done(gtx.Now)
-		if done {
+		switch {
+		case gtx.Now.IsZero():
+			w.frac += w.padAhead()
+			w.pad = nil
+		case len(w.pad) > 0:
+			// One interval behind, so the delta after the frame's time
+			// has come: the list moves between two known points.
+			w.padScroll(gtx.Now.Add(-u.padGap-time.Millisecond), u.padGap)
+		}
+		glided := gtx.Now.IsZero() || w.done(gtx.Now)
+		if glided {
 			w.frac += w.left
 			w.left = 0
 		}
+		done := glided && len(w.pad) == 0
 		if d := int(math.Round(float64(w.frac))); d != 0 {
 			if d < 0 && l.ScrollToEnd && !l.Position.BeforeEnd {
 				// Let go of the end, or the list snaps back to it.
@@ -238,7 +371,7 @@ func (u *UI) wheelList(gtx C, l *layout.List, lay layout.Widget) D {
 	if w != nil {
 		atStart := l.Position.First == 0 && l.Position.Offset <= 0
 		atEnd := !l.Position.BeforeEnd
-		if ahead := w.left + w.frac; atStart && ahead < 0 || atEnd && ahead > 0 {
+		if ahead := w.left + w.frac + w.padAhead(); atStart && ahead < 0 || atEnd && ahead > 0 {
 			delete(u.wheels, l)
 		}
 		w.at = l.Position

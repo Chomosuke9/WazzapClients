@@ -420,7 +420,9 @@ func (b *Backend) fillVotes(ctx context.Context, m *model.Message) {
 		return
 	}
 	b.addedOptions(ctx, m)
+	voted := map[string]bool{}
 	for _, v := range b.store.votes(ctx, m.ChatID, m.ID) {
+		voted[v.who] = true
 		mine := v.who == meVoter
 		if p := m.Poll; p != nil {
 			picks := pollPicks(p, v.choice)
@@ -455,6 +457,39 @@ func (b *Backend) fillVotes(ctx context.Context, m *model.Message) {
 			}
 		}
 	}
+	// WhatsApp counts an event's creator as going until they answer
+	// otherwise: they send no answer of their own for it.
+	if e := m.Event; e != nil && !e.Canceled {
+		if who := b.eventCreator(ctx, m); who != "" && !voted[who] {
+			e.Going++
+			if who == meVoter {
+				e.Mine = model.RSVPGoing
+			}
+		}
+	}
+}
+
+// eventCreator is who sent event m, as votes are stored (meVoter for
+// you), or "" when it can't be told.
+func (b *Backend) eventCreator(ctx context.Context, m *model.Message) string {
+	if m.FromMe {
+		return meVoter
+	}
+	id := m.SenderID
+	if id == "" {
+		id = m.ChatID // a one-to-one chat's other person
+	}
+	j, err := types.ParseJID(id)
+	if err != nil || j.IsEmpty() || j.Server == types.GroupServer {
+		return ""
+	}
+	if !b.canLookup() {
+		if b.isMe(j.ToNonAD()) {
+			return meVoter
+		}
+		return j.ToNonAD().String()
+	}
+	return b.voterOf(ctx, j)
 }
 
 func atoiOr(s string, def int) int {

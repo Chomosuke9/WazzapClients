@@ -171,6 +171,11 @@ func (u *UI) linkResolved(e model.LinkEvent) {
 		return
 	}
 	u.resolving = ""
+	if e.Kind == model.LinkChannel && e.Code == u.viewing {
+		u.viewing = ""
+		u.channelViewed(e)
+		return
+	}
 	d := &u.dialog
 	inDialog := d.kind == dialogInvite && d.isOpen() && d.invite.channel && d.invite.code == e.Code
 	switch {
@@ -211,9 +216,10 @@ func (u *UI) channelsChanged() {
 	}
 }
 
-// viewChannel opens a channel a forward names: one you follow, or one
-// suggested to you as a preview, or else the dialog that shows it to
-// follow, which asks the server for it by its JID.
+// viewChannel opens a channel a forward names: one you follow, or else a
+// preview of it with a Follow bar, as WhatsApp Web does. One that isn't
+// known here is asked for by its JID and opens once it comes
+// (channelViewed).
 func (u *UI) viewChannel(id string) {
 	if !isChannelID(id) {
 		return
@@ -224,10 +230,34 @@ func (u *UI) viewChannel(id string) {
 		ch.Unread = 0
 		return
 	}
-	u.resolving = id
-	u.dialog = dialogState{kind: dialogInvite, invite: inviteState{code: id, channel: true}}
-	u.dialog.invite.desc.Axis = layout.Vertical
+	u.resolving, u.viewing = id, id
 	u.backend.ResolveLink(model.LinkChannel, id)
+}
+
+// channelViewed opens the channel View channel asked the server for.
+func (u *UI) channelViewed(e model.LinkEvent) {
+	switch {
+	case e.Err != "":
+		u.toast(e.Err)
+		return
+	case e.Channel == nil:
+		u.toast("This channel isn't available.")
+		return
+	case e.Channel.Following || u.followedChannel(e.ID) != nil:
+		u.openChannel(e.ID)
+		return
+	}
+	ch := e.Channel
+	if ch.Description == "" {
+		ch.Description = e.Description
+	}
+	if old := u.channelByID(ch.ID); old != nil {
+		ch = old // a suggestion, or one viewed before, keeps what it has
+	} else {
+		u.viewed = append(u.viewed, ch)
+	}
+	u.setPage(pageChannels)
+	u.open(channelChat(ch))
 }
 
 // openChannel opens a followed channel on the Channels page.

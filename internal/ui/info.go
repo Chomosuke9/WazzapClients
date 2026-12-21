@@ -46,6 +46,9 @@ type infoState struct {
 	// memberSearch filters a group's member list by memberQuery.
 	memberSearch bool
 	memberQuery  widget.Editor
+	manageQuery  widget.Editor // Manage members' search
+	starQuery    widget.Editor // the chat's Starred messages' search
+	starRan      string        // the search the starred list was asked for
 	// sub is the page shown inside the panel (infopages.go), or "" for
 	// the main one, whose scroll position subPos keeps.
 	sub     string
@@ -58,6 +61,9 @@ type infoState struct {
 	// edit is a group's name or description being edited, and its
 	// picture being picked (groupedit.go).
 	edit groupEdit
+	// commTab is Community info's tab: 0 Community, 1 Announcements
+	// (communityinfo.go).
+	commTab int
 }
 
 // infoPage is a panel to return to with the back arrow (a group's info
@@ -132,6 +138,7 @@ func (u *UI) showInfo(chatID, name string) {
 		u.info.allHours = false
 		u.info.allDesc = false
 		u.info.memberSearch = false
+		u.info.commTab = 0
 	}
 	u.info.chatID = chatID
 	u.info.name = name
@@ -150,7 +157,7 @@ func (u *UI) showInfo(chatID, name string) {
 
 // Geometry of the panel's list rows, in dp from the panel's left edge.
 var infoGeom = listGeom{hoverLeft: 11, hoverRight: 18, iconCenter: 41.2, textLeft: 77.4, height: 62,
-	padY: 9.4, padBottom: 7, padRight: 30, softDanger: true}
+	padY: 9.4, padBottom: 7, padRight: 30, softDanger: true, noHover: true}
 
 const infoPadX = 21 // left edge of dividers, the description and the footer
 
@@ -198,6 +205,8 @@ func (u *UI) layoutInfo(gtx C) D {
 		layout.Rigid(func(gtx C) D {
 			title := "Contact info"
 			switch {
+			case u.communityOfAnnouncements(c.ID) != nil:
+				title = "Community info"
 			case c.IsGroup:
 				title = "Group info"
 			case isChannelID(c.ID):
@@ -216,6 +225,20 @@ func (u *UI) layoutInfo(gtx C) D {
 						layout.Rigid(func(gtx C) D { return u.iconButton(gtx, &u.info.closeBtn, closeIc, 40, 25, p.IconStrong) }),
 						layout.Rigid(layout.Spacer{Width: 10}.Layout),
 						layout.Flexed(1, u.label(16.5, title, p.Text, labelOpts{maxLines: 1}).Layout),
+						layout.Rigid(func(gtx C) D {
+							// A person's pencil, as WhatsApp Web's: editing
+							// contacts is the phone's (Manage contacts).
+							if u.info.sub != "" || c.IsGroup || c.Self || isChannelID(c.ID) || info.Business != nil || isBotChat(c) {
+								return D{}
+							}
+							b := u.btn("info:editcontact")
+							if b.Clicked(gtx) {
+								u.openManageContacts()
+							}
+							return layout.Inset{Right: 14}.Layout(gtx, func(gtx C) D {
+								return u.iconButton(gtx, b, icEdit, 40, 22, p.IconStrong)
+							})
+						}),
 					)
 				})
 			})
@@ -270,6 +293,7 @@ func (u *UI) infoRows(gtx C, c *model.Chat, info *model.ChatInfo) []layout.Widge
 	admin := u.isAdminIn(info)
 
 	// Members.
+	membersAt := len(rows)
 	rows = append(rows, func(gtx C) D { return u.infoMembersHeader(gtx, info) })
 	if chat := u.chatByID(c.ID); chat != nil && u.canAddMembers(chat) {
 		rows = append(rows, u.greenAction("add", icPersonAddFill, "Add member", false))
@@ -291,7 +315,19 @@ func (u *UI) infoRows(gtx C, c *model.Chat, info *model.ChatInfo) []layout.Widge
 	for _, m := range members {
 		rows = append(rows, func(gtx C) D { return u.infoMember(gtx, m) })
 	}
-	if more := len(info.Members) - len(members); more > 0 && !u.info.memberSearch {
+	if admin && !u.info.memberSearch {
+		// Admins get WhatsApp Web's Manage members: every member, with a
+		// search, each with its admin actions.
+		rows = append(rows, func(gtx C) D {
+			c := u.btn("info:manage")
+			if c.Clicked(gtx) {
+				u.openInfoSub(infoMembers)
+			}
+			return layout.Inset{Left: infoPadX + 66, Top: 14, Bottom: 14}.Layout(gtx, func(gtx C) D {
+				return clickable(gtx, c, u.label(16.5, "Manage members", p.Green).Layout)
+			})
+		})
+	} else if more := len(info.Members) - len(members); more > 0 && !u.info.memberSearch {
 		rows = append(rows, func(gtx C) D {
 			c := u.btn("info:allmembers")
 			if c.Clicked(gtx) {
@@ -318,6 +354,7 @@ func (u *UI) infoRows(gtx C, c *model.Chat, info *model.ChatInfo) []layout.Widge
 	}
 
 	// Media.
+	mediaAt := len(rows)
 	rows = append(rows,
 		u.infoSection("Media", false),
 		func(gtx C) D { return u.infoMedia(gtx, info) },
@@ -371,7 +408,7 @@ func (u *UI) infoRows(gtx C, c *model.Chat, info *model.ChatInfo) []layout.Widge
 		rows = append(rows,
 			u.infoDivider(6, 6),
 			u.infoFavRow(chat),
-			u.infoRow("list", listItem{ic: icAddToList, title: "Add to list"}, func() { u.openListsMenu(chat) }),
+			u.infoRow("list", listItem{ic: icAddToList, title: u.listLabel(chat.ID)}, func() { u.openListsMenu(chat) }),
 		)
 		if !info.LimitSharing {
 			// Advanced chat privacy keeps a chat from being exported.
@@ -394,12 +431,18 @@ func (u *UI) infoRows(gtx C, c *model.Chat, info *model.ChatInfo) []layout.Widge
 		rows = append(rows, exit)
 	}
 	rows = append(rows, u.infoRow("report", listItem{ic: icThumbDown, title: "Report group", danger: true}, u.reportUnsupported))
+	if comm := u.communityOfAnnouncements(c.ID); comm != nil {
+		// A community's announcements: WhatsApp's Community info, its
+		// members under the Community tab and the chat's settings under
+		// Announcements.
+		return u.communityInfoRows(gtx, comm, c, info, rows[membersAt:mediaAt], rows[mediaAt:])
+	}
 	if !info.Created.IsZero() {
 		by := ""
 		if info.CreatedBy != "" {
 			by = " by " + info.CreatedBy
 		}
-		txt := "Group created" + by + ", on " + info.Created.Format("2/1/2006") + " at " + info.Created.Format("15:04")
+		txt := "Group created" + by + ", on " + shortDate(info.Created) + " at " + info.Created.Format("15:04")
 		rows = append(rows, func(gtx C) D {
 			return layout.Inset{Left: infoPadX, Right: 24, Top: 15.5, Bottom: 40}.Layout(gtx,
 				u.label(15, txt, p.TextSecondary, labelOpts{maxLines: 2}).Layout)
@@ -421,9 +464,15 @@ func (u *UI) infoCommunityRow(cm *model.Community) layout.Widget {
 				u.setPage(pageCommunities)
 			}
 		}
-		groups := fmt.Sprintf("Community · %d Groups", len(cm.Groups))
-		if len(cm.Groups) == 1 {
-			groups = "Community · 1 Group"
+		// WhatsApp counts the announcements group among the community's
+		// groups ("4 groups", as its 101-group limit does).
+		n := len(cm.Groups)
+		if cm.Announcements != "" {
+			n++
+		}
+		groups := fmt.Sprintf("Community · %d groups", n)
+		if n == 1 {
+			groups = "Community · 1 group"
 		}
 		return u.infoCircleRow(gtx, "incommunity", func(gtx C) D {
 			return u.avatarOf(gtx, cm.ID, avatarCommunity, 52)
@@ -549,8 +598,10 @@ func (u *UI) infoProfile(gtx C, c *model.Chat, info *model.ChatInfo) D {
 			txt += " · " + members
 		}
 		sub = u.label(16.8, txt, p.TextSecondary, labelOpts{maxLines: 1}).Layout
-	} else {
+	} else if !isBotChat(u.chatByID(c.ID)) {
 		sub = u.contactSubtitle(c, info)
+	} else {
+		sub = func(gtx C) D { return D{} } // an AI has no number to show
 	}
 	type action struct {
 		key   string
@@ -561,8 +612,9 @@ func (u *UI) infoProfile(gtx C, c *model.Chat, info *model.ChatInfo) D {
 	switch {
 	case !info.IsGroup && (u.selected == nil || u.selected.ID != c.ID):
 		// A group member's info offers to message them instead.
-		actions = []action{{"message", icChats, "Message"}, {"share", icForward, "Share"}}
-	case c.Self:
+		// WhatsApp Web offers Message alone there.
+		actions = []action{{"message", icChats, "Message"}}
+	case c.Self, isBotChat(u.chatByID(c.ID)) || isAgentID(c.ID):
 		actions = []action{{"search", icSearch, "Search"}} // nobody to call
 	case info.IsGroup:
 		// WhatsApp Web's Share (the invite link, which only admins get) and
@@ -637,6 +689,9 @@ func (u *UI) infoProfile(gtx C, c *model.Chat, info *model.ChatInfo) D {
 				if info.Business != nil {
 					// A business's profile has a smaller, bold name.
 					return u.label(20, info.Name, p.Text, labelOpts{weight: font.SemiBold, maxLines: 2, align: text.Middle}).Layout(gtx)
+				}
+				if isBotChat(u.chatByID(c.ID)) {
+					return u.nameWithBadge(gtx, info.Name, 25.5, p.Text, true, labelOpts{maxLines: 1})
 				}
 				return u.label(25.5, info.Name, p.Text, labelOpts{maxLines: 2, align: text.Middle}).Layout(gtx)
 			})
@@ -835,6 +890,9 @@ func (u *UI) pill(txt string, size unit.Sp, round bool) layout.Widget {
 func (u *UI) infoMembersHeader(gtx C, info *model.ChatInfo) D {
 	n := len(info.Members)
 	txt := fmt.Sprintf("%d members", n)
+	if u.communityOfAnnouncements(info.ID) != nil {
+		txt = fmt.Sprintf("%d community members", n)
+	}
 	if n == 1 {
 		txt = "1 member"
 	}

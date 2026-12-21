@@ -70,6 +70,7 @@ type Backend struct {
 	notify func()
 
 	names   nameCache
+	bots    botNames        // AI bots' names (bots.go)
 	history historyProgress // the history sync's (syncprogress.go)
 	catchUp catchUp         // the missed messages' (catchup.go)
 
@@ -220,7 +221,7 @@ func Open(dataDir string, debug bool) (*Backend, error) {
 		b.db.Close()
 		return nil, fmt.Errorf("upgrade session database: %w", err)
 	}
-	b.store = msgStore{db: b.db}
+	b.store = msgStore{db: b.db, hdAuto: b.hdAuto}
 	if err := b.store.init(b.ctx); err != nil {
 		b.db.Close()
 		return nil, fmt.Errorf("init message store: %w", err)
@@ -688,9 +689,18 @@ func (b *Backend) MessagesBefore(chatID, id string, limit int) []*model.Message 
 	return b.resolveMessages(chatID, raw, err)
 }
 
+// PagesAsync implements model.Backend: the store and the name lookups are
+// safe from any goroutine, as hypermeow's event handlers use them.
+func (b *Backend) PagesAsync() bool { return true }
+
 func (b *Backend) MessagesFrom(chatID, id string, limit int) []*model.Message {
 	raw, err := b.store.messagesFrom(b.ctx, chatID, id, limit)
 	return b.resolveMessages(chatID, raw, err)
+}
+
+// MessageAt implements model.Backend.
+func (b *Backend) MessageAt(chatID string, at time.Time) (string, time.Time) {
+	return b.store.messageAt(b.ctx, chatID, at.Unix())
 }
 
 func (b *Backend) SearchMessages(chatID, query string, limit int) {
@@ -1003,6 +1013,13 @@ func (b *Backend) handle(evt any) {
 			}
 		}
 		b.updateChat(e.JID, "muted_until", until, e.FromFullSync)
+		var all int64
+		if ts := e.Action.GetMuteEveryoneMentionEndTimestamp(); ts < 0 {
+			all = -1
+		} else if ts > 0 {
+			all = ts / 1000 // milliseconds
+		}
+		b.updateChat(e.JID, "mute_all", all, e.FromFullSync)
 	case *events.Archive:
 		b.updateChat(e.JID, "archived", boolInt(e.Action.GetArchived()), e.FromFullSync)
 	case *events.MarkChatAsRead:
@@ -1041,7 +1058,7 @@ func (b *Backend) handle(evt any) {
 			return
 		}
 		chat := b.canonical(ctx, e.JID).String()
-		_ = b.store.clearChat(ctx, chat, upTo)
+		_ = b.store.clearChat(ctx, chat, upTo, true)
 		if !e.FromFullSync {
 			b.emit(model.DeletedEvent{ChatID: chat})
 			b.emitChat(chat)
@@ -1448,6 +1465,9 @@ func (b *Backend) apply(info *types.MessageInfo, p parsed) {
 		p.target = b.albumTarget(ctx, chat, p.target)
 		if p.reaction != nil {
 			_ = b.store.putReaction(ctx, b.db, chat, p.target, *p.reaction)
+			if !info.IsFromMe && p.reaction.emoji != "" {
+				b.noteReaction(ctx, chat, p.target, info, p.reaction.emoji)
+			}
 		}
 		if p.sticker != nil {
 			if err := b.store.putStickerReact(ctx, b.db, chat, p.target, *p.sticker); err != nil {
@@ -1457,6 +1477,8 @@ func (b *Backend) apply(info *types.MessageInfo, p parsed) {
 		if p.comment != nil {
 			if err := b.store.putComment(ctx, b.db, chat, p.target, *p.comment); err != nil {
 				b.log.Warnf("reply to %s in %s: %v", p.target, chat, err)
+			} else {
+				b.emitChat(chat) // its preview (Chat.Notice)
 			}
 		}
 	default:
@@ -1512,7 +1534,7 @@ func (b *Backend) apply(info *types.MessageInfo, p parsed) {
 		if isNew {
 			b.autoDownload(m)
 		}
-		if sharper {
+		if sharper && !m.HDOffered {
 			b.dropSmallerMedia(m)
 		}
 	} else if isNew {
