@@ -45,17 +45,33 @@ func linkDomain(link string) string {
 	return strings.TrimPrefix(strings.ToLower(h), "www.")
 }
 
+// linkHostFull returns the host a link goes to, as it is written.
+func linkHostFull(link string) string {
+	if !strings.Contains(link, "://") {
+		link = "http://" + link
+	}
+	if p, err := url.Parse(link); err == nil && p.Host != "" {
+		return strings.ToLower(p.Hostname())
+	}
+	return ""
+}
+
 // layoutLinkCard draws a message's link preview, width wide: its picture
 // on the left, then the page's title, description and domain. A big
 // picture (wideLink) goes above them instead, the card's width. Clicking
 // it opens the link.
 func (u *UI) layoutLinkCard(gtx C, m *model.Message, width int, radius unit.Dp, bg, textCol, secondary color.NRGBA) D {
-	return u.linkCard(gtx, m, width, radius, bg, textCol, secondary, false)
+	return u.linkCard(gtx, m, width, radius, bg, textCol, secondary, false, false, "link:"+m.ID)
 }
 
 // linkCard is layoutLinkCard; big is the composer's, WhatsApp's: a picture
 // about 3:2 and bigger text, kept to a readable width.
-func (u *UI) linkCard(gtx C, m *model.Message, width int, radius unit.Dp, bg, textCol, secondary color.NRGBA, big bool) D {
+//
+// compact is the info panel's: smaller text and the page's host as it is.
+// key is its button's key, which must differ between two places that show
+// the same message at once (the chat and the info panel); "" makes it no
+// button.
+func (u *UI) linkCard(gtx C, m *model.Message, width int, radius unit.Dp, bg, textCol, secondary color.NRGBA, big, compact bool, key string) D {
 	l := m.Link
 	wide := wideLink(m) && !big
 	hasPic := len(m.Thumb) > 0 || m.ImageA != 0 || m.ImageB != 0
@@ -70,6 +86,9 @@ func (u *UI) linkCard(gtx C, m *model.Message, width int, radius unit.Dp, bg, te
 		side, sideH = gtx.Dp(88), gtx.Dp(88)
 	}
 	titleSz, descSz := unit.Sp(14), unit.Sp(13)
+	if compact {
+		titleSz, descSz = 13, 12
+	}
 	padX, padY := gtx.Dp(10), gtx.Dp(8)
 	textW := max(0, width-side-2*padX)
 	if big {
@@ -92,7 +111,11 @@ func (u *UI) linkCard(gtx C, m *model.Message, width int, radius unit.Dp, bg, te
 		gap()
 		rows = append(rows, layout.Rigid(u.label(descSz, l.Description, secondary, labelOpts{maxLines: 2}).Layout))
 	}
-	if d := linkDomain(l.URL); l.URL != "" && d != "" {
+	d := linkDomain(l.URL)
+	if compact {
+		d = linkHostFull(l.URL)
+	}
+	if l.URL != "" && d != "" {
 		gap()
 		rows = append(rows, layout.Rigid(u.label(descSz, d, secondary, labelOpts{maxLines: 1}).Layout))
 	}
@@ -129,8 +152,8 @@ func (u *UI) linkCard(gtx C, m *model.Message, width int, radius unit.Dp, bg, te
 	txt.at(gtx, side+padX, picH+(h-picH-txt.size.Y)/2)
 
 	sz := image.Pt(width, h)
-	if !u.conv.selecting {
-		btn := u.btn("link:" + m.ID)
+	if key != "" && !u.conv.selecting {
+		btn := u.btn(key)
 		if btn.Clicked(gtx) {
 			u.openLink(l.URL)
 		}
@@ -288,7 +311,7 @@ func (u *UI) layoutComposerLink(gtx C, r *linkResult) D {
 				}
 				m := &model.Message{ID: "composer:" + r.url, Link: &model.LinkPreview{URL: r.url, Title: r.prev.Title,
 					Description: r.prev.Description}, Thumb: pic}
-				return u.linkCard(gtx, m, gtx.Constraints.Max.X, composerCardRadius, p.QuoteIn, p.Text, p.TextSecondary, true)
+				return u.linkCard(gtx, m, gtx.Constraints.Max.X, composerCardRadius, p.QuoteIn, p.Text, p.TextSecondary, true, false, "link:"+m.ID)
 			}),
 			layout.Rigid(layout.Spacer{Width: 8}.Layout),
 			layout.Rigid(func(gtx C) D {

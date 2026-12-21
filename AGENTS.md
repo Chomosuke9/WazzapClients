@@ -1507,7 +1507,7 @@ go vet ./... && go build ./...
 # account, accounts (Settings > Account with demo accounts), accountmode and
 # accountcheck (the pages of an account always connected and of one checked),
 # privacy, lastseen, blocked, chatsettings, theme, uploadquality, appearance, apptheme, notifications, notifygroups, shortcuts, extras, help,
-# videovoice, microphone, storage, stickers, info, statusviewer, contact (a group member's contact info:
+# videovoice, microphone, storage, stickers, info, chatdocs and chatlinks (the info panel's Docs and Links tabs), statusviewer, contact (a group member's contact info:
 # -contact <id>, default the demo business nova@lid)
 go run ./cmd/screenshot -compare shot.webp -crop 0,0,2000,1250 -scale 1.22 -view status
 # A crop of the right edge of a 2560x1600 window, with the info panel scrolled:

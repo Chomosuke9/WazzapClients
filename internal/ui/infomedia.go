@@ -25,8 +25,9 @@ func (u *UI) openInfoGallery() {
 func (u *UI) loadInfoGallery() {
 	g := &u.info.gallery
 	u.info.list.Position = layout.Position{}
-	// Docs and links read oldest first, as WhatsApp lists them there.
-	g.oldest = g.tab != model.GalleryMedia
+	// Documents read oldest first and links newest first, as WhatsApp Web
+	// lists them.
+	g.oldest = g.tab == model.GalleryDocs
 	g.list.start(u.backend, model.GalleryQuery{Kind: g.tab, ChatID: g.chatID, Oldest: g.oldest, Limit: galleryPage})
 }
 
@@ -80,6 +81,7 @@ func (u *UI) layoutInfoGallery(gtx C) D {
 	for _, t := range galleryTabs {
 		if u.btn("info:gal:tab:"+itoa(int(t.kind))).Clicked(gtx) && g.tab != t.kind {
 			g.tab = t.kind
+			g.selecting, g.picked = false, nil
 			u.loadInfoGallery()
 		}
 	}
@@ -93,7 +95,12 @@ func (u *UI) layoutInfoGallery(gtx C) D {
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(u.infoGalleryTabs),
 		layout.Flexed(1, u.infoGalleryBody),
-		layout.Rigid(u.infoGalleryFooter),
+		layout.Rigid(func(gtx C) D {
+			if g.selecting {
+				return u.infoGallerySelectBar(gtx)
+			}
+			return u.infoGalleryFooter(gtx)
+		}),
 	)
 }
 
@@ -166,9 +173,6 @@ func (u *UI) infoGalleryBody(gtx C) D {
 			return layout.Inset{Left: padX, Right: padX, Top: 20, Bottom: 20}.Layout(gtx,
 				u.label(14, "Use WhatsApp on your phone to see older messages.", p.TextSecondary).Layout)
 		case g.tab != model.GalleryMedia:
-			if g.selecting {
-				return u.galleryRow(gtx, g, l.msgs[r.from])
-			}
 			return u.infoBubbleRow(gtx, g, l.msgs[r.from])
 		}
 		for k := r.from; k < r.to; k++ {
@@ -207,5 +211,43 @@ func (u *UI) infoGalleryFooter(gtx C) D {
 				layout.Rigid(u.label(15, infoGalleryAll[u.info.gallery.tab], p.Green, labelOpts{weight: font.Medium, maxLines: 1}).Layout),
 			)
 		})
+	})
+}
+
+// infoGallerySelectBar replaces the footer while messages are picked: how
+// many, and what to do with them.
+func (u *UI) infoGallerySelectBar(gtx C) D {
+	g := &u.info.gallery
+	p := u.pal
+	picked := append([]*model.Message(nil), g.picked...)
+	if u.btn("info:gal:selclose").Clicked(gtx) {
+		g.selecting, g.picked = false, nil
+	}
+	if len(picked) > 0 {
+		if u.btn("info:gal:forward").Clicked(gtx) {
+			u.openForward(picked)
+			g.selecting, g.picked = false, nil
+		}
+		if u.btn("info:gal:delete").Clicked(gtx) {
+			u.confirmDelete(picked)
+			g.selecting, g.picked = false, nil
+		}
+	}
+	gtx.Constraints = layout.Exact(image.Pt(gtx.Constraints.Max.X, gtx.Dp(56)))
+	fillRect(gtx, image.Rect(0, 0, gtx.Constraints.Max.X, max(1, gtx.Dp(1))), p.Divider)
+	return layout.Inset{Left: 8, Right: 8}.Layout(gtx, func(gtx C) D {
+		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+			layout.Rigid(func(gtx C) D {
+				return u.iconButton(gtx, u.btn("info:gal:selclose"), icClose, 40, 24, p.TextSecondary)
+			}),
+			layout.Rigid(layout.Spacer{Width: 8}.Layout),
+			layout.Flexed(1, u.label(15, itoa(len(picked))+" selected", p.Text, labelOpts{maxLines: 1}).Layout),
+			layout.Rigid(func(gtx C) D {
+				return u.iconButton(gtx, u.btn("info:gal:forward"), icForward, 40, 24, p.TextSecondary)
+			}),
+			layout.Rigid(func(gtx C) D {
+				return u.iconButton(gtx, u.btn("info:gal:delete"), icDelete, 40, 24, p.TextSecondary)
+			}),
+		)
 	})
 }

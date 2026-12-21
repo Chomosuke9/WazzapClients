@@ -198,8 +198,8 @@ func TestTextToolChoices(t *testing.T) {
 	}
 }
 
-// A chat's Docs and Links tabs list oldest first, as bubbles, and close
-// with the line about older messages.
+// A chat's Docs tab lists oldest first, as bubbles, and closes with the line
+// about older messages.
 func TestInfoDocsBubbles(t *testing.T) {
 	u := New(mock.New())
 	u.Start(func() {})
