@@ -139,7 +139,10 @@ Gotchas already found in the pinned version (v0.10.x):
   on niri's 1.5), and the compositor scaled them down: 78% more pixels, blurrier
   text. `patches/gio.patch` draws at the compositor's preferred scale
   (`wp_fractional_scale_v1` with `wp_viewporter`); `bufScale` is what positions,
-  scrolling and the metric go by. Windows already drew at its fractional DPI.
+  scrolling and the metric go by, the pointer's enter position included: left
+  in surface units, a tap before the pointer moved (niri scrolling the window
+  under it) clicked at 1/1.5 of where it was, which opened "Invite a friend"'s
+  mailto: again and again. Windows already drew at its fractional DPI.
 - A page of the open chat took up to 22 ms to read. Backends that allow it
   (`PagesAsync`, `wa`'s) load the next page on a goroutine, `asyncAhead` rows ahead
   (`pageMessages`, `paging.go`); the demo's mock loads in place.
