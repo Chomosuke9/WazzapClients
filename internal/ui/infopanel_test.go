@@ -78,6 +78,7 @@ func TestInfoMute(t *testing.T) {
 func TestTimerPage(t *testing.T) {
 	it := newInfoTest(t, "rina")
 	u := it.u
+	u.backend.SetPref(prefTimerIntro, "1")
 	it.click("info:disappearing")
 	if u.info.sub != infoTimer || u.ctx.isOpen() {
 		t.Fatalf("Disappearing messages opened page %q, menu %v", u.info.sub, u.ctx.isOpen())
@@ -125,11 +126,16 @@ func TestChatMediaPage(t *testing.T) {
 			t.Errorf("the page lists %q's %s", m.ChatID, m.ID)
 		}
 	}
-	it.click("info:gal:m:" + galleryKey(g.list.msgs[0]))
-	if !u.viewer.open {
-		t.Error("a click on a picture didn't open it")
+	for _, m := range g.list.msgs {
+		it.click("info:gal:m:" + galleryKey(m))
+		if mm, _ := u.viewerMsg(u.viewerItems()); !u.viewer.open || mm == nil || mm.ID != m.ID {
+			t.Errorf("a click on %s (%v) didn't open it in the viewer", m.ID, m.Media)
+		}
+		u.hideViewer()
 	}
-	u.hideViewer()
+	if got := infoGalleryAll[model.GalleryDocs]; got != "View docs from all chats" {
+		t.Errorf("the Docs tab's footer says %q", got)
+	}
 	it.click("info:gal:tab:" + itoa(int(model.GalleryDocs)))
 	for _, m := range g.list.msgs {
 		if m.Media != model.MediaDocument {
@@ -155,12 +161,12 @@ func TestMediaRows(t *testing.T) {
 	for _, d := range []time.Time{now, now, now, now, now.AddDate(0, -1, 0), now.AddDate(-1, 0, 0)} {
 		msgs = append(msgs, &model.Message{Time: d})
 	}
-	want := []mediaRow{{heading: "THIS MONTH"}, {"", 0, 3}, {"", 3, 4}, {heading: "OCTOBER"}, {"", 4, 5},
-		{heading: "NOVEMBER 2025"}, {"", 5, 6}}
+	want := []mediaRow{{heading: "This month"}, {from: 0, to: 3}, {from: 3, to: 4}, {heading: "October"}, {from: 4, to: 5},
+		{heading: "November 2025"}, {from: 5, to: 6}}
 	if got := mediaRows(msgs, model.GalleryMedia, 3, now); !slices.Equal(got, want) {
 		t.Errorf("media rows %v, want %v", got, want)
 	}
-	if got := mediaRows(msgs[:2], model.GalleryDocs, 3, now); !slices.Equal(got, []mediaRow{{"", 0, 1}, {"", 1, 2}}) {
+	if got := mediaRows(msgs[:2], model.GalleryDocs, 3, now); !slices.Equal(got, []mediaRow{{from: 0, to: 1}, {from: 1, to: 2}}) {
 		t.Errorf("document rows %v", got)
 	}
 }

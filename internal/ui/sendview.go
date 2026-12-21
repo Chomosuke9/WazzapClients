@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"gioui.org/f32"
 	"gioui.org/font"
 	"gioui.org/io/key"
 	"gioui.org/layout"
@@ -73,7 +74,12 @@ func (u *UI) sendTools(f *attachFile) []sendTool {
 		t("crop", icon.CropRotate, toolCrop),
 		t("filter", icWand, toolFilter),
 		t("draw", icEdit, toolDraw),
-		t("text", icon.MatchCase, toolText),
+		{key: "text", ic: icon.MatchCase, tool: toolText, on: ed.tool == toolText, run: func() {
+			u.setTool(toolText)
+			if ed.tool == toolText {
+				u.placeText() // a box to type in at once
+			}
+		}},
 		t("shape", icon.CropSquare, toolShape),
 		t("blur", icon.BlurOn, toolBlur),
 		{key: "emoji", ic: icEmoji, run: func() {
@@ -166,6 +172,9 @@ func (u *UI) layoutSendView(gtx C, v float32) {
 	var opts part
 	if isPhoto {
 		optBottom += gtx.Dp(52)
+		if a.ed.tool == toolFilter {
+			optBottom = topH + gtx.Dp(92) // the filters' row and names
+		}
 		if open {
 			opts = u.layoutEditOptions(gtx, f)
 		}
@@ -180,7 +189,10 @@ func (u *UI) layoutSendView(gtx C, v float32) {
 	// The caption, with the view once button beside it.
 	capBottom := divY - gtx.Dp(15)
 	capTop := capBottom
-	if f.Media != model.MediaAudio {
+	// While a tool is in use, the photo has the room (WhatsApp Web shows
+	// no caption then).
+	tooling := isPhoto && a.ed.tool != toolNone
+	if f.Media != model.MediaAudio && !tooling {
 		capTop = u.layoutCaption(gtx, f, capBottom, open)
 	}
 
@@ -188,6 +200,17 @@ func (u *UI) layoutSendView(gtx C, v float32) {
 	area := image.Rect(gtx.Dp(40), optBottom+gtx.Dp(8), sz.X-gtx.Dp(40), capTop-gtx.Dp(20))
 	if area.Dx() > gtx.Dp(40) && area.Dy() > gtx.Dp(40) {
 		switch {
+		case isPhoto && open && tooling:
+			// On a square of checks, as WhatsApp Web edits it.
+			if a.ed.tool == toolCrop {
+				// Rotate and Reset go under it.
+				area.Max.Y -= gtx.Dp(60)
+				u.cropRow(gtx, f, image.Pt(sz.X/2, area.Max.Y+gtx.Dp(34)))
+			}
+			side := min(area.Dx(), area.Dy())
+			sq := image.Rectangle{Max: image.Pt(side, side)}.Add(image.Pt(area.Min.X+(area.Dx()-side)/2, area.Min.Y+(area.Dy()-side)/2))
+			checkerboard(gtx, sq, gtx.Dp(14))
+			u.layoutCanvas(gtx, f, sq.Inset(side/25))
 		case isPhoto && open:
 			u.layoutCanvas(gtx, f, area)
 		case isPhoto:
@@ -218,7 +241,7 @@ func (u *UI) layoutSendView(gtx C, v float32) {
 func (u *UI) sendViewInput(gtx C, f *attachFile) {
 	a := &u.attach
 	if u.btn("sv:close").Clicked(gtx) {
-		u.closeSendView(false)
+		u.askDiscardSendView()
 		return
 	}
 	if f.Media == model.MediaImage {
@@ -230,6 +253,11 @@ func (u *UI) sendViewInput(gtx C, f *attachFile) {
 		if u.btn("sv:undo").Clicked(gtx) && len(f.edit.hist) > 0 {
 			u.finishTyping()
 			f.edit.undo()
+			a.ed.sel = -1
+		}
+		if u.btn("sv:redo").Clicked(gtx) && len(f.edit.redo) > 0 {
+			u.finishTyping()
+			f.edit.redoLast()
 			a.ed.sel = -1
 		}
 		if u.btn("sv:copy").Clicked(gtx) {
@@ -288,7 +316,7 @@ func (u *UI) sendViewInput(gtx C, f *attachFile) {
 func (u *UI) layoutSendTop(gtx C, f *attachFile, isPhoto bool, h int) {
 	p := u.pal
 	sz := gtx.Constraints.Max
-	button := func(key string, ic *icon.Icon, cx int, col, bg colorPair) {
+	button := func(key string, ic *icon.Icon, cx int, col, bg colorPair, flip ...bool) {
 		s := gtx.Dp(42)
 		t := op.Offset(image.Pt(cx-s/2, (h-s)/2)).Push(gtx.Ops)
 		defer t.Pop()
@@ -306,10 +334,19 @@ func (u *UI) layoutSendTop(gtx C, f *attachFile, isPhoto bool, h int) {
 			if col.off {
 				c = p.EmptyIcon
 			}
+			if len(flip) > 0 && flip[0] {
+				// Redo is undo's arrow, mirrored.
+				defer op.Affine(f32.Affine2D{}.Scale(f32.Pt(float32(s)/2, 0), f32.Pt(-1, 1))).Push(gtx.Ops).Pop()
+			}
 			return centerIn(gtx, s, iconW(ic, 24, c))
 		})
 	}
 	button("sv:close", icClose, gtx.Dp(41), colorPair{}, colorPair{})
+	if isPhoto {
+		// Undo and redo beside ✕, as on WhatsApp Web.
+		button("sv:undo", icon.Undo, gtx.Dp(41)+gtx.Dp(40), colorPair{off: len(f.edit.hist) == 0}, colorPair{})
+		button("sv:redo", icon.Undo, gtx.Dp(41)+gtx.Dp(78), colorPair{off: len(f.edit.redo) == 0}, colorPair{}, true)
+	}
 	if !isPhoto {
 		name := record(gtx, func(gtx C) D {
 			gtx.Constraints = layout.Constraints{Max: image.Pt(sz.X-gtx.Dp(200), h)}
@@ -324,18 +361,37 @@ func (u *UI) layoutSendTop(gtx C, f *attachFile, isPhoto bool, h int) {
 		ic  *icon.Icon
 		off bool
 	}{
-		{"sv:undo", icon.Undo, len(f.edit.hist) == 0},
 		{"sv:copy", icCopy, false},
 		{"sv:save", icDownload, false},
 	}
 	rp := gtx.Dp(44)
 	x := sz.X - gtx.Dp(37) - (len(right)-1)*rp
+	if tool := u.attach.ed.tool; tool != toolNone {
+		// Done leaves the tool, as WhatsApp Web's does.
+		cl := u.btn("sv:done")
+		if cl.Clicked(gtx) {
+			u.setTool(toolNone)
+		}
+		lab := record(gtx, u.label(15.5, "Done", p.Text, labelOpts{weight: font.Medium, maxLines: 1}).Layout)
+		w, bh := lab.size.X+gtx.Dp(20), gtx.Dp(36)
+		t := op.Offset(image.Pt(x-rp/2-gtx.Dp(8)-w, (h-bh)/2)).Push(gtx.Ops)
+		bg := gtx
+		bg.Constraints = layout.Exact(image.Pt(w, bh))
+		clickable(bg, cl, func(gtx C) D {
+			if hv := u.hover(gtx, cl); hv > 0 {
+				fillRRect(gtx, image.Rectangle{Max: image.Pt(w, bh)}, bh/2, faded(p.Hover, hv))
+			}
+			lab.at(gtx, gtx.Dp(10), (bh-lab.size.Y)/2)
+			return D{Size: image.Pt(w, bh)}
+		})
+		t.Pop()
+	}
 	for _, r := range right {
 		button(r.key, r.ic, x, colorPair{off: r.off}, colorPair{})
 		x += rp
 	}
 	// The tools, centered, closer together when the pane is narrow.
-	room := sz.X - 2*(gtx.Dp(70)+len(right)*rp)
+	room := sz.X - 2*(gtx.Dp(120)+len(right)*rp)
 	pitch := min(gtx.Dp(51), room/len(tools))
 	if pitch < gtx.Dp(34) {
 		pitch = gtx.Dp(34)
@@ -365,24 +421,6 @@ func (u *UI) layoutEditOptions(gtx C, f *attachFile) part {
 		fillRect(gtx, image.Rect(gtx.Dp(8), (gtx.Dp(40)-h)/2, gtx.Dp(9), (gtx.Dp(40)+h)/2), p.PopupDivider)
 		return D{Size: image.Pt(gtx.Dp(17), gtx.Dp(40))}
 	})
-	textBtn := func(key, label string, run func()) layout.FlexChild {
-		if u.btn(key).Clicked(gtx) {
-			run()
-		}
-		return layout.Rigid(func(gtx C) D {
-			cl := u.btn(key)
-			return clickable(gtx, cl, func(gtx C) D {
-				lab := record(gtx, u.label(14, label, p.Text, labelOpts{weight: font.Medium}).Layout)
-				w, h := lab.size.X+gtx.Dp(24), gtx.Dp(32)
-				top := (gtx.Dp(40) - h) / 2
-				if hv := u.hover(gtx, cl); hv > 0 {
-					fillRRect(gtx, image.Rect(0, top, w, top+h), h/2, faded(p.Hover, hv))
-				}
-				lab.at(gtx, gtx.Dp(12), (gtx.Dp(40)-lab.size.Y)/2)
-				return D{Size: image.Pt(w, gtx.Dp(40))}
-			})
-		})
-	}
 	iconBtn := func(key string, ic *icon.Icon, run func()) layout.FlexChild {
 		if u.btn(key).Clicked(gtx) {
 			run()
@@ -442,16 +480,7 @@ func (u *UI) layoutEditOptions(gtx C, f *attachFile) part {
 	}
 	switch {
 	case ed.tool == toolCrop:
-		children = append(children,
-			iconBtn("sv:rotate", icon.RotateLeft, func() { e.push(); e.rot = (e.rot + 3) % 4 }),
-			iconBtn("sv:cropreset", icon.RestartAlt, func() {
-				if ed.view != nil {
-					e.push()
-					e.rot, e.crop = 0, image.Rectangle{Max: ed.view.orig}
-				}
-			}),
-			sep,
-			textBtn("sv:cropdone", "Done", func() { u.setTool(toolNone) }))
+		return part{} // its buttons are under the photo (cropRow)
 	case ed.tool == toolFilter:
 		thumbs := u.filterThumbs(ed.view)
 		for k, ft := range photoFilters {
@@ -473,8 +502,11 @@ func (u *UI) layoutEditOptions(gtx C, f *attachFile) part {
 						}()
 					}
 					if e.filter == k {
-						b := float32(max(1, gtx.Dp(2)))
-						strokeRRect(gtx, r, gtx.Dp(6), b, p.Green)
+						// A tick over the one in use, as on WhatsApp Web.
+						fillRRect(gtx, r, gtx.Dp(6), argb(0x00a884, 0xd0))
+						t := op.Offset(r.Min).Push(gtx.Ops)
+						centerIn(gtx, s, iconW(icTick, 28, argb(0xffffff, 0xff)))
+						t.Pop()
 					} else if hv := u.hover(gtx, cl); hv > 0 {
 						fillRRect(gtx, r, gtx.Dp(6), faded(argb(0xffffff, 0x30), hv))
 					}
@@ -496,6 +528,7 @@ func (u *UI) layoutEditOptions(gtx C, f *attachFile) part {
 		widths(3)
 	case ed.tool == toolText || selText:
 		colors()
+		children = append(children, sep, u.fontButton(gtx), gap, u.textBgButton(gtx))
 		if selText {
 			children = append(children, sep, iconBtn("sv:del", icDelete, u.deleteSelected))
 		}
@@ -511,6 +544,9 @@ func (u *UI) layoutEditOptions(gtx C, f *attachFile) part {
 	})
 	if bar.size.X == 0 {
 		return part{}
+	}
+	if ed.tool == toolFilter {
+		return bar // the filters stand on their own, as on WhatsApp Web
 	}
 	return record(gtx, func(gtx C) D {
 		pad := gtx.Dp(4)
@@ -870,4 +906,120 @@ func (u *UI) layoutDropHint(gtx C) {
 		)
 	})
 	msg.at(gtx, (sz.X-msg.size.X)/2, (sz.Y-msg.size.Y)/2)
+}
+
+// checkerboard fills r with the light and grey checks that stand for
+// transparency, cell px each.
+func checkerboard(gtx C, r image.Rectangle, cell int) {
+	fillRect(gtx, r, argb(0xffffff, 0xff))
+	defer clip.Rect(r).Push(gtx.Ops).Pop()
+	grey := argb(0xe2e2e2, 0xff)
+	for y, row := r.Min.Y, 0; y < r.Max.Y; y, row = y+cell, row+1 {
+		for x, col := r.Min.X, 0; x < r.Max.X; x, col = x+cell, col+1 {
+			if (row+col)%2 == 1 {
+				fillRect(gtx, image.Rect(x, y, x+cell, y+cell), grey)
+			}
+		}
+	}
+}
+
+// cropRow is the crop tool's buttons, centred under the photo at mid:
+// rotate left, rotate right and Reset, as on WhatsApp Web.
+func (u *UI) cropRow(gtx C, f *attachFile, mid image.Point) {
+	p := u.pal
+	ed, e := &u.attach.ed, &f.edit
+	if u.btn("sv:rotate").Clicked(gtx) {
+		e.push()
+		e.rot = (e.rot + 3) % 4
+	}
+	if u.btn("sv:rotateright").Clicked(gtx) {
+		e.push()
+		e.rot = (e.rot + 1) % 4
+	}
+	changed := ed.view != nil && (e.rot != 0 || !e.crop.Empty() && e.crop != image.Rectangle{Max: ed.view.orig})
+	if u.btn("sv:cropreset").Clicked(gtx) && changed {
+		e.push()
+		e.rot, e.crop = 0, image.Rectangle{Max: ed.view.orig}
+	}
+	col := p.TextSecondary
+	if changed {
+		col = p.Text
+	}
+	row := record(gtx, func(gtx C) D {
+		gtx.Constraints.Min = image.Point{}
+		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+			layout.Rigid(func(gtx C) D { return u.iconButton(gtx, u.btn("sv:rotate"), icon.RotateLeft, 44, 24, p.IconStrong) }),
+			layout.Rigid(layout.Spacer{Width: 16}.Layout),
+			layout.Rigid(func(gtx C) D {
+				defer op.Affine(f32.Affine2D{}.Scale(f32.Pt(float32(gtx.Dp(44))/2, 0), f32.Pt(-1, 1))).Push(gtx.Ops).Pop()
+				return u.iconButton(gtx, u.btn("sv:rotateright"), icon.RotateLeft, 44, 24, p.IconStrong)
+			}),
+			layout.Rigid(layout.Spacer{Width: 16}.Layout),
+			layout.Rigid(func(gtx C) D {
+				cl := u.btn("sv:cropreset")
+				return clickable(gtx, cl, func(gtx C) D {
+					lab := record(gtx, u.label(15, "Reset", col, labelOpts{maxLines: 1}).Layout)
+					w, h := lab.size.X+gtx.Dp(20), gtx.Dp(36)
+					if hv := u.hover(gtx, cl); hv > 0 && changed {
+						fillRRect(gtx, image.Rectangle{Max: image.Pt(w, h)}, h/2, faded(p.Hover, hv))
+					}
+					lab.at(gtx, gtx.Dp(10), (h-lab.size.Y)/2)
+					return D{Size: image.Pt(w, h)}
+				})
+			}),
+		)
+	})
+	row.at(gtx, mid.X-row.size.X/2, mid.Y-row.size.Y/2)
+}
+
+// fontButton shows the text's face by name; a click moves to the next.
+func (u *UI) fontButton(gtx C) layout.FlexChild {
+	p := u.pal
+	cl := u.btn("sv:font")
+	if cl.Clicked(gtx) {
+		u.nextFont()
+	}
+	name := markFonts[u.attach.ed.font].name
+	return layout.Rigid(func(gtx C) D {
+		return clickable(gtx, cl, func(gtx C) D {
+			lab := record(gtx, u.label(14, name, p.Text, labelOpts{maxLines: 1}).Layout)
+			arrow := gtx.Dp(18)
+			w, h := lab.size.X+arrow+gtx.Dp(28), gtx.Dp(32)
+			top := (gtx.Dp(40) - h) / 2
+			fillRRect(gtx, image.Rect(0, top, w, top+h), h/2, mix(p.Hover, p.PopupHover, u.hover(gtx, cl)))
+			lab.at(gtx, gtx.Dp(12), (gtx.Dp(40)-lab.size.Y)/2)
+			t := op.Offset(image.Pt(gtx.Dp(14)+lab.size.X, (gtx.Dp(40)-arrow)/2)).Push(gtx.Ops)
+			iconW(icDropDown, 18, p.IconStrong)(gtx)
+			t.Pop()
+			return D{Size: image.Pt(w, gtx.Dp(40))}
+		})
+	})
+}
+
+// textBgButton is Background: the text on a box of its color.
+func (u *UI) textBgButton(gtx C) layout.FlexChild {
+	p := u.pal
+	cl := u.btn("sv:textbg")
+	if cl.Clicked(gtx) {
+		u.toggleTextBg()
+	}
+	on := u.attach.ed.textBg
+	return layout.Rigid(func(gtx C) D {
+		return clickable(gtx, cl, func(gtx C) D {
+			col := p.Text
+			if on {
+				col = p.OnGreen
+			}
+			lab := record(gtx, u.label(14, "Background", col, labelOpts{maxLines: 1}).Layout)
+			w, h := lab.size.X+gtx.Dp(24), gtx.Dp(32)
+			top := (gtx.Dp(40) - h) / 2
+			bg := mix(p.Hover, p.PopupHover, u.hover(gtx, cl))
+			if on {
+				bg = p.Green
+			}
+			fillRRect(gtx, image.Rect(0, top, w, top+h), h/2, bg)
+			lab.at(gtx, gtx.Dp(12), (gtx.Dp(40)-lab.size.Y)/2)
+			return D{Size: image.Pt(w, gtx.Dp(40))}
+		})
+	})
 }

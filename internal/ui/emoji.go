@@ -5,6 +5,7 @@ import (
 	"image/color"
 	"strings"
 
+	"gioui.org/f32"
 	"gioui.org/font"
 	"gioui.org/io/event"
 	"gioui.org/io/key"
@@ -80,6 +81,7 @@ const (
 	pickAudience      // an audience of your own's emoji (statusprivacy.go)
 	pickStatus        // an emoji for the text status being written (statuspost.go)
 	pickGroupReaction // one of a group's default reactions (infopages.go)
+	pickField         // an emoji for a text field of a form (emojiField)
 )
 
 type pickTab int
@@ -95,6 +97,7 @@ type emojiPicker struct {
 	open   bool
 	mode   pickMode
 	target *model.Message // message to react to
+	field  *widget.Editor // pickField's text field
 	tab    pickTab
 	// composerTab is the tab the composer's panel opens at: the emoji or
 	// sticker tab, whichever was used last. Its button shows it.
@@ -111,11 +114,21 @@ type emojiPicker struct {
 	// pointer's last position in the panel (the picker may be drawn
 	// under a transform, so u.mouse can't be turned into it), and
 	// toneAnchor the tone button's bottom right corner in the panel.
-	tone       int
-	tones      toneMenu
-	panelMouse image.Point
-	mouseTag   int
-	toneAnchor image.Point
+	tone   int
+	tones  toneMenu
+	openAt image.Point // the pointer as it opened, which a reaction picker opens beside
+	// fromBar is set when the reaction bar's "+" opened it: the bar
+	// stays, its bottom middle at barTop, and the panel hangs under it,
+	// as on WhatsApp Web.
+	fromBar bool
+	barTop  image.Point
+	// focusSearch focuses the search field on the first frame that draws
+	// it: an opening picker draws nothing at first, and Gio drops a focus
+	// on a tag it doesn't see in the frame.
+	focusSearch bool
+	panelMouse  image.Point
+	mouseTag    int
+	toneAnchor  image.Point
 
 	// stickerSet is the sticker tab's open tab: a StickerSet, or past
 	// them the packs added to the picker (packs[stickerSet-3]).
@@ -145,6 +158,13 @@ func (u *UI) stickerReacts() bool {
 	return e.mode == pickReaction && e.target != nil && u.takesStickers(e.target)
 }
 
+// compactPicker reports whether the picker is WhatsApp's small reaction
+// picker: beside the message, with no Recent row or skin tone button. A
+// message that takes sticker reactions (stickerreact.go) keeps its tabs.
+func (u *UI) compactPicker() bool {
+	return u.picker.mode == pickReaction
+}
+
 // shown reports whether the picker is open or still fading out.
 func (e *emojiPicker) shown() bool { return e.open || e.anim.v > 0 }
 
@@ -153,6 +173,7 @@ const recentEmojiMax = 36
 func (u *UI) openPicker(mode pickMode, target *model.Message) {
 	e := &u.picker
 	e.open, e.mode, e.target, e.tab = true, mode, target, tabEmoji
+	e.openAt, e.fromBar = u.mouse, false
 	if mode == pickComposer {
 		e.tab = e.composerTab
 	}
@@ -167,9 +188,7 @@ func (u *UI) openPicker(mode pickMode, target *model.Message) {
 		e.stickerSet = u.lastStickerSet()
 	}
 	u.loadPickerPrefs()
-	if mode != pickComposer {
-		u.requestFocus(&e.search)
-	}
+	e.focusSearch = mode != pickComposer
 }
 
 func (u *UI) closePicker() { u.picker.open = false }
@@ -205,6 +224,7 @@ func (u *UI) pickEmoji(ch string) {
 	case pickReaction:
 		if e.target != nil {
 			u.backend.React(e.target, ch)
+			u.reacted(ch)
 		}
 		u.closePicker()
 		return
@@ -218,6 +238,12 @@ func (u *UI) pickEmoji(ch string) {
 		return
 	case pickGroupReaction:
 		u.info.reactions.set(ch)
+		u.closePicker()
+		return
+	}
+	if e.mode == pickField && e.field != nil {
+		e.field.Insert(ch)
+		u.requestFocus(e.field)
 		u.closePicker()
 		return
 	}
@@ -270,6 +296,9 @@ func (u *UI) pickerRows(cols int) []pickerRow {
 	}
 	for ci, c := range emojiCategories {
 		var chars []string
+		if c.recent && u.compactPicker() {
+			continue
+		}
 		if c.recent {
 			// As they were picked, in their tones.
 			for i := 0; i < len(e.recent); i += cols {
@@ -341,6 +370,47 @@ func (u *UI) layoutPicker(gtx C, anchor image.Point, maxW int) {
 	if e.mode != pickComposer {
 		x, y = (sz.X-w)/2, (sz.Y-h)/2
 	}
+	if u.compactPicker() {
+		// WhatsApp's reaction picker: small, beside the message, under
+		// the pointer that opened it. Where it doesn't fit there it opens
+		// above the pointer, never over it, shorter if neither side has
+		// its full height.
+		// WhatsApp Web's is 434x360dp, eight columns of emojis; this one
+		// is a little bigger, still eight across.
+		margin, gap, full := gtx.Dp(8), gtx.Dp(16), gtx.Dp(420)
+		w = min(gtx.Dp(460), maxW)
+		x = max(margin, min(e.openAt.X-w/2, sz.X-margin-w))
+		below := sz.Y - margin - (e.openAt.Y + gap)
+		above := e.openAt.Y - gap - margin
+		switch {
+		case e.fromBar:
+			// Under the bar, 6dp from it, centered on it. Near the
+			// window's bottom both move up until the panel fits.
+			gap, barH := gtx.Dp(6), gtx.Dp(43)
+			y = min(e.barTop.Y+gap, sz.Y-margin-full)
+			y = max(y, margin+barH+gap)
+			h = min(full, sz.Y-margin-y)
+			x = max(margin, min(e.barTop.X-w/2, sz.X-margin-w))
+			// The bar stays as it was while the panel opens, and fades
+			// with it as it closes.
+			o := float32(1)
+			if !e.open {
+				o = easeOut(v)
+			}
+			fx := pushFx(gtx, o, f32.Affine2D{})
+			u.reactionBar(gtx, e.target, image.Pt(e.barTop.X, y-gap), true)
+			fx.Pop()
+		case below >= full || below >= above && below >= gtx.Dp(200):
+			h = min(full, below)
+			y = e.openAt.Y + gap
+		case above >= gtx.Dp(200):
+			h = min(full, above)
+			y = e.openAt.Y - gap - h
+		default: // a tiny window: as much as fits
+			h = min(full, sz.Y-2*margin)
+			y = max(margin, min(e.openAt.Y+gap, sz.Y-margin-h))
+		}
+	}
 	rect := image.Rectangle{Max: image.Pt(w, h)}.Add(image.Pt(x, y))
 	// Above the composer it rises into place; for reactions it grows from
 	// the middle.
@@ -373,6 +443,10 @@ func (u *UI) layoutPicker(gtx C, anchor image.Point, maxW int) {
 	case tabEmoji:
 		u.layoutEmojiTab(pg)
 		u.layoutToneMenu(pg)
+		if e.focusSearch && e.open {
+			gtx.Execute(key.FocusCmd{Tag: &e.search})
+		}
+		e.focusSearch = false
 	case tabGIF:
 		u.layoutGIFTab(pg)
 	case tabSticker:
@@ -405,7 +479,7 @@ func (u *UI) layoutEmojiTab(gtx C) D {
 	rows := u.pickerRows(cols)
 	// Category tabs jump to their heading.
 	for ci := range emojiCategories {
-		if u.btn("cat:" + itoa(ci+1)).Clicked(gtx) {
+		if u.btn("cat:"+itoa(ci+1)).Clicked(gtx) || ci > 0 && u.btn("rcat:"+itoa(ci)).Clicked(gtx) {
 			e.search.SetText("")
 			rows = u.pickerRows(cols)
 			for i, r := range rows {
@@ -428,17 +502,28 @@ func (u *UI) layoutEmojiTab(gtx C) D {
 	if len(rows) > 0 && e.list.Position.First < len(rows) && trimSpace(e.search.Text()) == "" {
 		e.active = rows[e.list.Position.First].cat
 	}
-	e.catSel.step(gtx, e.active, durSwitch)
+	if u.compactPicker() {
+		e.catSel.step(gtx, max(0, e.active-1), durSwitch)
+	} else {
+		e.catSel.step(gtx, e.active, durSwitch)
+	}
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(func(gtx C) D {
 			ics := make([]*icon.Icon, len(emojiCategories))
 			for i, c := range emojiCategories {
 				ics[i] = c.ic
 			}
+			if u.compactPicker() {
+				// No Recent tab: Smileys first.
+				return u.pickerHeader(gtx, "rcat:", ics[1:], max(0, e.active-1), &e.catSel, &e.underline)
+			}
 			return u.pickerHeader(gtx, "cat:", ics, e.active, &e.catSel, &e.underline)
 		}),
 		layout.Rigid(func(gtx C) D {
 			return layout.Inset{Left: 15, Right: 15, Top: 6, Bottom: 6}.Layout(gtx, func(gtx C) D {
+				if u.compactPicker() {
+					return u.pickerSearch(gtx, &e.search, "Search reaction")
+				}
 				// The tone button sits after the search field.
 				w := gtx.Constraints.Max.X
 				tb := record(gtx, u.toneButton)
@@ -563,12 +648,15 @@ func (u *UI) pickerTabs(gtx C) {
 
 // pickerHeader draws a row of icon tabs with a green underline that slides
 // to the active one. Tab i is the button prefix+(i+1).
-func (u *UI) pickerHeader(gtx C, prefix string, ics []*icon.Icon, active int, sel *switcher[int], line *follower) D {
+func (u *UI) pickerHeader(gtx C, prefix string, ics []*icon.Icon, active int, sel *switcher[int], under *follower) D {
 	p := u.pal
 	w := gtx.Constraints.Max.X
 	gtx.Constraints.Min.X = w
 	tabW := w / len(emojiCategories) // the same pitch on every tab
-	h := gtx.Dp(57)
+	if prefix == "rcat:" {
+		tabW = w / len(ics) // the reaction picker's, across it
+	}
+	h, cy, line := u.pickerHeadGeom(gtx)
 	for i, ic := range ics {
 		t := op.Offset(image.Pt(i*tabW, 0)).Push(gtx.Ops)
 		cg := gtx
@@ -576,7 +664,7 @@ func (u *UI) pickerHeader(gtx C, prefix string, ics []*icon.Icon, active int, se
 		cl := u.btn(prefix + itoa(i+1))
 		clickable(cg, cl, func(gtx C) D {
 			isz := gtx.Dp(26)
-			icT := op.Offset(image.Pt((tabW-isz)/2, gtx.Dp(29)-isz/2)).Push(gtx.Ops)
+			icT := op.Offset(image.Pt((tabW-isz)/2, cy-isz/2)).Push(gtx.Ops)
 			// Icon colors are cached per color: cross-fade two icons
 			// instead of animating the color.
 			drawIcon(gtx, ic, 26, p.Icon)
@@ -586,10 +674,20 @@ func (u *UI) pickerHeader(gtx C, prefix string, ics []*icon.Icon, active int, se
 		})
 		t.Pop()
 	}
-	x := int(line.step(gtx, float32(active*tabW), durSlide))
+	x := int(under.step(gtx, float32(active*tabW), durSlide))
 	bw := gtx.Dp(27)
-	fillRRect(gtx, image.Rect(x+(tabW-bw)/2, gtx.Dp(49), x+(tabW+bw)/2, gtx.Dp(52)), gtx.Dp(2), p.Green)
+	fillRRect(gtx, image.Rect(x+(tabW-bw)/2, line, x+(tabW+bw)/2, line+gtx.Dp(3)), gtx.Dp(2), p.Green)
 	return D{Size: image.Pt(w, h)}
+}
+
+// pickerHeadGeom is the picker's row of tabs: its height, the middle of
+// its icons and the top of the green underline, in px. WhatsApp Web's
+// reaction picker has a shorter row than the composer's panel.
+func (u *UI) pickerHeadGeom(gtx C) (h, cy, line int) {
+	if u.compactPicker() {
+		return gtx.Dp(51), gtx.Dp(25), gtx.Dp(45)
+	}
+	return gtx.Dp(57), gtx.Dp(29), gtx.Dp(49)
 }
 
 // stickerSets are the sticker tab's own tabs, in model.StickerSet order.
@@ -718,14 +816,31 @@ func (u *UI) layoutStickerTab(gtx C) D {
 		}
 	}
 	e.stickerSel.step(gtx, int(e.stickerSet), durSwitch)
+	// About 110dp a sticker, the columns spread across the panel: four in
+	// the reaction picker, five above the composer.
 	w := gtx.Constraints.Max.X
-	cell := gtx.Dp(110)
-	cols := max(2, (w-gtx.Dp(24))/cell)
-	n := (len(stickers) + cols - 1) / cols
+	cols := max(2, (w-gtx.Dp(24)+gtx.Dp(55))/gtx.Dp(110))
+	cell := (w - gtx.Dp(24)) / cols
+	// Create comes first among the recent ones, as on WhatsApp Web.
+	lead := 0
+	if e.mode == pickComposer && e.stickerSet == model.StickersRecent && u.selected != nil {
+		lead = 1
+	}
+	n := (lead + len(stickers) + cols - 1) / cols
+	searching := u.stickerSearching(gtx)
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(u.stickerTabs),
+		layout.Rigid(func(gtx C) D {
+			if !u.stickerSearchOn() {
+				return D{}
+			}
+			return u.layoutStickerSearch(gtx)
+		}),
 		layout.Flexed(1, func(gtx C) D {
-			if len(stickers) == 0 {
+			if searching {
+				return u.layoutFoundStickers(gtx)
+			}
+			if len(stickers)+lead == 0 {
 				gtx.Constraints.Max.Y -= gtx.Dp(56) // above the tabs
 				gtx.Constraints.Min.Y = gtx.Constraints.Max.Y
 				empty := "This pack has no stickers."
@@ -740,8 +855,12 @@ func (u *UI) layoutStickerTab(gtx C) D {
 						return D{Size: image.Pt(0, gtx.Dp(56))}
 					}
 					var children []layout.FlexChild
-					for i := row * cols; i < min((row+1)*cols, len(stickers)); i++ {
-						s := stickers[i]
+					for i := row * cols; i < min((row+1)*cols, lead+len(stickers)); i++ {
+						if i < lead {
+							children = append(children, layout.Rigid(func(gtx C) D { return u.createTile(gtx, cell) }))
+							continue
+						}
+						s := stickers[i-lead]
 						children = append(children, layout.Rigid(func(gtx C) D {
 							cl := u.btn("sticker:" + s.ChatID + "/" + s.ID)
 							return clickable(gtx, cl, func(gtx C) D {

@@ -29,6 +29,7 @@ func newNotifyTest(t *testing.T) *notifyTest {
 		{ID: "ana@lid", Name: "Ana"},
 		{ID: "team@g.us", Name: "Team", IsGroup: true},
 		{ID: "quiet@g.us", Name: "Quiet", IsGroup: true, Muted: true},
+		{ID: "hush@g.us", Name: "Hush", IsGroup: true, Muted: true, MuteAll: true},
 		{ID: "old@lid", Name: "Old", Archived: true},
 	})
 	n.event(model.ConnEvent{State: model.StateOnline, MeID: "me@s.whatsapp.net"})
@@ -184,5 +185,47 @@ func TestNotifyChannels(t *testing.T) {
 	nt.receive("resep@newsletter", "", "Muted channel post")
 	if got := nt.flush(t); len(got) != 0 {
 		t.Errorf("a muted channel notified: %+v", got)
+	}
+}
+
+// Mute @all mentions keeps a muted group's @all quiet, but not a mention
+// of you.
+func TestNotifyMuteAll(t *testing.T) {
+	nt := newNotifyTest(t)
+	nt.receive("quiet@g.us", "Bob", "meeting "+model.AllMention)
+	nt.receive("hush@g.us", "Bob", "meeting "+model.AllMention)
+	got := nt.flush(t)
+	if len(got) != 1 || got[0].ID != "quiet@g.us" {
+		t.Fatalf("@all: %+v", got)
+	}
+	nt.receive("hush@g.us", "Bob", "hey \u2068"+string(model.MentionNotifies)+"@You\u2069")
+	if got := nt.flush(t); len(got) != 1 {
+		t.Fatalf("mention of you: %+v", got)
+	}
+}
+
+func TestNotifyReactions(t *testing.T) {
+	nt := newNotifyTest(t)
+	mine := &model.Message{ID: "m1", ChatID: "team@g.us", FromMe: true, Text: "lunch?"}
+	nt.n.event(model.ReactionNoticeEvent{ChatID: "team@g.us", MsgID: "m1", Msg: mine, From: "Bob", Emoji: "👍", Time: testNow()})
+	if len(nt.shown) != 1 || nt.shown[0].Body != "Bob: Reacted 👍 to \u201clunch?\u201d" || nt.shown[0].Title != "Team" {
+		t.Fatalf("group reaction: %+v", nt.shown)
+	}
+	nt.shown = nil
+	nt.b.SetPref(prefNotifyReactGroups, "off")
+	nt.n.event(model.ReactionNoticeEvent{ChatID: "team@g.us", MsgID: "m1", Msg: mine, From: "Bob", Emoji: "❤️", Time: testNow()})
+	if len(nt.shown) != 0 {
+		t.Fatal("reactions off still notified")
+	}
+	nt.n.event(model.ReactionNoticeEvent{ChatID: "quiet@g.us", MsgID: "m2", From: "Bob", Emoji: "❤️", Time: testNow()})
+	nt.n.event(model.ReactionNoticeEvent{ChatID: statusChatID, MsgID: "s1", Status: true, From: "Ana", Emoji: "😂", Time: testNow()})
+	if len(nt.shown) != 1 || nt.shown[0].Body != "😂 Reacted to your status" {
+		t.Fatalf("status reaction: %+v", nt.shown)
+	}
+	nt.shown = nil
+	nt.b.SetPref(prefNotifyStatus, "off")
+	nt.n.event(model.ReactionNoticeEvent{ChatID: statusChatID, MsgID: "s1", Status: true, From: "Ana", Emoji: "😂", Time: testNow()})
+	if len(nt.shown) != 0 {
+		t.Fatal("status off still notified")
 	}
 }

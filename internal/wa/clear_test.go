@@ -38,7 +38,7 @@ func TestClearUpTo(t *testing.T) {
 		}
 	}
 
-	_ = s.clearChat(ctx, "a", 2)
+	_ = s.clearChat(ctx, "a", 2, false)
 	if m, c := count("a"); m != 2 || c != 1 {
 		t.Errorf("clear up to 2: %d messages, %d chats; want 2, 1", m, c)
 	}
@@ -50,7 +50,7 @@ func TestClearUpTo(t *testing.T) {
 	if m, c := count("c"); m != 0 || c != 0 {
 		t.Errorf("delete up to 4: %d messages, %d chats; want 0, 0", m, c)
 	}
-	_ = s.clearChat(ctx, "a", 0)
+	_ = s.clearChat(ctx, "a", 0, false)
 	if m, _ := count("a"); m != 0 {
 		t.Errorf("clear all: %d messages left", m)
 	}

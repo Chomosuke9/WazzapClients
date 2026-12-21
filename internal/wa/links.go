@@ -31,8 +31,22 @@ func (b *Backend) ResolveLink(kind model.LinkKind, code string) {
 			if j, perr := types.ParseJID(code); perr == nil && j.Server == types.NewsletterServer {
 				// A channel a forward names, by its JID.
 				n, err = cli.GetNewsletterInfo(ctx, j)
+				if err != nil {
+					// GetNewsletterInfo asks for your role in the channel
+					// too, and for one you don't follow the server refuses
+					// the whole query ("405 Not Allowed"). Without it, it
+					// answers.
+					b.log.Debugf("channel %s with viewer metadata: %v", j, err)
+					n, err = cli.DangerousInternals().GetNewsletterInfo(ctx, map[string]any{
+						"key":  j.String(),
+						"type": types.NewsletterKeyTypeJID,
+					}, false)
+				}
 			} else {
 				n, err = cli.GetNewsletterInfoWithInvite(ctx, code)
+			}
+			if err == nil && n == nil {
+				err = whatsmeow.ErrIQNotFound // an answer without the channel
 			}
 			if err == nil {
 				m := metaFromNewsletter(n)

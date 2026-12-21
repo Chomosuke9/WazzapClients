@@ -24,6 +24,7 @@ const (
 	avatarGroup
 	avatarChannel
 	avatarCommunity // rounded square
+	avatarTinted    // a person, drawn as WhatsApp's tinted silhouette while there is no photo
 )
 
 // avatar draws a round profile picture for id (a chat or user JID), or
@@ -107,6 +108,19 @@ func (u *UI) drawAvatar(gtx C, id, name string, kind avatarKind, size unit.Dp) D
 		}
 		fillCircle(gtx, mid, px/2, bg)
 		centerIn(gtx, px, iconW(icGroup, size*0.5, fg))
+		return dims
+	}
+	if kind == avatarTinted {
+		// WhatsApp's newer placeholder (Viewed by): the person glyph in
+		// their own color on a darker shade of it.
+		i := personTint(id, name)
+		fillCircle(gtx, mid, px/2, p.AvatarBgs[i])
+		if hide < 1 {
+			// The bust sits low, its shoulders cut by the circle.
+			defer roundShape(px, px, radius).Push(gtx.Ops).Pop()
+			defer op.Offset(image.Pt(0, px*20/100)).Push(gtx.Ops).Pop()
+			centerIn(gtx, px, iconW(icPerson, size*0.95, faded(p.Senders[i], 1-hide)))
+		}
 		return dims
 	}
 	if initial := avatarInitial(name); initial != "" {

@@ -60,12 +60,26 @@ func (b *longChat) index(id string) int {
 	return slices.IndexFunc(b.msgs, func(m *model.Message) bool { return m.ID == id })
 }
 
+// asyncChat is a longChat whose pages load off the UI goroutine.
+type asyncChat struct{ *longChat }
+
+func (asyncChat) PagesAsync() bool { return true }
+
 // TestMessagePaging scrolls a long chat to its start and back, and checks
 // that pages load at either end, the view stays put while they do, and no
 // more than maxLoaded messages stay loaded.
 func TestMessagePaging(t *testing.T) {
+	t.Run("sync", func(t *testing.T) { testMessagePaging(t, false) })
+	t.Run("async", func(t *testing.T) { testMessagePaging(t, true) })
+}
+
+func testMessagePaging(t *testing.T, async bool) {
 	const n = 1000
 	b := &longChat{Backend: mock.New(), id: "rina"}
+	var backend model.Backend = b
+	if async {
+		backend = asyncChat{b}
+	}
 	start := testNow().Add(-48 * time.Hour)
 	for i := range n {
 		b.msgs = append(b.msgs, &model.Message{
@@ -73,13 +87,19 @@ func TestMessagePaging(t *testing.T) {
 			Text: fmt.Sprintf("message %d", i), Time: start.Add(time.Duration(i) * 2 * time.Minute),
 		})
 	}
-	u := New(b)
+	u := New(backend)
 	u.Start(func() {})
 	u.SelectID(b.id)
 	now := testNow()
 	var ops op.Ops
 	var r input.Router
 	frame := func() {
+		if p := u.conv.page; p != nil {
+			// The page loads while the frames go on; let it be here
+			// by the next one, as it is when a list scrolls at a
+			// human pace.
+			<-p.done
+		}
 		ops.Reset()
 		u.Layout(layout.Context{Ops: &ops, Now: now, Source: r.Source(), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1},
 			Constraints: layout.Exact(image.Pt(1100, 700))})

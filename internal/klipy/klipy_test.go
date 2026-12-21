@@ -161,3 +161,33 @@ func TestItems(t *testing.T) {
 		t.Error("BaseSlug")
 	}
 }
+
+func TestSearchStickers(t *testing.T) {
+	var got *http.Request
+	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		got = r
+		io.WriteString(w, `{"result":true,"data":{"data":[
+ {"slug":"cat-1","type":"sticker","file":{
+  "hd":{"webp":{"url":"https://static.klipy.com/hd.webp","width":512,"height":512},"png":{"url":"https://static.klipy.com/hd.png","width":512,"height":512}},
+  "sm":{"png":{"url":"https://static.klipy.com/sm.png","width":128,"height":128},"webp":{"url":"https://static.klipy.com/sm.webp","width":128,"height":128}}}},
+ {"slug":"gif-1","type":"gif","file":{"hd":{"webp":{"url":"https://static.klipy.com/g.webp","width":1,"height":1}}}}
+],"has_next":false}}`)
+	})
+	p, err := c.SearchStickers(context.Background(), "cat", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.URL.EscapedPath() != "/api/v1/k%2Fey/stickers/search" || got.URL.Query().Get("q") != "cat" {
+		t.Errorf("asked %v", got.URL)
+	}
+	if len(p.GIFs) != 1 {
+		t.Fatalf("page %+v", p)
+	}
+	s := p.GIFs[0]
+	if s.Preview.URL != "https://static.klipy.com/sm.png" || s.Anim.URL != "https://static.klipy.com/sm.webp" || s.Video.URL != "https://static.klipy.com/hd.webp" {
+		t.Errorf("sticker %+v", s)
+	}
+	if _, err := c.SearchStickers(context.Background(), "", 1); err != nil || got.URL.EscapedPath() != "/api/v1/k%2Fey/stickers/trending" {
+		t.Errorf("trending: %v %v", err, got.URL)
+	}
+}

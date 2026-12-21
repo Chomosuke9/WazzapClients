@@ -62,11 +62,11 @@ func NewReference() *Backend {
 		{model.Chat{ID: "jordan@lid", Name: "Jordan Lee", Presence: "online"},
 			[]*model.Message{in("", "", "Just send me the architecture", at(1, 18, 30))}},
 		{model.Chat{ID: "apinews@g.us", Name: "Acme API Updates", IsGroup: true, Muted: true},
-			[]*model.Message{in("~Sam Carter", "sam@lid", "The new model is available now", at(1, 16, 2))}},
+			[]*model.Message{withPhone(in("~Sam Carter", "sam@lid", "The new model is available now", at(1, 16, 2)), "+1 415-555-0134")}},
 		{model.Chat{ID: "litclass@g.us", Name: "Literature Class 11", IsGroup: true, Muted: true},
 			[]*model.Message{in("Ms. Wulan", "wulan@lid", "Thank you, everyone", at(1, 14, 12))}},
 		{model.Chat{ID: "carpool@g.us", Name: "Carpool Crew", IsGroup: true, Muted: true},
-			[]*model.Message{in("~Ojan", "ojan@lid", "ok bro", at(1, 12, 0))}},
+			[]*model.Message{withPhone(in("~Ojan", "ojan@lid", "ok bro", at(1, 12, 0)), "+62 812-3456-7890")}},
 		// Community groups, shown on the Communities screen.
 		{model.Chat{ID: "anime-ann@g.us", Name: "Announcements", IsGroup: true, Muted: true, Unread: 2},
 			[]*model.Message{
@@ -111,4 +111,11 @@ func NewReference() *Backend {
 	b.addChannelPosts()
 	b.seedReactors()
 	return b
+}
+
+// withPhone gives a message from someone you haven't saved their number,
+// as the backend does (Message.SenderPhone).
+func withPhone(m *model.Message, phone string) *model.Message {
+	m.SenderPhone = phone
+	return m
 }

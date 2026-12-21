@@ -26,13 +26,48 @@ import (
 type ncStep int
 
 const (
-	ncNone      ncStep = iota
-	ncChat             // New chat: search contacts or type a number
-	ncMembers          // New group: pick the members
-	ncGroup            // New group: name, picture, disappearing messages
-	ncList             // Create new list: name, chats (lists.go)
-	ncListChats        // the chats to put in it
+	ncNone       ncStep = iota
+	ncChat              // New chat: search contacts or type a number
+	ncMembers           // New group: pick the members
+	ncGroup             // New group: name, picture, disappearing messages
+	ncGroupPerms        // New group: its permissions
+	ncList              // Create new list: name, chats (lists.go)
+	ncListChats         // the chats to put in it
+	ncPhone             // Phone number: a keypad
+	ncCommIntro         // New community: what a community is
+	ncCommForm          // New community: icon, name, description
+	ncStarred           // Starred messages from every chat (starredpanel.go)
+	ncChanForm          // New channel: picture, name, description (channelinfo.go)
+	ncLast       = ncChanForm
 )
+
+// ncFlow groups the pages that stack on one another: New chat is under
+// every flow, and a page shows only with the pages of its own flow.
+func ncFlow(s ncStep) int {
+	switch s {
+	case ncMembers, ncGroup, ncGroupPerms:
+		return 1
+	case ncList, ncListChats:
+		return 2
+	case ncPhone:
+		return 3
+	case ncCommIntro, ncCommForm:
+		return 4
+	case ncStarred:
+		return 5
+	case ncChanForm:
+		return 6
+	}
+	return 0
+}
+
+// shows reports whether page s is part of the stack up to the current page.
+func (nc *newChatState) shows(s ncStep) bool {
+	return s >= nc.base && s <= nc.step && (ncFlow(s) == 0 || ncFlow(s) == ncFlow(nc.step))
+}
+
+// communityAbout is WhatsApp's default description of a new community.
+const communityAbout = "Hi everyone! This community is for members to chat in topic-based groups and get important announcements."
 
 // groupNameMax is WhatsApp's limit on a group's name.
 const groupNameMax = 100
@@ -43,15 +78,19 @@ const groupPhotoPx = 640
 // newChatState is the New chat panel and the New group flow in it.
 type newChatState struct {
 	step ncStep
-	base ncStep                 // the page it opened at; Back there closes it
-	in   [ncListChats + 1]tween // each page sliding in
+	base ncStep            // the page it opened at; Back there closes it
+	in   [ncLast + 1]tween // each page sliding in
 
-	search  widget.Editor // New chat
-	members widget.Editor // Add group members
-	name    widget.Editor // New group
-	list    widget.List
-	mlist   widget.List
-	glist   widget.List
+	search             widget.Editor // New chat
+	members            widget.Editor // Add group members
+	name               widget.Editor // New group
+	phone              widget.Editor // Phone number
+	commName, commDesc widget.Editor // New community
+	chanName, chanDesc widget.Editor // New channel
+	list               widget.List
+	mlist              widget.List
+	glist              widget.List
+	plist              widget.List
 
 	contacts []*model.Contact // loaded when the panel opens
 	shown    []*model.Contact // the contacts listed this frame, reused
@@ -64,9 +103,17 @@ type newChatState struct {
 	photoBusy    bool   // the file dialog or the cropping is running
 	photos       chan groupPhoto
 	disappearing uint32 // seconds, 0 = off
-	creating     bool   // waiting for the GroupCreatedEvent
-	nextIn       tween  // the green buttons rising in
+	perms        groupPerms
+	creating     bool  // waiting for the GroupCreatedEvent
+	nextIn       tween // the green buttons rising in
 	createIn     tween
+
+	// Starred messages (starredpanel.go).
+	starred    galleryList
+	starSearch widget.Editor
+	starRan    string // the search the list was loaded for
+	slist      widget.List
+	unstarring bool // Unstar all: unstar each page as it loads
 
 	// Create new list (lists.go).
 	listName, listSearch widget.Editor
@@ -75,6 +122,10 @@ type newChatState struct {
 	llist, lclist        widget.List
 	listIn               tween // the green button rising in
 }
+
+// groupPerms are a new group's permissions; the zero value is WhatsApp's
+// default (members may do everything, no approval).
+type groupPerms struct{ locked, announce, adminsAdd, approval bool }
 
 // groupPhoto is a picture picked in the file dialog, cropped and scaled.
 type groupPhoto struct {
@@ -88,11 +139,13 @@ func (nc *newChatState) open() bool { return nc.step != ncNone }
 // start sets the panel up as it opens.
 func (nc *newChatState) start(contacts []*model.Contact) {
 	nc.contacts = byLetter(contacts)
-	for _, ed := range []*widget.Editor{&nc.search, &nc.members, &nc.name, &nc.listName, &nc.listSearch} {
+	for _, ed := range []*widget.Editor{&nc.search, &nc.members, &nc.name, &nc.listName, &nc.listSearch, &nc.phone, &nc.commName} {
 		ed.SingleLine, ed.Submit = true, true
 	}
 	nc.name.MaxLen = groupNameMax
-	for _, l := range []*widget.List{&nc.list, &nc.mlist, &nc.glist, &nc.llist, &nc.lclist} {
+	nc.commName.MaxLen = groupNameMax
+	nc.commDesc.MaxLen = 2048
+	for _, l := range []*widget.List{&nc.list, &nc.mlist, &nc.glist, &nc.plist, &nc.llist, &nc.lclist} {
 		l.Axis = layout.Vertical
 	}
 }
@@ -130,11 +183,11 @@ func (u *UI) openNewGroup(members []model.Contact) {
 
 // snap finishes the pages' slides (for screenshots).
 func (nc *newChatState) snap() {
-	for s := ncChat; s <= ncListChats; s++ {
-		nc.in[s].snap(s >= nc.base && s <= nc.step)
+	for s := ncChat; s <= ncLast; s++ {
+		nc.in[s].snap(nc.shows(s))
 	}
 	nc.nextIn.snap(len(nc.picked) > 0)
-	nc.createIn.snap(trimSpace(nc.name.Text()) != "")
+	nc.createIn.snap(true)
 	nc.listIn.snap(len(nc.listPicked) > 0)
 }
 
@@ -151,6 +204,7 @@ func (nc *newChatState) resetGroup() {
 	nc.mlist.Position = layout.Position{}
 	nc.name.SetText("")
 	nc.photo, nc.disappearing = nil, 0
+	nc.perms = groupPerms{}
 }
 
 // newChatBack goes back a page, closing the panel on the first one.
@@ -167,6 +221,14 @@ func (u *UI) newChatBack() {
 	case nc.step == ncListChats:
 		nc.step = ncList
 		u.requestFocus(&nc.listName)
+	case nc.step == ncPhone || nc.step == ncCommIntro:
+		nc.step = ncChat
+		u.requestFocus(&nc.search)
+	case nc.step == ncCommForm:
+		nc.step = ncCommIntro
+	case nc.step == ncGroupPerms:
+		nc.step = ncGroup
+		u.requestFocus(&nc.name)
 	default:
 		nc.step--
 		u.requestFocus(&nc.members)
@@ -194,7 +256,7 @@ func (u *UI) updateNewChat(gtx C) {
 			u.toast("No file dialog found. Install xdg-desktop-portal (or zenity) to choose a picture.")
 		case r.err != nil:
 			u.toast("Couldn't use this picture.")
-		case !r.none && nc.step == ncGroup:
+		case !r.none && (nc.step == ncGroup || nc.step == ncCommForm || nc.step == ncChanForm):
 			u.images.forget("ngp:" + itoa(nc.photoN))
 			nc.photo = r.data
 			nc.photoN++
@@ -235,6 +297,7 @@ func (u *UI) updateNewChat(gtx C) {
 		nc.resetGroup()
 		u.requestFocus(&nc.members)
 	}
+	u.updateNewChatMore(gtx)
 	if u.btn("nc:self").Clicked(gtx) && nc.step == ncChat {
 		for _, c := range u.chats {
 			if c.Self {
@@ -247,6 +310,10 @@ func (u *UI) updateNewChat(gtx C) {
 		if d := phoneDigits(nc.search.Text()); d != "" {
 			u.lookupPhone(d)
 		}
+	}
+	if u.btn("nc:mclear").Clicked(gtx) && nc.step == ncMembers {
+		nc.members.SetText("")
+		u.requestFocus(&nc.members)
 	}
 	if u.btn("nc:next").Clicked(gtx) && nc.step == ncMembers && len(nc.picked) > 0 {
 		nc.step = ncGroup
@@ -263,8 +330,11 @@ func (u *UI) updateNewChat(gtx C) {
 			u.ctx = ctxMenu{kind: ctxGroupPhoto, at: u.mouse}
 		}
 	}
+	if u.btn("nc:perms").Clicked(gtx) && nc.step == ncGroup {
+		nc.step = ncGroupPerms
+	}
 	if u.btn("nc:timer").Clicked(gtx) && nc.step == ncGroup {
-		u.ctx = ctxMenu{kind: ctxGroupTimer, at: u.mouse}
+		u.openGroupTimerDialog()
 	}
 	// Contact rows: in New chat they open the chat, in Add group members
 	// they pick the contact; chips unpick.
@@ -272,9 +342,13 @@ func (u *UI) updateNewChat(gtx C) {
 		if u.btn("nc:c:"+c.ID).Clicked(gtx) && nc.step == ncChat {
 			u.startChat(c.ID, c.Name)
 		}
-		if u.btn("nc:m:"+c.ID).Clicked(gtx) && nc.step == ncMembers && nc.pickedAt(c.ID) < 0 {
-			nc.picked = append(nc.picked, *c)
-			nc.members.SetText("")
+		if u.btn("nc:m:"+c.ID).Clicked(gtx) && nc.step == ncMembers {
+			// WhatsApp keeps the search, and a picked row unpicks.
+			if i := nc.pickedAt(c.ID); i >= 0 {
+				nc.picked = append(nc.picked[:i:i], nc.picked[i+1:]...)
+			} else {
+				nc.picked = append(nc.picked, *c)
+			}
 			u.requestFocus(&nc.members)
 		}
 	}
@@ -332,7 +406,7 @@ func (u *UI) phoneEvent(e model.PhoneEvent) {
 	}
 	nc.lookup = ""
 	switch {
-	case nc.step != ncChat || phoneDigits(nc.search.Text()) != e.Phone:
+	case (nc.step != ncChat && nc.step != ncPhone) || nc.typedPhone() != e.Phone:
 		// The search moved on while the number was checked.
 	case e.Err != "":
 		u.toast(e.Err)
@@ -350,21 +424,42 @@ func (u *UI) phoneEvent(e model.PhoneEvent) {
 // createGroup asks the backend for the group; groupCreated opens it.
 func (u *UI) createGroup() {
 	nc := &u.newChat
-	name := trimSpace(nc.name.Text())
-	if name == "" {
-		u.toast("Give the group a name first.")
-		u.requestFocus(&nc.name)
-		return
-	}
 	if nc.creating || len(nc.picked) == 0 {
 		return
 	}
-	g := model.NewGroup{Name: name, Photo: nc.photo, Disappearing: nc.disappearing}
+	name := trimSpace(nc.name.Text())
+	if name == "" {
+		// The subject is optional, as in WhatsApp: the group is named
+		// after its members.
+		name = membersName(nc.picked)
+	}
+	pm := nc.perms
+	g := model.NewGroup{Name: name, Photo: nc.photo, Disappearing: nc.disappearing,
+		Locked: pm.locked, Announce: pm.announce, AdminsAdd: pm.adminsAdd, Approval: pm.approval}
 	for _, c := range nc.picked {
 		g.Members = append(g.Members, c.ID)
 	}
 	nc.creating = true
 	u.backend.CreateGroup(g)
+}
+
+// membersName names a group after its first members ("Agus, Budi, Clara"),
+// within groupNameMax.
+func membersName(cs []model.Contact) string {
+	var names []string
+	n := 0
+	for _, c := range cs {
+		first := c.Name
+		if f, _, ok := strings.Cut(first, " "); ok && f != "" && !strings.HasPrefix(first, "+") {
+			first = f
+		}
+		if n+len([]rune(first))+2 > groupNameMax {
+			break
+		}
+		names = append(names, first)
+		n += len([]rune(first)) + 2
+	}
+	return strings.Join(names, ", ")
 }
 
 // groupCreated answers createGroup.
@@ -376,6 +471,11 @@ func (u *UI) groupCreated(e model.GroupCreatedEvent) {
 	nc.creating = false
 	if e.Err != "" {
 		u.toast(e.Err)
+		return
+	}
+	if e.Community {
+		nc.step = ncNone
+		u.setPage(pageCommunities)
 		return
 	}
 	name := trimSpace(nc.name.Text())
@@ -410,19 +510,28 @@ func (u *UI) groupPhotoItems() []menuItem {
 	}
 }
 
-// groupTimerItems offers WhatsApp's disappearing message timers.
-func (u *UI) groupTimerItems() []menuItem {
-	var items []menuItem
-	for _, secs := range []uint32{0, 86400, 7 * 86400, 90 * 86400} {
-		secs := secs
-		label := "Off"
-		if secs > 0 {
-			label = durationLabel(secs)
-		}
-		items = append(items, menuItem{key: "gtimer:" + itoa(int(secs)), label: label,
-			tick: u.newChat.disappearing == secs, run: func() { u.newChat.disappearing = secs }})
+// openGroupTimerDialog asks for the new group's disappearing message timer
+// in WhatsApp's dialog of radio buttons.
+func (u *UI) openGroupTimerDialog() {
+	if u.timerIntro(u.openGroupTimerDialog) {
+		return
 	}
-	return items
+	secs := []uint32{0, 86400, 7 * 86400, 90 * 86400}
+	labels := make([]string, len(secs))
+	pick := 0
+	for i, v := range secs {
+		labels[i] = "Off"
+		if v > 0 {
+			labels[i] = durationLabel(v)
+		}
+		if u.newChat.disappearing == v {
+			pick = i
+		}
+	}
+	d := &u.dialog
+	u.confirm("Disappearing messages", "All new messages in this chat will disappear after the selected duration.",
+		dialogButton{label: "OK", primary: true, run: func() { u.newChat.disappearing = secs[d.choice] }})
+	d.choices, d.choice = labels, pick
 }
 
 // phoneDigits returns the digits of s when s looks like a phone number
@@ -526,11 +635,11 @@ func (u *UI) layoutNewChat(gtx C) {
 	nc := &u.newChat
 	p := u.pal
 	sz := gtx.Constraints.Max
-	var vs [ncListChats + 1]float32
+	var vs [ncLast + 1]float32
 	top := ncNone // the highest page fully in
 	moving := false
-	for s := ncChat; s <= ncListChats; s++ {
-		vs[s] = nc.in[s].step(gtx, s >= nc.base && s <= nc.step, durPanel)
+	for s := ncChat; s <= ncLast; s++ {
+		vs[s] = nc.in[s].step(gtx, nc.shows(s), durPanel)
 		if vs[s] == 1 {
 			top = s
 		}
@@ -542,7 +651,7 @@ func (u *UI) layoutNewChat(gtx C) {
 		}
 		return
 	}
-	for s := max(top, ncChat); s <= ncListChats; s++ {
+	for s := max(top, ncChat); s <= ncLast; s++ {
 		if vs[s] == 0 {
 			continue
 		}
@@ -568,10 +677,22 @@ func (u *UI) layoutNewChat(gtx C) {
 			u.layoutMembersPage(pg)
 		case ncGroup:
 			u.layoutNewGroupPage(pg)
+		case ncGroupPerms:
+			u.layoutGroupPermsPage(pg)
 		case ncList:
 			u.layoutNewListPage(pg)
 		case ncListChats:
 			u.layoutListChatsPage(pg)
+		case ncPhone:
+			u.layoutPhonePage(pg)
+		case ncCommIntro:
+			u.layoutCommunityIntro(pg)
+		case ncCommForm:
+			u.layoutCommunityForm(pg)
+		case ncStarred:
+			u.layoutStarredPanel(pg)
+		case ncChanForm:
+			u.layoutChannelForm(pg)
 		}
 		cl.Pop()
 		done()
@@ -582,8 +703,8 @@ func (u *UI) layoutNewChat(gtx C) {
 // newChatCovers reports whether a page of the panel hides the chat list.
 func (u *UI) newChatCovers() bool {
 	nc := &u.newChat
-	for s := ncChat; s <= ncListChats; s++ {
-		if nc.in[s].v == 1 && s >= nc.base && s <= nc.step {
+	for s := ncChat; s <= ncLast; s++ {
+		if nc.in[s].v == 1 && nc.shows(s) {
 			return true
 		}
 	}
@@ -604,6 +725,36 @@ func (u *UI) ncHeader(gtx C, title string) D {
 	})
 }
 
+// ncHeaderBtn is ncHeader with a button at its end, drawn by glyph.
+func (u *UI) ncHeaderBtn(gtx C, title, key string, glyph func(gtx C, px int, col color.NRGBA)) D {
+	p := u.pal
+	b := u.btn(key)
+	return vcenter(gtx, gtx.Dp(68), func(gtx C) D {
+		return layout.Inset{Left: 10, Right: 16}.Layout(gtx, func(gtx C) D {
+			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+				layout.Rigid(func(gtx C) D { return u.iconButton(gtx, u.btn("nc:back"), icBack, 40, 24, p.Icon) }),
+				layout.Rigid(layout.Spacer{Width: 10}.Layout),
+				layout.Flexed(1, u.label(19, title, p.Text, labelOpts{weight: font.SemiBold, maxLines: 1}).Layout),
+				layout.Rigid(func(gtx C) D {
+					{
+						sz := gtx.Dp(40)
+						return clickable(gtx, b, func(gtx C) D {
+							if h := u.hover(gtx, b); h > 0 {
+								fillCircle(gtx, image.Pt(sz/2, sz/2), sz/2, faded(p.Hover, h))
+							}
+							g := gtx.Dp(24)
+							t := op.Offset(image.Pt((sz-g)/2, (sz-g)/2)).Push(gtx.Ops)
+							glyph(gtx, g, p.Icon)
+							t.Pop()
+							return D{Size: image.Pt(sz, sz)}
+						})
+					}
+				}),
+			)
+		})
+	})
+}
+
 // ncSearch is the search box under a page's header.
 func (u *UI) ncSearch(gtx C, ed *widget.Editor, hint string) D {
 	return layout.Inset{Left: 23, Right: 23, Bottom: 11}.Layout(gtx, func(gtx C) D {
@@ -613,11 +764,24 @@ func (u *UI) ncSearch(gtx C, ed *widget.Editor, hint string) D {
 
 // ncRow is a row of the panel: a 49dp picture, a title and a subtitle.
 func (u *UI) ncRow(gtx C, c *widget.Clickable, pic layout.Widget, title, sub string) D {
+	return u.ncRowW(gtx, c, pic, u.label(17, title, u.pal.Text, labelOpts{maxLines: 1}).Layout, sub)
+}
+
+// ncRowW is ncRow with the title drawn by title.
+func (u *UI) ncRowW(gtx C, c *widget.Clickable, pic layout.Widget, title layout.Widget, sub string) D {
+	return u.ncRowSel(gtx, c, pic, title, sub, false)
+}
+
+// ncRowSel is ncRowW, shaded green while on (a picked member).
+func (u *UI) ncRowSel(gtx C, c *widget.Clickable, pic layout.Widget, title layout.Widget, sub string, on bool) D {
 	p := u.pal
 	return layout.Inset{Left: 13, Right: 18}.Layout(gtx, func(gtx C) D {
 		return clickable(gtx, c, func(gtx C) D {
 			gtx.Constraints.Min.X = gtx.Constraints.Max.X
 			bg := mix(p.Panel, p.Hover, u.hover(gtx, c))
+			if on {
+				bg = mix(mix(p.Panel, p.Green, 0.18), p.Text, 0.04*u.hover(gtx, c))
+			}
 			return background(gtx, bg, 10, func(gtx C) D {
 				return vcenter(gtx, gtx.Dp(72), func(gtx C) D {
 					return layout.Inset{Left: 11, Right: 14}.Layout(gtx, func(gtx C) D {
@@ -626,10 +790,10 @@ func (u *UI) ncRow(gtx C, c *widget.Clickable, pic layout.Widget, title, sub str
 							layout.Rigid(layout.Spacer{Width: 15}.Layout),
 							layout.Flexed(1, func(gtx C) D {
 								if sub == "" {
-									return u.label(17, title, p.Text, labelOpts{maxLines: 1}).Layout(gtx)
+									return title(gtx)
 								}
 								return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-									layout.Rigid(u.label(17, title, p.Text, labelOpts{maxLines: 1}).Layout),
+									layout.Rigid(title),
 									layout.Rigid(layout.Spacer{Height: 2}.Layout),
 									layout.Rigid(u.label(14.5, sub, p.TextSecondary, labelOpts{maxLines: 1}).Layout),
 								)
@@ -685,6 +849,10 @@ func (u *UI) layoutNewChatPage(gtx C) D {
 			return layout.Inset{Top: 4}.Layout(gtx, func(gtx C) D {
 				return u.ncRow(gtx, u.btn("nc:group"), u.greenCircle(icGroupAdd), "New group", "")
 			})
+		}, func(gtx C) D {
+			return u.ncRow(gtx, u.btn("nc:contact"), u.greenCircle(icPersonAdd), "New contact", "")
+		}, func(gtx C) D {
+			return u.ncRow(gtx, u.btn("nc:community"), u.greenCircle(icGroups), "New community", "")
 		})
 		for _, c := range u.chats {
 			if c.Self {
@@ -709,8 +877,8 @@ func (u *UI) layoutNewChatPage(gtx C) D {
 		}
 	}
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-		layout.Rigid(func(gtx C) D { return u.ncHeader(gtx, "New chat") }),
-		layout.Rigid(func(gtx C) D { return u.ncSearch(gtx, &nc.search, "Search name or number") }),
+		layout.Rigid(func(gtx C) D { return u.ncHeaderBtn(gtx, "New chat", "nc:dial", dialpadGlyph) }),
+		layout.Rigid(func(gtx C) D { return u.ncSearch(gtx, &nc.search, "Search name, number or @username") }),
 		layout.Flexed(1, func(gtx C) D {
 			return u.scrollList(gtx, &nc.list, len(rows)+len(contacts), func(gtx C, i int) D {
 				if i < len(rows) {
@@ -721,29 +889,36 @@ func (u *UI) layoutNewChatPage(gtx C) D {
 					return u.contactHeading(gtx, r.heading)
 				}
 				c := r.contact
-				return u.ncRow(gtx, u.btn("nc:c:"+c.ID), u.contactPic(c), c.Name, c.Phone)
+				// WhatsApp shows a contact's About under the name.
+				return u.ncRow(gtx, u.btn("nc:c:"+c.ID), u.contactPic(c), c.Name, c.About)
 			})
 		}),
 	)
 }
 
-// layoutMembersPage is Add group members: the picked members as chips
-// above a search field, the other contacts below, and a green arrow.
+// layoutMembersPage is Add group members: the picked members as chips,
+// a search field under them, every contact below with the picked ones
+// highlighted, and a green Next pill, like WhatsApp's.
 func (u *UI) layoutMembersPage(gtx C) D {
 	nc := &u.newChat
-	p := u.pal
 	q := trimSpace(nc.members.Text())
-	contacts := u.matchContacts(q, true)
+	contacts := u.matchContacts(q, false)
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(func(gtx C) D { return u.ncHeader(gtx, "Add group members") }),
 		layout.Rigid(func(gtx C) D {
-			return layout.Inset{Left: 29, Right: 29, Bottom: 8}.Layout(gtx, func(gtx C) D {
-				return u.memberChips(gtx)
+			if len(nc.picked) == 0 {
+				return D{}
+			}
+			return layout.Inset{Left: 25, Right: 25, Bottom: 10}.Layout(gtx, u.memberChips)
+		}),
+		layout.Rigid(func(gtx C) D {
+			return layout.Inset{Left: 23, Right: 23, Bottom: 11}.Layout(gtx, func(gtx C) D {
+				return u.searchFieldClear(gtx, &nc.members, "Search name or number", "nc:mclear")
 			})
 		}),
 		layout.Flexed(1, func(gtx C) D {
 			if len(contacts) == 0 {
-				msg := "No contacts left to add"
+				msg := "No contacts to add"
 				if q != "" {
 					msg = "No results found for '" + q + "'"
 				}
@@ -755,31 +930,48 @@ func (u *UI) layoutMembersPage(gtx C) D {
 					return u.contactHeading(gtx, rows[i].heading)
 				}
 				c := rows[i].contact
-				return u.ncRow(gtx, u.btn("nc:m:"+c.ID), u.contactPic(c), c.Name, c.Phone)
+				on := nc.pickedAt(c.ID) >= 0
+				pic := u.contactPic(c)
+				if on {
+					pic = u.pickedPic(pic)
+				}
+				return u.ncRowSel(gtx, u.btn("nc:m:"+c.ID), pic, u.label(17, c.Name, u.pal.Text, labelOpts{maxLines: 1}).Layout, c.About, on)
 			})
 		}),
 		layout.Rigid(func(gtx C) D {
-			return u.ncButton(gtx, "nc:next", &nc.nextIn, icNext, len(nc.picked) > 0, false, p.Panel)
+			return layout.Inset{Left: 30, Right: 30, Top: 14, Bottom: 28}.Layout(gtx, func(gtx C) D {
+				return u.wideButton(gtx, "nc:next", "Next", len(nc.picked) == 0)
+			})
 		}),
 	)
 }
 
-// memberChips lays the picked members out as chips that wrap, followed by
-// the search field, with a line under them like WhatsApp's.
+// pickedPic is a picture with a green check badge at its lower right.
+func (u *UI) pickedPic(pic layout.Widget) layout.Widget {
+	return func(gtx C) D {
+		p := u.pal
+		d := pic(gtx)
+		b := gtx.Dp(18)
+		c := image.Pt(d.Size.X-b/2+gtx.Dp(1), d.Size.Y-b/2+gtx.Dp(1))
+		fillCircle(gtx, c, b/2+gtx.Dp(2), mix(p.Panel, p.Green, 0.18))
+		fillCircle(gtx, c, b/2, p.Green)
+		tk := record(gtx, iconW(icTick, 13, p.OnGreen))
+		tk.at(gtx, c.X-tk.size.X/2, c.Y-tk.size.Y/2)
+		return d
+	}
+}
+
+// memberChips lays the picked members out as chips that wrap.
 func (u *UI) memberChips(gtx C) D {
 	nc := &u.newChat
-	p := u.pal
 	w := gtx.Constraints.Max.X
 	gap, rowGap := gtx.Dp(6), gtx.Dp(8)
 	cgtx := gtx
 	cgtx.Constraints = layout.Constraints{Max: image.Pt(w, gtx.Constraints.Max.Y)}
-	var parts []part
+	x, y, lineH := 0, 0, 0
 	for _, c := range nc.picked {
 		c := c
-		parts = append(parts, record(cgtx, func(gtx C) D { return u.memberChip(gtx, c) }))
-	}
-	x, y, lineH := 0, 0, 0
-	for _, pt := range parts {
+		pt := record(cgtx, func(gtx C) D { return u.memberChip(gtx, c) })
 		if x > 0 && x+pt.size.X > w {
 			x, y, lineH = 0, y+lineH+rowGap, 0
 		}
@@ -787,49 +979,21 @@ func (u *UI) memberChips(gtx C) D {
 		x += pt.size.X + gap
 		lineH = max(lineH, pt.size.Y)
 	}
-	// The search field takes the rest of the last line, or a line of its own.
-	if x > 0 && w-x < gtx.Dp(140) {
-		x, y, lineH = 0, y+lineH+rowGap, 0
-	}
-	hint := "Search name or number"
-	if len(nc.picked) > 0 {
-		hint = ""
-	}
-	sgtx := gtx
-	sgtx.Constraints = layout.Constraints{Min: image.Pt(w-x, 0), Max: image.Pt(w-x, gtx.Constraints.Max.Y)}
-	ed := record(sgtx, func(gtx C) D {
-		return layout.Inset{Top: 8, Bottom: 8}.Layout(gtx, func(gtx C) D {
-			e := u.editor(&nc.members, hint)
-			e.TextSize = 15.5
-			e.Color = p.Text
-			e.HintColor = p.TextSecondary
-			return e.Layout(gtx)
-		})
-	})
-	edY := y
-	if lineH > ed.size.Y {
-		edY += (lineH - ed.size.Y) / 2
-	}
-	ed.at(gtx, x, edY)
-	h := max(y+lineH, edY+ed.size.Y) + gtx.Dp(6)
-	line, col := max(1, gtx.Dp(1)), p.Divider
-	if gtx.Focused(&nc.members) {
-		line, col = gtx.Dp(2), p.Green
-	}
-	fillRect(gtx, image.Rect(0, h-line, w, h), col)
-	return D{Size: image.Pt(w, h)}
+	return D{Size: image.Pt(w, y+lineH)}
 }
 
 // memberChip is a picked member: picture, name and a cross to unpick.
 func (u *UI) memberChip(gtx C, c model.Contact) D {
 	p := u.pal
-	h := gtx.Dp(28)
-	name := record(gtx, u.label(14.5, c.Name, p.Text, labelOpts{maxLines: 1}).Layout)
+	h := gtx.Dp(36)
+	name := record(gtx, u.label(15, c.Name, p.Text, labelOpts{maxLines: 1}).Layout)
 	maxName := gtx.Constraints.Max.X - h - gtx.Dp(8+28)
 	nameW := min(name.size.X, max(0, maxName))
 	w := h + gtx.Dp(8) + nameW + gtx.Dp(4+24+2)
-	fillRRect(gtx, image.Rect(0, 0, w, h), h/2, p.Chip)
+	fillRRect(gtx, image.Rect(0, 0, w, h), h/2, mix(p.Panel, p.Text, 0.05))
+	at := op.Offset(image.Pt(gtx.Dp(4), gtx.Dp(4))).Push(gtx.Ops)
 	u.avatar(gtx, c.ID, c.Name, false, 28)
+	at.Pop()
 	cl := clip.Rect{Max: image.Pt(h+gtx.Dp(8)+nameW, h)}.Push(gtx.Ops)
 	name.at(gtx, h+gtx.Dp(8), (h-name.size.Y)/2)
 	cl.Pop()
@@ -879,57 +1043,72 @@ func (u *UI) layoutNewGroupPage(gtx C) D {
 	if nc.disappearing > 0 {
 		timer = durationLabel(nc.disappearing)
 	}
-	members := itoa(len(nc.picked)) + " members"
-	if len(nc.picked) == 1 {
-		members = "1 member"
-	}
+	chevron := func(gtx C) D { return layout.Inset{Right: 6}.Layout(gtx, iconW(icChevronRight, 22, p.TextSecondary)) }
+	g := settingsGeom
+	g.textLeft = 16
 	rows := []layout.Widget{
 		func(gtx C) D {
-			return layout.Inset{Top: 28, Bottom: 28}.Layout(gtx, func(gtx C) D {
+			return layout.Inset{Top: 36, Bottom: 52}.Layout(gtx, func(gtx C) D {
 				gtx.Constraints.Min.X = gtx.Constraints.Max.X
 				return layout.N.Layout(gtx, u.groupPhotoButton)
 			})
 		},
+		func(gtx C) D { return u.emojiField(gtx, "nc:gemoji", &nc.name, "Group subject (optional)") },
+		func(gtx C) D { return layout.Spacer{Height: 64}.Layout(gtx) },
 		func(gtx C) D {
-			return layout.Inset{Left: 6, Right: 6}.Layout(gtx, func(gtx C) D {
-				return u.pollField(gtx, &nc.name, "Group name")
-			})
+			return u.layoutListItem(gtx, u.btn("nc:timer"), listItem{title: "Disappearing messages", sub: timer, trailing: chevron}, g)
 		},
 		func(gtx C) D {
-			n := len([]rune(nc.name.Text()))
-			return layout.Inset{Left: 30, Right: 30, Top: 6}.Layout(gtx, func(gtx C) D {
-				gtx.Constraints.Min.X = gtx.Constraints.Max.X
-				return u.label(13, itoa(groupNameMax-n), p.TextSecondary, labelOpts{align: text.End, maxLines: 1}).Layout(gtx)
-			})
-		},
-		func(gtx C) D { return layout.Spacer{Height: 18}.Layout(gtx) },
-		func(gtx C) D {
-			return u.layoutListItem(gtx, u.btn("nc:timer"),
-				listItem{glyph: disappearingIcon, title: "Disappearing messages", sub: timer}, settingsGeom)
+			return u.layoutListItem(gtx, u.btn("nc:perms"), listItem{title: "Group permissions", trailing: chevron}, g)
 		},
 		func(gtx C) D {
-			return u.sectionLabel(gtx, members, layout.Inset{Left: 32, Right: 29, Top: 18, Bottom: 8}, labelOpts{})
+			// WhatsApp's ✓ sits under the rows and is always there: the
+			// subject is optional.
+			return u.ncButton(gtx, "nc:create", &nc.createIn, icTick, true, nc.creating, p.Panel)
 		},
-	}
-	for _, c := range nc.picked {
-		c := c
-		rows = append(rows, func(gtx C) D {
-			return layout.Inset{Left: 30, Right: 29, Top: 6, Bottom: 6}.Layout(gtx, func(gtx C) D {
-				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-					layout.Rigid(func(gtx C) D { return u.avatar(gtx, c.ID, c.Name, false, 36) }),
-					layout.Rigid(layout.Spacer{Width: 14}.Layout),
-					layout.Flexed(1, u.label(15.5, c.Name, p.Text, labelOpts{maxLines: 1}).Layout),
-				)
-			})
-		})
 	}
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(func(gtx C) D { return u.ncHeader(gtx, "New group") }),
 		layout.Flexed(1, func(gtx C) D {
 			return u.scrollList(gtx, &nc.glist, len(rows), func(gtx C, i int) D { return rows[i](gtx) })
 		}),
-		layout.Rigid(func(gtx C) D {
-			return u.ncButton(gtx, "nc:create", &nc.createIn, icTick, trimSpace(nc.name.Text()) != "", nc.creating, p.Panel)
+	)
+}
+
+// layoutGroupPermsPage is a new group's Group permissions.
+func (u *UI) layoutGroupPermsPage(gtx C) D {
+	nc := &u.newChat
+	pm := &nc.perms
+	row := func(key string, ic *icon.Icon, title, sub string, on *bool, inverted bool) layout.Widget {
+		return func(gtx C) D {
+			b := u.btn("ngperm:" + key)
+			if b.Clicked(gtx) {
+				*on = !*on
+			}
+			v := *on
+			if inverted {
+				v = !v
+			}
+			g := infoGeom
+			g.subHeight, g.padRight = 72, 0
+			return u.layoutListItem(gtx, b, listItem{ic: ic, title: title, sub: sub,
+				trailing: u.infoSwitch("ngperm:"+key, v)}, g)
+		}
+	}
+	rows := []layout.Widget{
+		u.infoSection("Members can:", false),
+		row("edit", icEdit, "Edit group settings",
+			"This includes the name, icon, description, disappearing message timer, and the ability to pin, keep or unkeep messages.", &pm.locked, true),
+		row("send", icChats, "Send new messages", "", &pm.announce, true),
+		row("addmembers", icPersonAdd, "Add other members", "", &pm.adminsAdd, true),
+		u.infoSection("Admins can:", false),
+		row("approve", icPersonAddFill, "Approve new members",
+			"When turned on, admins must approve anyone who wants to join this group.", &pm.approval, false),
+	}
+	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+		layout.Rigid(func(gtx C) D { return u.ncHeader(gtx, "Group permissions") }),
+		layout.Flexed(1, func(gtx C) D {
+			return u.scrollList(gtx, &nc.plist, len(rows), func(gtx C, i int) D { return rows[i](gtx) })
 		}),
 	)
 }
@@ -940,7 +1119,7 @@ func (u *UI) groupPhotoButton(gtx C) D {
 	nc := &u.newChat
 	p := u.pal
 	c := u.btn("nc:photo")
-	px := gtx.Dp(156)
+	px := gtx.Dp(150)
 	return clickable(gtx, c, func(gtx C) D {
 		r := image.Rect(0, 0, px, px)
 		if nc.photo != nil {
@@ -954,14 +1133,14 @@ func (u *UI) groupPhotoButton(gtx C) D {
 				return D{Size: r.Size()}
 			}
 		}
-		fillCircle(gtx, image.Pt(px/2, px/2), px/2, mix(p.UserAvatar, p.Text, 0.06*u.hover(gtx, c)))
+		fillCircle(gtx, image.Pt(px/2, px/2), px/2, mix(p.Panel, p.Text, 0.03+0.05*u.hover(gtx, c)))
 		inner := record(gtx, func(gtx C) D {
 			gtx.Constraints = layout.Constraints{Max: image.Pt(px-gtx.Dp(24), px)}
 			return layout.Flex{Axis: layout.Vertical, Alignment: layout.Middle}.Layout(gtx,
-				layout.Rigid(iconW(icAddPhoto, 32, p.UserAvatarIcon)),
-				layout.Rigid(layout.Spacer{Height: 8}.Layout),
+				layout.Rigid(iconW(icAddPhoto, 28, p.Text)),
+				layout.Rigid(layout.Spacer{Height: 6}.Layout),
 				layout.Rigid(func(gtx C) D {
-					l := u.label(12.5, "ADD GROUP ICON", p.UserAvatarIcon, labelOpts{weight: font.Medium, align: text.Middle})
+					l := u.label(14.5, "Add group icon", p.Text, labelOpts{align: text.Middle})
 					l.MaxLines = 2
 					return l.Layout(gtx)
 				}),

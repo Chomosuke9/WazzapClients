@@ -12,10 +12,10 @@ import (
 	"github.com/chomosuke9/wazzapclients/internal/model"
 )
 
-// Editing a message happens in the composer, like replying: a bar above
-// it shows the message, the composer holds its text, and the send button
-// becomes a check. Enter saves; Esc or the bar's X gives the composer back
-// the draft it had.
+// Editing a message happens in the composer's editor, drawn in the Edit
+// message window (editmodal.go) over the chat, as WhatsApp Web has it: the
+// message above, its text below with a check. Enter saves; Esc or the X
+// gives the composer back the draft it had.
 
 // msgEdit is the message being edited and the draft it put aside.
 type msgEdit struct {
@@ -41,6 +41,8 @@ func (u *UI) startEdit(m *model.Message) {
 	}
 	setComposer(&c.composer, text)
 	u.requestFocus(&c.composer)
+	// As WhatsApp Web does, it's edited in a window over the chat.
+	u.dialog = dialogState{kind: dialogEditMsg}
 }
 
 // finishEdit saves the edit, if the text changed.
@@ -71,6 +73,9 @@ func (u *UI) endEdit() {
 	c.edit = msgEdit{}
 	setComposer(&c.composer, e.draft)
 	c.mentions, c.reply = e.mentions, e.reply
+	if u.dialog.kind == dialogEditMsg && u.dialog.isOpen() {
+		u.closeDialog()
+	}
 }
 
 // setComposer replaces an editor's text, with the caret at its end.

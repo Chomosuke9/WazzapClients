@@ -10,7 +10,9 @@ import (
 	"gioui.org/font"
 	"gioui.org/layout"
 	"gioui.org/op/paint"
+	"gioui.org/text"
 	"gioui.org/unit"
+	"gioui.org/widget"
 
 	"github.com/chomosuke9/wazzapclients/internal/model"
 	"github.com/chomosuke9/wazzapclients/internal/ui/icon"
@@ -35,6 +37,9 @@ const (
 	infoMentioned   = "mentioned"   // whom a message's @admin or custom mention notifies
 	infoTranscripts = "transcripts" // the chat's transcript language (transcripts.go)
 	infoReactions   = "reactions"   // a group's default reactions
+	infoLink        = "link"        // Invite to group via link
+	infoNotif       = "notif"       // a group's Notifications
+	infoMembers     = "members"     // Manage members: all of them, with a search
 )
 
 // openInfoSub shows one of the panel's pages.
@@ -46,7 +51,9 @@ func (u *UI) openInfoSub(sub string) {
 	u.info.list.Position = layout.Position{}
 	switch sub {
 	case infoStarred:
-		u.info.starred.start(u.backend, model.GalleryQuery{Kind: model.GalleryStarred, ChatID: u.info.chatID, Limit: 50})
+		u.info.starQuery.SingleLine = true
+		u.info.starQuery.SetText("")
+		u.loadInfoStarred()
 	case infoGallery:
 		u.openInfoGallery()
 	case infoAdmins:
@@ -55,7 +62,31 @@ func (u *UI) openInfoSub(sub string) {
 		u.info.changes = u.backend.MemberChanges(u.info.chatID)
 	case infoReactions:
 		u.info.reactions = reactionEdit{slot: -1}
+	case infoMembers:
+		u.info.manageQuery.SetText("")
+		u.info.manageQuery.SingleLine = true
 	}
+}
+
+// manageMemberRows is Manage members: a search, then the members that
+// match, each opening its actions as in the panel's list.
+func (u *UI) manageMemberRows(info *model.ChatInfo) []layout.Widget {
+	p := u.pal
+	rows := []layout.Widget{func(gtx C) D {
+		return layout.Inset{Left: 20, Right: 20, Top: 12, Bottom: 8}.Layout(gtx, func(gtx C) D {
+			return u.searchField(gtx, &u.info.manageQuery, "Search members")
+		})
+	}}
+	members := filterMembers(info.Members, u.info.manageQuery.Text())
+	if len(members) == 0 {
+		rows = append(rows, func(gtx C) D {
+			return layout.Inset{Left: infoPadX, Top: 14, Bottom: 14}.Layout(gtx, u.label(15, "No members found", p.TextSecondary).Layout)
+		})
+	}
+	for _, m := range members {
+		rows = append(rows, func(gtx C) D { return u.infoMember(gtx, m) })
+	}
+	return rows
 }
 
 // closeInfoSub returns to the panel's main page, or from Edit group admins
@@ -95,6 +126,12 @@ func infoSubTitle(sub string) string {
 		return "Chat transcript language"
 	case infoReactions:
 		return "Group reactions"
+	case infoLink:
+		return "Invite to group via link"
+	case infoNotif:
+		return "Notifications"
+	case infoMembers:
+		return "Manage members"
 	}
 	return ""
 }
@@ -122,6 +159,12 @@ func (u *UI) infoSubRows(gtx C, c *model.Chat, info *model.ChatInfo) []layout.Wi
 		return u.transcriptLangRows(gtx, c)
 	case infoReactions:
 		return u.groupReactionRows(gtx, c)
+	case infoLink:
+		return u.inviteLinkRows(gtx, c, info)
+	case infoNotif:
+		return u.notifRows(gtx, c)
+	case infoMembers:
+		return u.manageMemberRows(info)
 	}
 	return nil
 }
@@ -165,8 +208,10 @@ func (g *galleryList) loaded(e model.GalleryEvent) bool {
 
 // galleryLoaded hands a page to the list that asked for it.
 func (u *UI) galleryLoaded(e model.GalleryEvent) {
-	if !u.gallery.list.loaded(e) && !u.info.gallery.list.loaded(e) {
-		u.info.starred.loaded(e)
+	switch {
+	case u.gallery.list.loaded(e), u.info.gallery.list.loaded(e), u.info.starred.loaded(e):
+	case u.newChat.starred.loaded(e):
+		u.starredPageLoaded()
 	}
 }
 
@@ -175,18 +220,51 @@ func (u *UI) galleryLoaded(e model.GalleryEvent) {
 func (u *UI) starredRows(gtx C) []layout.Widget {
 	p := u.pal
 	s := &u.info.starred
-	if len(s.msgs) == 0 {
-		txt := "No starred messages"
-		if s.loading {
-			txt = "Loading…"
-		}
-		return []layout.Widget{func(gtx C) D {
-			return layout.Inset{Left: infoPadX, Right: 24, Top: 40}.Layout(gtx, func(gtx C) D {
-				return layout.N.Layout(gtx, u.label(15, txt, p.TextSecondary).Layout)
-			})
-		}}
+	if q := trimSpace(u.info.starQuery.Text()); q != u.info.starRan {
+		u.loadInfoStarred() // the search changed
 	}
-	var rows []layout.Widget
+	rows := []layout.Widget{func(gtx C) D {
+		return layout.Inset{Left: 20, Right: 20, Top: 8, Bottom: 8}.Layout(gtx, func(gtx C) D {
+			return u.searchField(gtx, &u.info.starQuery, "Search")
+		})
+	}}
+	if len(s.msgs) == 0 {
+		switch {
+		case s.loading:
+			rows = append(rows, func(gtx C) D {
+				return layout.Inset{Left: infoPadX, Right: 24, Top: 40}.Layout(gtx, u.label(15, "Loading…", p.TextSecondary).Layout)
+			})
+		case u.info.starRan != "":
+			rows = append(rows, func(gtx C) D {
+				return layout.Inset{Left: infoPadX, Right: 24, Top: 40}.Layout(gtx, func(gtx C) D {
+					gtx.Constraints.Min.X = gtx.Constraints.Max.X
+					return layout.N.Layout(gtx, u.label(15, "No results found for '"+u.info.starRan+"'", p.TextSecondary, labelOpts{maxLines: 2}).Layout)
+				})
+			})
+		default:
+			// WhatsApp's empty state: the green star, centred in the panel.
+			rows = append(rows, func(gtx C) D {
+				h := max(u.winHeight-gtx.Dp(200), gtx.Dp(320)) // a list row has no height to fill
+				gtx.Constraints = layout.Exact(image.Pt(gtx.Constraints.Max.X, h))
+				return layout.Center.Layout(gtx, func(gtx C) D {
+					return layout.Inset{Left: 24, Right: 24}.Layout(gtx, func(gtx C) D {
+						return layout.Flex{Axis: layout.Vertical, Alignment: layout.Middle}.Layout(gtx,
+							layout.Rigid(u.starGlyph),
+							layout.Rigid(layout.Spacer{Height: 32}.Layout),
+							layout.Rigid(u.label(21, "No starred messages", p.Text, labelOpts{align: text.Middle, maxLines: 1}).Layout),
+							layout.Rigid(layout.Spacer{Height: 12}.Layout),
+							layout.Rigid(func(gtx C) D {
+								l := u.label(14.5, "Use WhatsApp on your phone to see older chats and messages.", p.TextSecondary, labelOpts{align: text.Middle})
+								l.MaxLines = 0
+								return l.Layout(gtx)
+							}),
+						)
+					})
+				})
+			})
+		}
+		return rows
+	}
 	for i, m := range s.msgs {
 		if i == len(s.msgs)-1 {
 			s.next(u.backend) // the last row is in the list: load more
@@ -194,6 +272,13 @@ func (u *UI) starredRows(gtx C) []layout.Widget {
 		rows = append(rows, func(gtx C) D { return u.starredRow(gtx, m, false) })
 	}
 	return rows
+}
+
+// loadInfoStarred asks for the chat's starred messages that match the
+// search.
+func (u *UI) loadInfoStarred() {
+	u.info.starRan = trimSpace(u.info.starQuery.Text())
+	u.info.starred.start(u.backend, model.GalleryQuery{Kind: model.GalleryStarred, ChatID: u.info.chatID, Text: u.info.starRan, Limit: 50})
 }
 
 // starredRow is a starred message: who sent it, and the message in a
@@ -316,6 +401,7 @@ func (u *UI) permRows(gtx C, c *model.Chat, info *model.ChatInfo) []layout.Widge
 		u.permRow(id, "approve", icPersonAddFill, "Approve new members",
 			"When turned on, admins must approve anyone who wants to join this group.",
 			info.Approval, set(model.GroupApproval, !info.Approval)),
+		func(gtx C) D { return layout.Inset{Left: 56}.Layout(gtx, u.learnMore("perm:learn", 0, 8)) },
 		u.infoSection("Group admins", false),
 		u.infoItem("admins", listItem{ic: icGroupAdmins, title: "Edit group admins", sub: adminNames(info)}),
 	)
@@ -454,13 +540,17 @@ func (u *UI) saveAdmins(id string) {
 func (u *UI) timerRows(gtx C, c *model.Chat, info *model.ChatInfo) []layout.Widget {
 	p := u.pal
 	who := "Anyone in the chat can change this setting."
-	if info.IsGroup && info.Locked {
-		who = "Only group admins can change this setting."
+	if info.IsGroup {
+		// WhatsApp's words for every group: its admins decide (Group
+		// permissions) who may change it.
+		who = "Group admins control who can change this setting."
 	}
 	rows := []layout.Widget{
+		u.infoArt(u.timerArt),
 		u.infoSection("Make messages in this chat disappear", false),
 		u.infoText("For more privacy and storage, all new messages will disappear from this chat for everyone "+
-			"after the selected duration, except when kept. "+who, p.TextSecondary, 14, 0, 14, infoPadX),
+			"after the selected duration, except when kept. "+who, p.TextSecondary, 14, 0, 0, infoPadX),
+		u.learnMore("info:timer:learn", 4, 14),
 	}
 	id := c.ID
 	for _, t := range timerChoices {
@@ -473,9 +563,6 @@ func (u *UI) timerRows(gtx C, c *model.Chat, info *model.ChatInfo) []layout.Widg
 			return u.layoutListItem(gtx, b, listItem{title: t.label,
 				glyph: func(gtx C, _ color.NRGBA) D { return u.radio(gtx, on) }}, infoGeom)
 		})
-	}
-	if info.IsGroup {
-		return rows // the default timer is for one-to-one chats
 	}
 	link := u.btn("info:timer:default")
 	if link.Clicked(gtx) {
@@ -520,8 +607,10 @@ func (u *UI) restrictedRows(info *model.ChatInfo) []layout.Widget {
 		}
 	}
 	return []layout.Widget{
+		u.infoArt(u.restrictedArt),
 		para("Limit what people in this chat can do with the messages", p.Text, 17, 10, 10),
-		para("For your most sensitive chats, you can turn off some standard WhatsApp features.", p.TextSecondary, 14, 0, 14),
+		para("For your most sensitive chats, you can turn off some standard WhatsApp features.", p.TextSecondary, 14, 0, 0),
+		u.learnMore("info:restricted:learn", 4, 14),
 		u.infoDivider(0, 14),
 		func(gtx C) D {
 			return layout.Inset{Left: infoPadX, Right: 30, Bottom: 16}.Layout(gtx, func(gtx C) D {
@@ -549,6 +638,9 @@ func (u *UI) restrictedRows(info *model.ChatInfo) []layout.Widget {
 		point(icRobot, "Can't use Meta AI features in this chat"),
 		point(icDevices, "Can't use linked devices for this chat. This helps to prevent people in the chat from using "+
 			"unofficial clients or AI agents to access it."),
+		func(gtx C) D {
+			return layout.Inset{Left: 44}.Layout(gtx, u.learnMore("info:restricted:learn2", 0, 6))
+		},
 		u.infoSection("Our privacy promise", false),
 		para("Whether or not you turn on these restrictions, the messages and calls in this chat are protected with "+
 			"end-to-end encryption.", p.TextSecondary, 14, 0, 24),
@@ -568,15 +660,129 @@ func (u *UI) infoPara(txt string, col color.NRGBA, size unit.Sp) layout.Widget {
 }
 
 // changeRows lists who joined, left or changed role.
+// notifRows is a group's Notifications page, like WhatsApp's: Muted (on
+// asks for how long) and Mute @all mentions.
+func (u *UI) notifRows(gtx C, c *model.Chat) []layout.Widget {
+	if ch := u.chatByID(c.ID); ch != nil {
+		c = ch
+	}
+	if u.btn("info:notif:muted").Clicked(gtx) {
+		if c.Muted {
+			u.backend.SetMuted(c.ID, false, 0)
+		} else {
+			u.openMuteMenu(c)
+		}
+	}
+	if u.btn("info:notif:all").Clicked(gtx) {
+		u.backend.SetMuteAll(c.ID, !c.MuteAll)
+	}
+	sub := ""
+	switch {
+	case c.Muted && c.MuteUntil.IsZero():
+		sub = "Always"
+	case c.Muted:
+		sub = "Until " + shortDate(c.MuteUntil) + " " + c.MuteUntil.Format("15:04")
+	}
+	return []layout.Widget{
+		func(gtx C) D {
+			return u.sectionLabel(gtx, "Messages", layout.Inset{Left: infoPadX, Right: 24, Top: 16, Bottom: 8}, labelOpts{})
+		},
+		func(gtx C) D {
+			return u.layoutListItem(gtx, u.btn("info:notif:muted"), listItem{title: "Muted", sub: sub,
+				trailing: u.infoSwitch("notif:muted:"+c.ID, c.Muted)}, infoGeom)
+		},
+		func(gtx C) D {
+			return u.layoutListItem(gtx, u.btn("info:notif:all"), listItem{title: "Mute @all mentions",
+				trailing: u.infoSwitch("notif:all:"+c.ID, c.MuteAll)}, infoGeom)
+		},
+	}
+}
+
+// inviteLinkRows is WhatsApp's "Invite to group via link" page: the group
+// with its link, whether joining needs an admin's approval, and the ways
+// to share or reset the link.
+func (u *UI) inviteLinkRows(gtx C, c *model.Chat, info *model.ChatInfo) []layout.Widget {
+	p := u.pal
+	id := c.ID
+	name := info.Name
+	if name == "" {
+		name = c.Name
+	}
+	l := u.link
+	linkText := l.link
+	switch {
+	case l.chatID != id || (l.link == "" && l.err == ""):
+		linkText = "Getting the link…"
+	case l.err != "":
+		linkText = l.err
+	}
+	ready := l.chatID == id && l.link != ""
+	approval := "Members do not need approval from an admin to join this group. "
+	if info.Approval {
+		approval = "Members need approval from an admin to join this group. "
+	}
+	if u.btn("info:link:perms").Clicked(gtx) {
+		u.openInfoSub(infoPerms)
+	}
+	link := func(run func(link string)) func() {
+		return func() {
+			if l := u.link; l.chatID == id && l.link != "" {
+				run(l.link)
+			}
+		}
+	}
+	return []layout.Widget{
+		func(gtx C) D {
+			return layout.Inset{Left: infoPadX, Right: 24, Top: 18, Bottom: 18}.Layout(gtx, func(gtx C) D {
+				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+					layout.Rigid(func(gtx C) D { return u.avatar(gtx, id, name, true, 56) }),
+					layout.Rigid(layout.Spacer{Width: 16}.Layout),
+					layout.Flexed(1, func(gtx C) D {
+						col := p.Green
+						if !ready {
+							col = p.TextSecondary
+						}
+						return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+							layout.Rigid(u.label(16, name, p.Text, labelOpts{maxLines: 1}).Layout),
+							layout.Rigid(layout.Spacer{Height: 2}.Layout),
+							layout.Rigid(u.infoPara(linkText, col, 14)))
+					}))
+			})
+		},
+		func(gtx C) D {
+			c := u.btn("info:link:perms")
+			return clickable(gtx, c, func(gtx C) D {
+				return layout.Inset{Left: infoPadX, Right: 24, Top: 8, Bottom: 16}.Layout(gtx, func(gtx C) D {
+					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+						layout.Rigid(iconW(icPersonCheck, 24, p.TextSecondary)),
+						layout.Rigid(layout.Spacer{Width: 20}.Layout),
+						layout.Flexed(1, func(gtx C) D {
+							f := font.Font{Typeface: u.th.Face}
+							return u.layoutSpansLH(gtx, []styledtext.SpanStyle{
+								{Font: f, Size: 14.5, Color: p.Text, Content: approval},
+								{Font: f, Size: 14.5, Color: p.Green, Content: "Edit in group permissions."},
+							}, nil, 20, nil, nil)
+						}))
+				})
+			})
+		},
+		u.infoDivider(0, 6),
+		u.infoRow("link:send", listItem{ic: icon.Chat, title: "Send link via WhatsApp"}, link(u.openShareText)),
+		u.infoRow("link:email", listItem{ic: icMail, title: "Invite via email"}, func() { u.inviteByEmail(id, name) }),
+		u.infoRow("link:copy", listItem{ic: icCopy, title: "Copy link"}, link(func(s string) {
+			u.pendingCopy = s
+			u.toast("Link copied")
+		})),
+		u.infoRow("link:reset", listItem{ic: icClear, title: "Reset link", danger: true}, func() { u.confirmResetLink(id) }),
+	}
+}
+
 func (u *UI) changeRows() []layout.Widget {
 	p := u.pal
 	if len(u.info.changes) == 0 {
 		return []layout.Widget{func(gtx C) D {
-			return layout.Inset{Left: infoPadX, Right: 24, Top: 40}.Layout(gtx, func(gtx C) D {
-				l := u.label(15, "No member changes yet. Changes show here from when this computer sees them.", p.TextSecondary)
-				l.MaxLines = 0
-				return l.Layout(gtx)
-			})
+			return u.emptyState(gtx, icGroup, "No member changes",
+				"See updates from the last 60 days like username changes or who has left or been removed.", 64)
 		}}
 	}
 	var rows []layout.Widget
@@ -626,7 +832,57 @@ func (u *UI) exportChat(id string) {
 		u.inform("Can't export chat", "Restricted chat is on in this chat, so nobody can export it.")
 		return
 	}
-	u.backend.ExportChat(id)
+	u.openExportDialog(id)
+}
+
+// openExportDialog asks for the date range, like WhatsApp: all messages
+// or the days between two dates.
+func (u *UI) openExportDialog(id string) {
+	d := &u.dialog
+	now := u.now()
+	from, to := &u.exportFrom, &u.exportTo
+	for _, ed := range []*widget.Editor{from, to} {
+		ed.SingleLine = true
+		ed.Submit = true
+	}
+	from.SetText(now.AddDate(0, -1, 0).Format("2006-01-02"))
+	to.SetText(now.Format("2006-01-02"))
+	dates := func() (time.Time, time.Time, bool) {
+		f, err1 := time.ParseInLocation("2006-01-02", trimSpace(from.Text()), time.Local)
+		t, err2 := time.ParseInLocation("2006-01-02", trimSpace(to.Text()), time.Local)
+		return f, t.AddDate(0, 0, 1).Add(-time.Nanosecond), err1 == nil && err2 == nil && !t.Before(f)
+	}
+	u.confirm("Export chat", "Date range",
+		dialogButton{label: "Export", primary: true,
+			ready: func() bool { _, _, ok := dates(); return d.choice == 0 || ok },
+			run: func() {
+				if d.choice == 0 {
+					u.backend.ExportChat(id, time.Time{}, time.Time{})
+					return
+				}
+				f, t, _ := dates()
+				u.backend.ExportChat(id, f, t)
+			}})
+	d.choices = []string{"All messages", "Custom date range"}
+	d.under = func(gtx C) D {
+		if d.choice != 1 {
+			return D{}
+		}
+		_, _, ok := dates()
+		line := func(label string, ed *widget.Editor) layout.FlexChild {
+			return layout.Flexed(1, func(gtx C) D {
+				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+					layout.Rigid(u.label(12.5, label, u.pal.TextSecondary).Layout),
+					layout.Rigid(func(gtx C) D { return u.pollLine(gtx, ed, "YYYY-MM-DD", !ok) }))
+			})
+		}
+		return layout.Inset{Left: 42, Top: 4}.Layout(gtx, func(gtx C) D {
+			return layout.Flex{}.Layout(gtx,
+				line("From", from),
+				layout.Rigid(layout.Spacer{Width: 16}.Layout),
+				line("To", to))
+		})
+	}
 }
 
 func onOff(on bool) string {
@@ -656,9 +912,7 @@ func (u *UI) infoChatActions(gtx C, c *model.Chat, info *model.ChatInfo) {
 		u.openInfoSub(infoGallery)
 	}
 	if info.IsGroup && clicked("notif") { // a contact's has a switch instead
-		if ch := u.chatByID(c.ID); ch != nil {
-			u.openMuteMenu(ch)
-		}
+		u.openInfoSub(infoNotif)
 	}
 	if clicked("starred") {
 		u.openInfoSub(infoStarred)

@@ -106,8 +106,8 @@ func TestSubmenuPointer(t *testing.T) {
 		st.frame()
 	}
 	// The rows: the menu opens at 700,60 under the title bar, 9dp of
-	// padding before the first, 40dp each.
-	row := func(i int) float32 { return float32(60 + 9 + 40*i + 20 + u.kb.top) }
+	// padding before the first, 36dp each.
+	row := func(i int) float32 { return float32(60 + 9 + 36*i + 18 + u.kb.top) }
 	keys := menuKeys(u.ctx.items)
 	mute, lists := slices.Index(keys, "mute"), slices.Index(keys, "lists")
 	move(750, row(mute))
@@ -193,6 +193,7 @@ func TestMessageMenuOrder(t *testing.T) {
 		Media: model.MediaImage, Time: testNow()}
 	own := &model.Message{ID: "o", ChatID: "work", FromMe: true, Receipt: model.Read, Text: "hi", Time: testNow().Add(-time.Hour)}
 	waiting := &model.Message{ID: "w", ChatID: "work", Kind: model.KindWaiting, Time: testNow()}
+	fresh := &model.Message{ID: "f", ChatID: "work", FromMe: true, Receipt: model.Read, Text: "hi", Time: u.now()}
 	for _, c := range []struct {
 		m    *model.Message
 		want string
@@ -201,6 +202,7 @@ func TestMessageMenuOrder(t *testing.T) {
 		{photo, "reply private dm react save forward pin star  report delete"}, // not here yet: nothing to copy
 		{own, "info reply copy react forward pin star  delete"},
 		{waiting, "requestagain delete"},
+		{fresh, "info reply copy react forward pin star edit  delete"}, // Edit after Star, as WhatsApp's
 	} {
 		if got := strings.Join(menuKeys(u.messageMenuItems(u.selected, c.m)), " "); got != c.want {
 			t.Errorf("message %s: %q, want %q", c.m.ID, got, c.want)

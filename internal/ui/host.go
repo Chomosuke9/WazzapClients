@@ -185,6 +185,10 @@ func Run(b model.Backend, o Options) error {
 			stall.begin("background account opened")
 			h.bgOpened(opened)
 			stall.end()
+		case opened := <-h.switched:
+			stall.begin("account switched to opened")
+			h.switchOpened(opened)
+			stall.end()
 		case <-h.bgDue:
 			stall.begin("background accounts' tick")
 			h.bgTick()
@@ -257,6 +261,7 @@ func newHost(b model.Backend, o Options) *host {
 		drafts:   make(map[string]*chatDraft),
 		bg:       make(map[string]*bgAccount),
 		bgOpen:   make(chan bgOpened, 8),
+		switched: make(chan switchOpened, 1),
 		bgDue:    make(chan struct{}, 1),
 		closing:  make(map[string]chan struct{}),
 		notesDue: make(chan struct{}, 1),
@@ -282,6 +287,14 @@ func (h *host) closeAll() {
 		}()
 	}
 	stop(h.b)
+	if s := h.switching; s != nil && !s.waitBg {
+		// The account being switched to: its backend, once open, or the
+		// one taken from the background.
+		if o := <-h.switched; o.b != nil {
+			stop(o.b)
+		}
+		h.switching = nil
+	}
 	for _, bg := range h.bg {
 		if bg.b != nil {
 			stop(bg.b)
@@ -354,6 +367,12 @@ type host struct {
 	// replace it).
 	openWin func()
 
+	// switching is the switch to another account under way, whose
+	// backend comes through switched (switchAccount).
+	switching *acctSwitch
+	switched  chan switchOpened
+	seed      *uiSeed // what the next newUI's UI shows first, read already
+
 	// The accounts that run in the background (background.go), by Dir.
 	bg       map[string]*bgAccount
 	bgOpen   chan bgOpened // their backends, opened on goroutines
@@ -394,6 +413,7 @@ const (
 	reqAutoUpdate                // time for an automatic update check
 	reqLink                      // a second launch was to open a WhatsApp link
 	reqConsole                   // a line typed in the headless mode's terminal (link)
+	reqSwitchNote                // a switch is taking a while: say so
 )
 
 // request queues r for the UI goroutine. It's called from other
@@ -540,6 +560,8 @@ func (h *host) handle(r request) bool {
 		return h.restart()
 	case reqConsole:
 		h.headless.line(r.link)
+	case reqSwitchNote:
+		h.switchNote()
 	}
 	return false
 }
@@ -548,20 +570,37 @@ func (h *host) handle(r request) bool {
 // account's (or a closed one's) opens first, and its Reply or Mark as
 // read waits until it's online.
 func (h *host) route(a notify.Activation) {
+	orig := a
 	dir, chat, ok := splitNoteID(a.ID)
 	a.ID = chat
 	if l := h.o.Accounts; ok && l != nil && dir != l.Active {
 		if acct := l.Find(dir); acct == nil || !acct.Linked() {
 			return // gone since
 		}
+		// It opens on a goroutine (or fails to): switchedTo acts once
+		// it's open.
 		h.switchAccount(dir)
-		if l.Active != dir {
-			return // it didn't open
+		if s := h.switching; s != nil {
+			s.acts = append(s.acts, orig)
 		}
-		if a.Action != notify.Open && h.conn.State != model.StateOnline {
-			h.later = append(h.later, a)
-			return
-		}
+		return
+	}
+	h.activate(a)
+}
+
+// switchedTo acts on a notification's activation that waited for a switch
+// to its account, now open: a Reply or Mark as read waits until it's
+// online. One of another account is routed again.
+func (h *host) switchedTo(a notify.Activation) {
+	dir, chat, ok := splitNoteID(a.ID)
+	if l := h.o.Accounts; !ok || l == nil || dir != l.Active {
+		h.route(a)
+		return
+	}
+	a.ID = chat
+	if a.Action != notify.Open && h.conn.State != model.StateOnline {
+		h.later = append(h.later, a)
+		return
 	}
 	h.activate(a)
 }
@@ -687,6 +726,7 @@ func (h *host) openWindow() {
 func (h *host) newUI() {
 	u := New(hostBackend{Backend: h.b, h: h})
 	u.window, u.host = h.win, h
+	u.seed, h.seed = h.seed, nil
 	// App lock outlives the window and the account (applock.go).
 	if h.lock == nil {
 		h.lock = u.lock

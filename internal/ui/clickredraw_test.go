@@ -14,6 +14,7 @@ import (
 	"gioui.org/op"
 	"gioui.org/unit"
 
+	"github.com/chomosuke9/wazzapclients/internal/filepick"
 	"github.com/chomosuke9/wazzapclients/internal/mock"
 )
 
@@ -31,6 +32,11 @@ func TestClickRedraws(t *testing.T) {
 	if testing.Short() {
 		t.Skip("clicks a few hundred places")
 	}
+	// A file dialog answers whenever it likes; here it never does, so
+	// buttons that open one don't change the window behind the test's back.
+	old := openFiles
+	defer func() { openFiles = old }()
+	openFiles = func(string, bool, ...filepick.Filter) ([]string, error) { select {} }
 	b := mock.New()
 	u := New(b)
 	// One that came between two frames made them differ, at random. Drawing

@@ -233,6 +233,9 @@ func (u *UI) layoutReactMenu(gtx C) {
 	if top.Y < gtx.Dp(43+8) {
 		top.Y = m.at.Y + off + gtx.Dp(43)
 	}
+	if m.barMoved {
+		return // the reaction picker draws it now
+	}
 	defer pushPopup(gtx, v, m.at).Pop()
 	u.layoutReactionBar(gtx, u.reactTarget(m.msg), top)
 }

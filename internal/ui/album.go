@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"gioui.org/layout"
 	"gioui.org/op"
@@ -37,6 +38,52 @@ func joinsAlbum(first, m *model.Message) bool {
 		(m.Quote == nil || first.Quote != nil && m.Quote.ID == first.Quote.ID && m.Quote.ID != "") &&
 		m.Revoked.IsZero() == first.Revoked.IsZero() && m.DeletedBy == first.DeletedBy && m.DeletedByMe == first.DeletedByMe &&
 		m.FromMe == first.FromMe && m.SenderID == first.SenderID && m.Sender == first.Sender
+}
+
+// autoAlbumMin is how many photos in a row WhatsApp Web shows as a grid
+// though they weren't sent as an album.
+const autoAlbumMin = 4
+
+// autoAlbumGap is the longest wait between two photos of such a run.
+const autoAlbumGap = 2 * time.Minute
+
+// autoAlbums turns each run of autoAlbumMin or more photos that one sender
+// sent in a row, without captions, into a grid like an album's, as
+// WhatsApp Web does. Acting on the whole grid acts on its first photo
+// (there's no album message to name), and forward, star and delete take
+// them all.
+func autoAlbums(rows []convRow) []convRow {
+	ok := func(r *convRow) bool {
+		m := r.msg
+		return r.kind == rowMessage && r.group == nil && m != nil && m.Album == "" &&
+			m.Kind == model.KindImage && plainText(m.Text) == "" &&
+			m.Quote == nil && m.Revoked.IsZero() && len(m.Reactions) == 0
+	}
+	out := rows[:0:0]
+	for i := 0; i < len(rows); {
+		j := i + 1
+		if ok(&rows[i]) {
+			for j < len(rows) && ok(&rows[j]) {
+				a, b := rows[j-1].msg, rows[j].msg
+				if a.FromMe != b.FromMe || a.SenderID != b.SenderID || b.Time.Sub(a.Time) > autoAlbumGap {
+					break
+				}
+				j++
+			}
+		}
+		r := rows[i]
+		if j-i >= autoAlbumMin {
+			r.album = true
+			for k := i; k < j; k++ {
+				r.group = append(r.group, rows[k].msg)
+			}
+		} else {
+			j = i + 1
+		}
+		out = append(out, r)
+		i = j
+	}
+	return out
 }
 
 // albumCaption is where a caption of an album is in its bubble.
@@ -100,6 +147,9 @@ func albumTiles(n, w, gap int) []image.Rectangle {
 // wholeAlbum is the message to reply to for a reply to all of ms, the
 // pictures of an album.
 func wholeAlbum(ms []*model.Message) *model.Message {
+	if ms[0].Album == "" {
+		return ms[0] // a grid of photos sent one by one (autoAlbums)
+	}
 	whole := *ms[0]
 	n := &model.AlbumSize{}
 	for _, m := range ms {
@@ -166,7 +216,7 @@ func (u *UI) albumMenuItems(c *model.Chat, ms []*model.Message) []menuItem {
 	add(menuItem{key: "save", ic: icDownload, label: "Download", run: func() {
 		b.SaveMedia(slices.DeleteFunc(slices.Clone(ms), func(m *model.Message) bool { return !canSave(m) })...)
 	}})
-	add(menuItem{key: "forward", ic: icForward, label: "Forward", run: func() { u.openForward(ms) }})
+	add(menuItem{key: "forward", ic: icForward, label: "Forward", run: func() { u.startSelectAll(ms) }})
 	if !isChannelID(c.ID) && !revoked {
 		if slices.ContainsFunc(ms, func(m *model.Message) bool { return m.Pinned }) {
 			add(menuItem{key: "pin", ic: icPin, label: "Unpin", run: func() { b.PinMessage(whole, 0) }})
@@ -205,7 +255,7 @@ func (u *UI) albumMenuItems(c *model.Chat, ms []*model.Message) []menuItem {
 // albumOf returns the pictures of the open chat's grid that m is in, or
 // nil.
 func (u *UI) albumOf(c *model.Chat, m *model.Message) []*model.Message {
-	if c == nil || !albumMember(m) {
+	if c == nil || m.Kind != model.KindImage {
 		return nil
 	}
 	for _, r := range u.rows(c) {
@@ -220,10 +270,11 @@ func (u *UI) albumOf(c *model.Chat, m *model.Message) []*model.Message {
 // its last picture's time, with the ticks of the least far along of them.
 func albumMeta(ms []*model.Message) *model.Message {
 	meta := *ms[len(ms)-1]
-	meta.Starred = false
+	meta.Starred, meta.Pinned = false, false
 	for _, m := range ms {
 		meta.Receipt = min(meta.Receipt, m.Receipt)
 		meta.Starred = meta.Starred || m.Starred
+		meta.Pinned = meta.Pinned || m.Pinned
 	}
 	return &meta
 }
@@ -334,7 +385,7 @@ func (u *UI) albumTile(gtx C, m *model.Message, tr image.Rectangle) {
 	}
 	chev := u.btn("chev:" + m.ID)
 	if chev.Clicked(gtx) {
-		u.openMessageMenu(m)
+		u.openChevronMenu(m)
 	}
 	show := hovered || chev.Hovered() || (u.ctx.isOpen() && u.ctx.msg == m)
 	if cv := smooth(u.anims.fade(gtx, animKey{p: chev, tag: tagShow}, show, durHoverIn, durHoverOut)); cv > 0 {

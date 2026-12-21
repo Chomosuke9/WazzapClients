@@ -188,6 +188,9 @@ func (u *UI) attachMenuItems(c *model.Chat) []menuItem {
 	return items
 }
 
+// openFiles is the system's file dialog (tests replace it).
+var openFiles = filepick.Open
+
 // pickFiles opens the system's file dialog in the background. Files of
 // the dialog's filters go out as photos, videos or audio; everything else
 // (and anything from "Document") as a document.
@@ -208,7 +211,7 @@ func (u *UI) pickFiles(chatID, title string, filters []filepick.Filter) {
 		filters = append(filters, filepick.Filter{Name: "All files"})
 	}
 	go func() {
-		paths, err := filepick.Open(title, true, filters...)
+		paths, err := openFiles(title, true, filters...)
 		r := pickResult{chatID: chatID, err: err}
 		for _, p := range paths {
 			media := model.MediaDocument
@@ -292,6 +295,13 @@ func (u *UI) updateAttach() {
 		case r.err != nil:
 			u.toast("Couldn't open the file dialog: " + r.err.Error())
 		default:
+			if r.chatID == "" && len(r.files) > 0 { // Send document: to which chat?
+				u.dialog = dialogState{kind: dialogForward, sendFiles: r.files}
+				u.dialog.search.SingleLine = true
+				u.dialog.list.Axis = layout.Vertical
+				u.requestFocus(&u.dialog.search)
+				break
+			}
 			files := make([]*attachFile, len(r.files))
 			for i, f := range r.files {
 				files[i] = &attachFile{Attachment: f, temp: r.temp}
@@ -399,6 +409,10 @@ func (u *UI) qualityMenuItems() []menuItem {
 	}
 	item := func(key, label string, q model.Quality) menuItem {
 		return menuItem{key: key, label: label, sub: a.qualitySub(q), tick: a.quality == q, run: func() {
+			if q == model.QualityHD && !a.hdHelps() {
+				u.inform("Can't set to HD", "This media isn't HD resolution.")
+				return
+			}
 			a.quality = q
 			u.backend.SetPref(prefPhotoQuality, qualityPrefs[q])
 		}}
@@ -413,6 +427,24 @@ func (u *UI) qualityMenuItems() []menuItem {
 		note += " Raw photos are sent as they are."
 	}
 	return append(items, menuItem{divider: true}, menuItem{note: true, label: note})
+}
+
+// hdHelps reports whether HD would send any of the photos bigger than
+// Standard. It's true while their sizes are still being worked out.
+func (a *attachState) hdHelps() bool {
+	for _, f := range a.files {
+		if f.Media != model.MediaImage {
+			continue
+		}
+		e := a.est[f.Path]
+		if e == nil || !e.ready {
+			return true
+		}
+		if e.W[model.QualityHD] != e.W[model.QualityStandard] || e.H[model.QualityHD] != e.H[model.QualityStandard] {
+			return true
+		}
+	}
+	return false
 }
 
 // qualitySub is a quality's size, "116 kB · 1600 x 900", or the total
@@ -762,6 +794,16 @@ func (u *UI) closeSendView(sent bool) {
 	a.refocus = !isStatusDestination(a.chatID)
 }
 
+// askDiscardSendView asks before the send view closes and its files and
+// edits are lost, like WhatsApp's "Discard selection?" (its ✕ and Esc).
+func (u *UI) askDiscardSendView() {
+	if len(u.attach.files) == 0 {
+		return
+	}
+	u.confirm("Discard selection?", "",
+		dialogButton{label: "Discard", danger: true, run: func() { u.closeSendView(false) }})
+}
+
 // dropAttachments forgets the send view at once, as when another chat
 // opens (stashDraft has taken a chat's files first); the composer's text
 // is the caller's.
@@ -827,16 +869,17 @@ func (u *UI) sendAttachments() {
 	u.flushOutbox()
 }
 
-// openContactPicker opens the forward picker to choose contacts to share.
+// openContactPicker opens Send contacts: the picker of the contacts to
+// send to the open chat.
 func (u *UI) openContactPicker() {
-	u.openForward(nil)
+	u.openChatPicker(nil)
 	u.dialog.contacts = true
 }
 
 // openShareContact opens the forward picker to send a contact's card to
 // other chats.
 func (u *UI) openShareContact(id string) {
-	u.openForward(nil)
+	u.openChatPicker(nil)
 	u.dialog.share = id
 }
 
@@ -851,6 +894,8 @@ type pollState struct {
 	ends             bool
 	endDate, endTime widget.Editor
 	list             widget.List
+	// drag is an option being dragged by its handle (polldrag.go).
+	drag packDrag
 }
 
 // maxPollOptions is WhatsApp's limit.
@@ -955,30 +1000,27 @@ func (u *UI) pollPanel(gtx C) D {
 		u.closeDialog()
 	}
 
-	w := min(gtx.Dp(460), gtx.Constraints.Max.X-gtx.Dp(32))
-	h := min(gtx.Dp(600), gtx.Constraints.Max.Y-gtx.Dp(48))
+	// Tall, from near the top of the window, as WhatsApp Web's is.
+	w := min(gtx.Dp(520), gtx.Constraints.Max.X-gtx.Dp(32))
+	h := min(gtx.Dp(940), gtx.Constraints.Max.Y-gtx.Dp(56))
 	gtx.Constraints = layout.Exact(image.Pt(w, h))
 	defer clip.UniformRRect(image.Rectangle{Max: image.Pt(w, h)}, gtx.Dp(16)).Push(gtx.Ops).Pop()
 	heading := func(s string) layout.Widget {
 		return func(gtx C) D {
-			return layout.Inset{Left: 24, Right: 24, Top: 14, Bottom: 8}.Layout(gtx,
-				u.label(14, s, p.TextSecondary, labelOpts{weight: font.Medium, maxLines: 1}).Layout)
+			return layout.Inset{Left: 24, Right: 24, Top: 22, Bottom: 12}.Layout(gtx,
+				u.label(18, s, p.Text, labelOpts{weight: font.Medium, maxLines: 1}).Layout)
 		}
 	}
 	rows := []layout.Widget{
 		heading("Question"),
-		func(gtx C) D { return u.pollField(gtx, &pl.question, "Ask question") },
+		func(gtx C) D { return u.emojiField(gtx, "poll:emoji:q", &pl.question, "Ask question") },
+		layout.Spacer{Height: 12}.Layout,
 		heading("Options"),
-	}
-	for _, ed := range pl.options {
-		rows = append(rows, func(gtx C) D {
-			return layout.Inset{Bottom: 8}.Layout(gtx, func(gtx C) D { return u.pollField(gtx, ed, "Add text") })
-		})
+		u.pollOptions,
 	}
 	rows = append(rows,
-		layout.Spacer{Height: 8}.Layout,
+		layout.Spacer{Height: 16}.Layout,
 		func(gtx C) D { return u.pollSwitch(gtx, "poll:multi", "Allow multiple answers", pl.multiple) },
-		// WhatsApp Web has neither of these; its phones do.
 		func(gtx C) D { return u.pollSwitch(gtx, "poll:hide", "Hide voter names", pl.hide) },
 		func(gtx C) D { return u.pollSwitch(gtx, "poll:ends", "Set end time", pl.ends) },
 	)
@@ -999,8 +1041,28 @@ func (u *UI) pollPanel(gtx C) D {
 		layout.Flexed(1, func(gtx C) D {
 			return u.scrollList(gtx, &pl.list, len(rows), func(gtx C, i int) D { return rows[i](gtx) })
 		}),
-		layout.Rigid(func(gtx C) D { return u.formSend(gtx, "poll:send", ok) }),
+		layout.Rigid(func(gtx C) D { return u.formFooter(gtx, "poll:send", ok) }),
 	)
+}
+
+// formFooter is the poll dialog's bottom bar, as WhatsApp Web has it: a
+// strip with the send button standing out of its top, bright even before
+// the poll is ready (a click then does nothing).
+func (u *UI) formFooter(gtx C, key string, ok bool) D {
+	p := u.pal
+	w := gtx.Constraints.Max.X
+	bar, fab := gtx.Dp(54), gtx.Dp(72)
+	sz := gtx.Dp(70)
+	_ = ok
+	fillRect(gtx, image.Rect(0, fab-bar, w, fab), p.Panel)
+	c := u.btn(key)
+	t := op.Offset(image.Pt(w-gtx.Dp(30)-sz, 0)).Push(gtx.Ops)
+	clickable(gtx, c, func(gtx C) D {
+		fillCircle(gtx, image.Pt(sz/2, sz/2), sz/2, mix(p.Green, p.Text, 0.1*u.hover(gtx, c)))
+		return centerIn(gtx, sz, iconW(icSend, 30, p.OnGreen))
+	})
+	t.Pop()
+	return D{Size: image.Pt(w, fab)}
 }
 
 // formHeader is the title row of the poll and event dialogs, with the
@@ -1077,6 +1139,40 @@ func (u *UI) formRow(gtx C, key, label string, end layout.Widget) D {
 // focused.
 func (u *UI) pollField(gtx C, ed *widget.Editor, hint string) D {
 	return layout.Inset{Left: 24, Right: 24}.Layout(gtx, func(gtx C) D { return u.pollLine(gtx, ed, hint, false) })
+}
+
+// emojiField is pollField with WhatsApp's emoji button at its end, which
+// opens the emoji picker for it (New list's name, a new group's subject).
+func (u *UI) emojiField(gtx C, key string, ed *widget.Editor, hint string) D {
+	p := u.pal
+	b := u.btn(key)
+	if b.Clicked(gtx) {
+		u.openPicker(pickField, nil)
+		u.picker.field = ed
+	}
+	return layout.Inset{Left: 24, Right: 24}.Layout(gtx, func(gtx C) D {
+		gtx.Constraints.Min.X = gtx.Constraints.Max.X
+		m := op.Record(gtx.Ops)
+		dims := layout.Inset{Top: 8, Bottom: 8}.Layout(gtx, func(gtx C) D {
+			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+				layout.Flexed(1, func(gtx C) D {
+					e := u.editor(ed, hint)
+					e.TextSize = 15.5
+					e.Color = p.Text
+					e.HintColor = p.TextSecondary
+					return e.Layout(gtx)
+				}),
+				layout.Rigid(func(gtx C) D { return u.iconButton(gtx, b, icEmoji, 30, 24, p.TextSecondary) }),
+			)
+		})
+		m.Stop().Add(gtx.Ops)
+		line, col := max(1, gtx.Dp(1)), p.Divider
+		if gtx.Focused(ed) {
+			line, col = gtx.Dp(2), p.Green
+		}
+		fillRect(gtx, image.Rect(0, dims.Size.Y-line, dims.Size.X, dims.Size.Y), col)
+		return dims
+	})
 }
 
 // pollLine is pollField without its margins; bad underlines it in red

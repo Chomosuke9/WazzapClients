@@ -236,9 +236,10 @@ func TestAlbumMenu(t *testing.T) {
 	}
 	ft.closePicker()
 	items["forward"].run()
-	if len(ft.dialog.fwd) != len(ms) {
-		t.Errorf("forwards %d of %d pictures", len(ft.dialog.fwd), len(ms))
+	if !ft.conv.selecting || len(ft.pickedMessages()) != len(ms) {
+		t.Errorf("Forward picks %d of %d pictures", len(ft.pickedMessages()), len(ms))
 	}
+	ft.endSelect()
 	items["star"].run()
 	ft.frames(3)
 	for _, m := range ft.msgs {

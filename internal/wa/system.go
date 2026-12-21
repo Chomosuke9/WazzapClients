@@ -416,7 +416,7 @@ func (b *Backend) systemText(ctx context.Context, r rawMsg, t stubType, params [
 	isOn := param(0) == "on" || param(0) == "true"
 	switch t {
 	case waWeb.WebMessageInfo_GROUP_CREATE:
-		return by(`created group "`+param(0)+`"`, `Group "`+param(0)+`" was created`), 0
+		return by(`created the group "`+param(0)+`"`, `Group "`+param(0)+`" was created`), 0
 	case waWeb.WebMessageInfo_GROUP_CHANGE_SUBJECT:
 		return by(`changed the group name to "`+param(0)+`"`, `The group name changed to "`+param(0)+`"`), 0
 	case waWeb.WebMessageInfo_GROUP_CHANGE_ICON:

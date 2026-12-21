@@ -8,6 +8,7 @@ import (
 	"gioui.org/font"
 	"gioui.org/layout"
 	"gioui.org/op"
+	"gioui.org/op/clip"
 	"gioui.org/widget"
 
 	"github.com/chomosuke9/wazzapclients/internal/model"
@@ -130,17 +131,21 @@ func (u *UI) layoutStatusViews(gtx C, up *model.StatusUpdate, frame image.Rectan
 	// A click beside the sheet closes it.
 	scrim.Layout(gtx, func(gtx C) D { return D{Size: sz} })
 
-	// The sheet slides up from the bottom, as wide as the update or wider
-	// when that's narrow.
-	w := min(sz.X-gtx.Dp(40), max(frame.Dx(), gtx.Dp(400)))
-	h := min(sz.Y-gtx.Dp(96), gtx.Dp(520))
-	rad := gtx.Dp(16)
-	x := (sz.X - w) / 2
-	y := sz.Y - int(float32(h)*easeOut(a))
-	fillRRect(gtx, image.Rect(x, y, x+w, y+h+rad), rad, p.Dialog)
+	// A card floating in the middle of the update, as WhatsApp Web shows
+	// it, that grows in as it fades.
+	w := min(sz.X-gtx.Dp(40), max(frame.Dx()*3/4, gtx.Dp(300)))
+	h := min(sz.Y-gtx.Dp(120), max(sz.Y*56/100, gtx.Dp(320)))
+	rad := gtx.Dp(12)
+	x, y := (sz.X-w)/2, (sz.Y-h)/2
+	e := easeOut(a)
+	rect := image.Rect(x, y, x+w, y+h)
+	defer pushFx(gtx, e, scaleAt(rect.Min.Add(rect.Size().Div(2)), lerp(0.92, 1, e))).Pop()
+	fillRRect(gtx, rect.Add(image.Pt(0, gtx.Dp(3))).Inset(-gtx.Dp(2)), rad+gtx.Dp(2), p.Shadow)
+	fillRRect(gtx, rect, rad, p.Dialog)
 	defer op.Offset(image.Pt(x, y)).Push(gtx.Ops).Pop()
 	gtx.Constraints = layout.Exact(image.Pt(w, h))
-	// Clicks on the sheet stay on it.
+	defer clip.UniformRRect(image.Rectangle{Max: image.Pt(w, h)}, rad).Push(gtx.Ops).Pop()
+	// Clicks on the card stay on it.
 	noFocus(u.btn("st:viewssheet")).Layout(gtx, func(gtx C) D { return D{Size: gtx.Constraints.Max} })
 
 	d := &s.data
@@ -174,9 +179,11 @@ func (u *UI) layoutStatusViews(gtx C, up *model.StatusUpdate, frame image.Rectan
 		}
 	}
 	if len(viewers) > 0 {
-		heading(countOf(len(viewers), "view", "views"))
+		if len(d.Replies) > 0 {
+			heading(countOf(len(viewers), "view", "views")) // apart from the replies
+		}
 		for _, r := range viewers {
-			rows = append(rows, u.statusViewRow("st:view:"+r.ID, r.ID, r.Name, viewedAgo(r.At, u.now()), r.Reaction, func() {
+			rows = append(rows, u.statusViewRow("st:view:"+r.ID, r.ID, r.Name, statusTime(r.At, u.now()), r.Reaction, func() {
 				if u.openChatByID(r.ID) {
 					v.close()
 				}
@@ -192,10 +199,11 @@ func (u *UI) layoutStatusViews(gtx C, up *model.StatusUpdate, frame image.Rectan
 
 	layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(func(gtx C) D {
-			return layout.Inset{Left: 24, Right: 10, Top: 10, Bottom: 2}.Layout(gtx, func(gtx C) D {
+			return layout.Inset{Left: 8, Right: 16, Top: 6, Bottom: 2}.Layout(gtx, func(gtx C) D {
 				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-					layout.Flexed(1, u.label(19, "Viewed by "+itoa(len(d.Viewers)), p.Text, labelOpts{weight: font.Medium, maxLines: 1}).Layout),
-					layout.Rigid(func(gtx C) D { return u.iconButton(gtx, &s.closeBtn, icClose, 40, 24, p.TextSecondary) }))
+					layout.Rigid(func(gtx C) D { return u.iconButton(gtx, &s.closeBtn, icClose, 40, 22, p.TextSecondary) }),
+					layout.Rigid(layout.Spacer{Width: 6}.Layout),
+					layout.Flexed(1, u.label(15.5, "Viewed by "+itoa(len(d.Viewers)), p.Text, labelOpts{weight: font.Medium, maxLines: 1}).Layout))
 			})
 		}),
 		layout.Flexed(1, func(gtx C) D {
@@ -219,9 +227,9 @@ func (u *UI) statusViewRow(key, id, name, sub, reaction string, open func()) lay
 				fillRect(gtx, image.Rect(0, 0, w, h), faded(p.RowHover, hv))
 			}
 			gtx.Constraints = layout.Exact(image.Pt(w, h))
-			return layout.Inset{Left: 24, Right: 24}.Layout(gtx, func(gtx C) D {
+			return layout.Inset{Left: 16, Right: 16}.Layout(gtx, func(gtx C) D {
 				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-					layout.Rigid(func(gtx C) D { return u.avatar(gtx, id, name, false, 42) }),
+					layout.Rigid(func(gtx C) D { return u.drawAvatar(gtx, id, name, avatarTinted, 40) }),
 					layout.Rigid(layout.Spacer{Width: 14}.Layout),
 					layout.Flexed(1, func(gtx C) D {
 						gtx.Constraints.Min.Y = 0

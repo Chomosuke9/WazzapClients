@@ -2,6 +2,7 @@ package wa
 
 import (
 	"context"
+	"time"
 
 	whatsmeow "github.com/polymorfa/hypermeow"
 	"github.com/polymorfa/hypermeow/proto/waCommon"
@@ -90,6 +91,10 @@ func (b *Backend) onStatusReaction(e *events.Message, r *waE2E.ReactionMessage) 
 		return
 	}
 	b.emit(model.StatusEvent{})
+	if !e.Info.IsFromMe && r.GetText() != "" && time.Since(e.Info.Timestamp) < reactionNoticeAge {
+		b.emit(model.ReactionNoticeEvent{ChatID: statusChat, MsgID: id, Status: true, Emoji: r.GetText(),
+			From: b.senderName(ctx, e.Info.Sender, e.Info.PushName), Time: e.Info.Timestamp})
+	}
 }
 
 // statusLikes returns the statuses you reacted to.

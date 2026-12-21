@@ -50,7 +50,7 @@ func TestMarkAllRead(t *testing.T) {
 	// The demo data has some starred messages already.
 	u.openStarred()
 	frame()
-	before := len(u.gallery.list.msgs)
+	before := len(u.newChat.starred.msgs)
 	var starred []*model.Message
 	for _, m := range u.msgs[max(0, len(u.msgs)-2):] {
 		u.backend.Star(m, true)
@@ -58,7 +58,7 @@ func TestMarkAllRead(t *testing.T) {
 	}
 	u.openStarred()
 	frame()
-	if got, want := len(u.gallery.list.msgs), before+len(starred); got != want {
+	if got, want := len(u.newChat.starred.msgs), before+len(starred); got != want {
 		t.Errorf("Starred messages lists %d messages, want %d", got, want)
 	}
 	// The rail's Media button turns the panel to media, not closes it.

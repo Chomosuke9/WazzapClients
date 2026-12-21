@@ -141,20 +141,33 @@ func (b *Backend) CreateGroup(g model.NewGroup) {
 		ctx, cancel := context.WithTimeout(b.ctx, 60*time.Second)
 		defer cancel()
 		req := whatsmeow.ReqCreateGroup{Name: g.Name, Participants: members}
+		if g.Community {
+			req.IsParent = true
+		}
+		req.IsLocked, req.IsAnnounce, req.IsJoinApprovalRequired = g.Locked, g.Announce, g.Approval
+		if g.AdminsAdd {
+			req.MemberAddMode = types.GroupMemberAddModeAdmin
+		}
 		if g.Disappearing > 0 {
 			req.GroupEphemeral = types.GroupEphemeral{IsEphemeral: true, DisappearingTimer: g.Disappearing}
 		}
 		info, err := cli.CreateGroup(ctx, req)
 		if err != nil {
 			b.log.Warnf("create group: %v", err)
-			b.emit(model.GroupCreatedEvent{Err: "Couldn't create the group."})
+			msg := "Couldn't create the group."
+			if g.Community {
+				msg = "Couldn't create the community."
+			}
+			b.emit(model.GroupCreatedEvent{Err: msg})
 			return
 		}
 		jid := info.JID.String()
 		_ = b.store.ensureChat(ctx, b.db, jid, true, info.Name)
-		_ = b.store.setField(ctx, jid, "last_ts", time.Now().Unix())
 		_ = b.store.setGroupShape(ctx, info)
 		_ = b.store.setMembers(ctx, info)
+		if !g.Community {
+			_ = b.store.setField(ctx, jid, "last_ts", time.Now().Unix())
+		}
 		if g.Photo != nil {
 			if _, err := cli.SetGroupPhoto(ctx, info.JID, g.Photo); err != nil {
 				b.log.Warnf("set photo of %s: %v", jid, err)
@@ -168,7 +181,19 @@ func (b *Backend) CreateGroup(g model.NewGroup) {
 				}
 			}
 		}
-		b.emitChat(jid)
-		b.emit(model.GroupCreatedEvent{ChatID: jid})
+		if g.About != "" {
+			if err := cli.SetGroupDescription(ctx, info.JID, g.About); err != nil {
+				b.log.Warnf("set description of %s: %v", jid, err)
+			}
+		}
+		if g.Community {
+			// A community's parent group isn't a chat; WhatsApp makes its
+			// announcements group, which arrives as a JoinedGroup.
+			b.emitAllChats()
+			b.emit(model.CommunitiesEvent{})
+		} else {
+			b.emitChat(jid)
+		}
+		b.emit(model.GroupCreatedEvent{ChatID: jid, Community: g.Community})
 	}()
 }

@@ -173,7 +173,13 @@ func (u *UI) layoutFindList(gtx C, q string) D {
 			if btn.Clicked(gtx) {
 				u.openDirect(c.ID, c.Name)
 			}
-			return u.ncRow(gtx, btn, u.contactPic(c), c.Name, c.Phone)
+			// WhatsApp lists a contact by name alone; its number shows
+			// only when the number is what matched.
+			sub := ""
+			if !strings.Contains(strings.ToLower(c.Name), strings.ToLower(q)) {
+				sub = c.Phone
+			}
+			return u.ncRowW(gtx, btn, u.contactPic(c), func(gtx C) D { return u.matchedName(gtx, c.Name, q, 17) }, sub)
 		default:
 			return u.findMessage(gtx, r.msg, q)
 		}
@@ -208,7 +214,7 @@ func (u *UI) findMessage(gtx C, m *model.Message, q string) D {
 							)
 						}),
 						layout.Rigid(layout.Spacer{Height: 3}.Layout),
-						layout.Rigid(func(gtx C) D { return u.searchResultText(gtx, c, m, q, 1) }),
+						layout.Rigid(func(gtx C) D { return u.searchResultText(gtx, c, m, q, 1, false) }),
 					)
 				})
 			})

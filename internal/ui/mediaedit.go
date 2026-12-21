@@ -73,6 +73,18 @@ type mark struct {
 	img     paint.ImageOp // sticker
 	imgSize image.Point
 	box     f32.Point // text: its size when last drawn
+	font    int       // text: index in markFonts
+	bg      bool      // text: on a box of its color, as WhatsApp's Background
+}
+
+// markFonts are the text tool's faces: Typeface "" is the app's own.
+var markFonts = []struct {
+	name     string
+	typeface font.Typeface
+}{
+	{"Sans Serif", ""},
+	{"Typewriter", "Go Mono"},
+	{"Go", "Go"},
 }
 
 // movable reports whether a mark is moved and resized as a whole.
@@ -85,6 +97,7 @@ type photoEdit struct {
 	filter int             // index in photoFilters
 	marks  []mark
 	hist   []photoSnap // for undo
+	redo   []photoSnap // what undo took back, for redo
 }
 
 type photoSnap struct {
@@ -102,16 +115,32 @@ func (e *photoEdit) edited() bool {
 // push saves the edit before a change, for undo. Marks are values and a
 // line's points only grow while it's drawn, so a shallow copy will do.
 func (e *photoEdit) push() {
-	e.hist = append(e.hist, photoSnap{e.rot, e.crop, e.filter, append([]mark(nil), e.marks...)})
+	e.hist = append(e.hist, e.snap())
 	if len(e.hist) > 100 {
 		e.hist = e.hist[1:]
 	}
+	e.redo = nil // a new change ends what could be redone
+}
+
+func (e *photoEdit) snap() photoSnap {
+	return photoSnap{e.rot, e.crop, e.filter, append([]mark(nil), e.marks...)}
 }
 
 func (e *photoEdit) undo() {
 	if n := len(e.hist); n > 0 {
 		s := e.hist[n-1]
 		e.hist = e.hist[:n-1]
+		e.redo = append(e.redo, e.snap())
+		e.rot, e.crop, e.filter, e.marks = s.rot, s.crop, s.filter, s.marks
+	}
+}
+
+// redoLast puts back what the last undo took back.
+func (e *photoEdit) redoLast() {
+	if n := len(e.redo); n > 0 {
+		s := e.redo[n-1]
+		e.redo = e.redo[:n-1]
+		e.hist = append(e.hist, e.snap())
 		e.rot, e.crop, e.filter, e.marks = s.rot, s.crop, s.filter, s.marks
 	}
 }
@@ -119,7 +148,7 @@ func (e *photoEdit) undo() {
 // copyEdit returns e without its history, for rendering.
 func (e *photoEdit) copyEdit() photoEdit {
 	c := *e
-	c.hist = nil
+	c.hist, c.redo = nil, nil
 	c.marks = append([]mark(nil), e.marks...)
 	return c
 }
@@ -283,8 +312,21 @@ func (u *UI) drawMark(gtx C, m *mark, pics photoPics) {
 				gtx.Constraints = layout.Constraints{Max: image.Pt(1<<20, 1<<20)}
 				l := material.Label(u.th, unit.Sp(base), m.text)
 				l.Color, l.Font.Weight, l.Alignment, l.LineHeightScale = col, font.Bold, text.Middle, 1.1
+				if m.kind == markText && m.font > 0 && m.font < len(markFonts) {
+					l.Font.Typeface = markFonts[m.font].typeface
+				}
 				return l.Layout(gtx)
 			})
+		}
+		if m.kind == markText && m.bg {
+			// On a box of its color, the text black or white.
+			body := lab(contrastOn(m.col))
+			pad := int(base * 0.25)
+			box := image.Rect(-body.size.X/2-pad, -body.size.Y/2-pad/2, body.size.X/2+pad, body.size.Y/2+pad/2)
+			fillRRect(gtx, box, int(base*0.3), m.col)
+			m.box = f32.Pt(float32(box.Dx())*k, float32(box.Dy())*k)
+			body.at(gtx, -body.size.X/2, -body.size.Y/2)
+			return
 		}
 		body := lab(col)
 		m.box = f32.Pt(float32(body.size.X)*k, float32(body.size.Y)*k)
@@ -340,10 +382,12 @@ var (
 // editState is the editor's state for the photo on show.
 type editState struct {
 	tool   editTool
-	color  int // index in markColors
-	width  int // index in the tool's widths
-	sel    int // the selected movable mark, or -1
-	typing int // the text mark being typed, or -1
+	color  int  // index in markColors
+	width  int  // index in the tool's widths
+	font   int  // index in markFonts, for new text
+	textBg bool // new text gets a background
+	sel    int  // the selected movable mark, or -1
+	typing int  // the text mark being typed, or -1
 	textEd widget.Editor
 
 	canvas struct{} // input tag of the photo
@@ -596,6 +640,61 @@ func (u *UI) pickColor(i int) {
 	}
 }
 
+// textMarks calls fn for the text marks being typed or selected, the ones
+// the text tool's choices change (with an undo step for a selected one).
+func (u *UI) textMarks(fn func(m *mark)) {
+	f, ed := u.attach.current(), &u.attach.ed
+	if f == nil {
+		return
+	}
+	for _, j := range []int{ed.sel, ed.typing} {
+		if j >= 0 && j < len(f.edit.marks) && f.edit.marks[j].kind == markText {
+			if j == ed.sel {
+				f.edit.push()
+			}
+			fn(&f.edit.marks[j])
+		}
+	}
+}
+
+// nextFont moves the text to the next face, as WhatsApp's font button does.
+func (u *UI) nextFont() {
+	ed := &u.attach.ed
+	ed.font = (ed.font + 1) % len(markFonts)
+	u.textMarks(func(m *mark) { m.font = ed.font })
+}
+
+// toggleTextBg puts the text on a box of its color, or takes it off.
+func (u *UI) toggleTextBg() {
+	ed := &u.attach.ed
+	ed.textBg = !ed.textBg
+	u.textMarks(func(m *mark) { m.bg = ed.textBg })
+}
+
+// placeText puts a new text box in the middle of the photo and starts
+// typing in it, as choosing the text tool does on WhatsApp Web.
+func (u *UI) placeText() {
+	f := u.attach.current()
+	ed := &u.attach.ed
+	if f == nil || ed.view == nil || ed.view.state != imgReady {
+		return
+	}
+	r := f.edit.region(ed.view.orig, false)
+	f.edit.push()
+	f.edit.marks = append(f.edit.marks, mark{kind: markText, col: markColors[ed.color], turns: f.edit.rot,
+		at:   f32.Pt(float32(r.Min.X+r.Max.X)/2, float32(r.Min.Y+r.Max.Y)/2),
+		size: float32(min(r.Dx(), r.Dy())) / 12, font: ed.font, bg: ed.textBg})
+	u.startTyping(f, len(f.edit.marks)-1)
+}
+
+// contrastOn is black or white, whichever reads on bg.
+func contrastOn(bg color.NRGBA) color.NRGBA {
+	if 299*int(bg.R)+587*int(bg.G)+114*int(bg.B) > 150000 {
+		return color.NRGBA{A: 0xff}
+	}
+	return color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff}
+}
+
 // layoutCanvas draws the photo f in area and handles editing it.
 func (u *UI) layoutCanvas(gtx C, f *attachFile, area image.Rectangle) {
 	ed := &u.attach.ed
@@ -663,13 +762,26 @@ func (u *UI) layoutCanvas(gtx C, f *attachFile, area image.Rectangle) {
 			gtx.Constraints = layout.Constraints{Max: image.Pt(area.Dx(), area.Dy())}
 			es := u.editor(&ed.textEd, "Type text")
 			es.TextSize = unit.Sp(m.size * scale / gtx.Metric.PxPerSp)
-			es.Color, es.HintColor, es.Font.Weight = m.col, faded(m.col, 0.6), font.Bold
+			col := m.col
+			if m.bg {
+				col = contrastOn(m.col)
+			}
+			es.Color, es.HintColor, es.Font.Weight = col, faded(col, 0.6), font.Bold
+			if m.font > 0 && m.font < len(markFonts) {
+				es.Font.Typeface = markFonts[m.font].typeface
+			}
 			es.SelectionColor = argb(0x53bdeb, 0x60)
 			ed.textEd.Alignment = text.Middle
 			return es.Layout(gtx)
 		})
 		r := image.Rectangle{Min: at.Sub(box.size.Div(2)), Max: at.Add(box.size.Div(2))}.Inset(-gtx.Dp(6))
-		fillRRect(gtx, r, gtx.Dp(6), argb(0, 0x40))
+		if m.bg {
+			fillRRect(gtx, r, gtx.Dp(8), m.col)
+		} else {
+			fillRRect(gtx, r, gtx.Dp(6), argb(0, 0x40))
+		}
+		// The green outline of the box being typed, as WhatsApp Web's.
+		strokeRRect(gtx, r.Inset(-gtx.Dp(3)), gtx.Dp(9), float32(max(1, gtx.Dp(2))), u.pal.Green)
 		box.at(gtx, at.X-box.size.X/2, at.Y-box.size.Y/2)
 	}
 }
@@ -682,30 +794,14 @@ func (u *UI) drawCropFrame(gtx C, all, crop image.Rectangle) {
 	fillRect(gtx, image.Rect(all.Min.X, crop.Max.Y, all.Max.X, all.Max.Y), dim)
 	fillRect(gtx, image.Rect(all.Min.X, crop.Min.Y, crop.Min.X, crop.Max.Y), dim)
 	fillRect(gtx, image.Rect(crop.Max.X, crop.Min.Y, all.Max.X, crop.Max.Y), dim)
+	// A thin frame with a round dot at each corner, as WhatsApp Web's.
 	white := rgb(0xffffff)
-	// Thirds, then the frame.
-	thin := max(1, gtx.Dp(1))
-	for i := 1; i < 3; i++ {
-		x := crop.Min.X + crop.Dx()*i/3
-		y := crop.Min.Y + crop.Dy()*i/3
-		fillRect(gtx, image.Rect(x, crop.Min.Y, x+thin, crop.Max.Y), argb(0xffffff, 0x60))
-		fillRect(gtx, image.Rect(crop.Min.X, y, crop.Max.X, y+thin), argb(0xffffff, 0x60))
-	}
 	w := float32(max(1, gtx.Dp(1.5)))
 	strokeRect(gtx, float32(crop.Min.X), float32(crop.Min.Y), float32(crop.Max.X), float32(crop.Max.Y), w, white)
-	t, l := gtx.Dp(4), gtx.Dp(22)
+	r := gtx.Dp(6)
 	for _, c := range []image.Point{crop.Min, {crop.Max.X, crop.Min.Y}, {crop.Min.X, crop.Max.Y}, crop.Max} {
-		dx, dy := 1, 1
-		if c.X == crop.Max.X {
-			dx = -1
-		}
-		if c.Y == crop.Max.Y {
-			dy = -1
-		}
-		h := image.Rectangle{Min: c, Max: c.Add(image.Pt(dx*l, dy*t))}.Canon().Add(image.Pt(-dx*t/2, -dy*t/2))
-		v := image.Rectangle{Min: c, Max: c.Add(image.Pt(dx*t, dy*l))}.Canon().Add(image.Pt(-dx*t/2, -dy*t/2))
-		fillRect(gtx, h, white)
-		fillRect(gtx, v, white)
+		fillCircle(gtx, c, r+max(1, gtx.Dp(1)), argb(0, 0x80))
+		fillCircle(gtx, c, r, white)
 	}
 }
 
@@ -808,7 +904,7 @@ func (u *UI) canvasInput(gtx C, f *attachFile, v *photoView, tr f32.Affine2D, sc
 						}
 						e.push()
 						e.marks = append(e.marks, mark{kind: markText, at: o, col: markColors[ed.color], turns: e.rot,
-							size: float32(gtx.Dp(30)) / scale})
+							size: float32(gtx.Dp(30)) / scale, font: ed.font, bg: ed.textBg})
 						u.startTyping(f, len(e.marks)-1)
 					default:
 						ed.sel = -1
@@ -923,6 +1019,13 @@ func (u *UI) demoEdit(f *attachFile, v *photoView, kind string) {
 	case "filter":
 		e.filter = 1
 		u.setTool(toolFilter)
+		return
+	case "text":
+		// A text on its background, being typed, with the text tool's bar.
+		ed.textBg, ed.color = true, 2
+		u.setTool(toolText)
+		u.placeText()
+		ed.textEd.SetText("Beach day!")
 		return
 	}
 	var line, blur []f32.Point

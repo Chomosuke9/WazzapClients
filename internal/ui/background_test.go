@@ -278,6 +278,7 @@ func TestBackgroundReplyWaitsForConnection(t *testing.T) {
 
 	// Replying opens Work, and the reply goes once it's online.
 	h.handle(request{kind: reqActivate, act: notify.Activation{ID: n.ID, Action: notify.Reply, Text: "Yes!"}})
+	h.finishSwitch()
 	if bt.l.Active != workDir || len(h.later) != 1 {
 		t.Fatalf("active %q, %d waiting; want Work, and the reply waiting", bt.l.Active, len(h.later))
 	}

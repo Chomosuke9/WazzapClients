@@ -264,8 +264,13 @@ func TestSendViewKeepsText(t *testing.T) {
 	}
 	u.conv.composer.SetText("a caption")
 	u.Escape()
+	// Like WhatsApp, it asks first: "Discard selection?".
+	if u.dialog.kind != dialogConfirm || u.dialog.title != "Discard selection?" || len(u.attach.files) == 0 {
+		t.Fatalf("Escape didn't ask before discarding (dialog %q, %d files)", u.dialog.title, len(u.attach.files))
+	}
+	u.dialog.buttons[0].run()
 	if len(u.attach.files) != 0 {
-		t.Fatal("Escape didn't close the send view")
+		t.Fatal("Discard didn't close the send view")
 	}
 	if got := u.conv.composer.Text(); got != "a caption" {
 		t.Errorf("the composer came back with %q", got)
@@ -356,11 +361,14 @@ func TestCenteredPicker(t *testing.T) {
 			now = now.Add(10 * time.Millisecond)
 		}
 		frame()
+		// The reaction picker opens under the pointer, the editor's in the
+		// middle of the window.
+		u.mouse = image.Pt(550, 100)
 		u.openPicker(mode, u.msgs[len(u.msgs)-1])
 		for range 30 {
 			frame()
 		}
-		p := f32.Pt(550, 120) // the panel's header, in the middle of the window
+		p := f32.Pt(550, 200) // the panel's header or search
 		r.Queue(pointer.Event{Kind: pointer.Press, Source: pointer.Mouse, Position: p, Buttons: pointer.ButtonPrimary},
 			pointer.Event{Kind: pointer.Release, Source: pointer.Mouse, Position: p})
 		frame()

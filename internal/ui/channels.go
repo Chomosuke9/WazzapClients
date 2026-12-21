@@ -21,10 +21,9 @@ type channelState struct {
 	list          widget.List
 	// discovering is set once Discover more asked for more suggestions.
 	discovering bool
-	// newName and newDesc are the Create channel dialog's fields, and
-	// creating is set while the channel it asked for is being made.
-	newName, newDesc widget.Editor
-	creating         bool
+	// creating is set while the channel New channel asked for is being
+	// made.
+	creating bool
 	// privacyGone are the channels whose preview's privacy bar was closed.
 	privacyGone map[string]bool
 }
@@ -50,6 +49,22 @@ func compactCount(n int) string {
 		}
 		return fmt.Sprintf("%d", int(v)) + unit
 	}
+	if localeLakh {
+		// India's locales count in lakhs and crores, as WhatsApp does
+		// there: 52.4L, 1.2Cr, one decimal kept.
+		one := func(v float64, unit string) string {
+			return strings.TrimSuffix(fmt.Sprintf("%.1f", math.Floor(v*10)/10), ".0") + unit
+		}
+		switch {
+		case n >= 10_000_000:
+			return one(float64(n)/1e7, "Cr")
+		case n >= 100_000:
+			return one(float64(n)/1e5, "L")
+		case n >= 1_000:
+			return short(float64(n)/1e3, "K")
+		}
+		return fmt.Sprintf("%d", max(n, 0))
+	}
 	switch {
 	case n >= 1_000_000:
 		return short(float64(n)/1e6, "M")
@@ -67,7 +82,7 @@ func (u *UI) channelByID(id string) *model.Channel {
 	if !isChannelID(id) {
 		return nil
 	}
-	for _, list := range [][]*model.Channel{u.channels, u.suggested} {
+	for _, list := range [][]*model.Channel{u.channels, u.suggested, u.viewed} {
 		for _, ch := range list {
 			if ch.ID == id {
 				return ch
@@ -98,9 +113,13 @@ func channelChat(ch *model.Channel) *model.Chat {
 	// WhatsApp doesn't mark muted channels in the list.
 	c := &model.Chat{ID: ch.ID, Name: ch.Name, Unread: ch.Unread, Time: ch.Time}
 	if ch.Last != nil {
-		// Channel posts have no delivery ticks.
+		// Channel posts have no delivery receipts: your own channel's last
+		// post shows one tick once sent, as WhatsApp's list does, and
+		// others' none.
 		last := *ch.Last
-		last.FromMe = false
+		if last.FromMe && last.Receipt != model.Pending && last.Receipt != model.Failed {
+			last.Receipt = model.Sent
+		}
 		c.Last = &last
 	}
 	return c

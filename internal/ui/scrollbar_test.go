@@ -76,6 +76,58 @@ func TestScrollbarDrag(t *testing.T) {
 	}
 }
 
+// TestScrollbarDragSteady drags the thumb of a settings-like list, a tall
+// header over short rows, a pixel at a time: the list must only move on,
+// by a few px each time. Mapping the thumb by an average row height made
+// it run into a short row's next one and back, and leap under the header.
+func TestScrollbarDragSteady(t *testing.T) {
+	u := &UI{pal: &lightPalette}
+	var l widget.List
+	l.Axis = layout.Vertical
+	const n, w, h = 14, 400, 300
+	rowH := func(i int) int {
+		if i == 0 {
+			return 420
+		}
+		return 30 + (i%3)*40
+	}
+	var ops op.Ops
+	var r input.Router
+	frame := func() {
+		ops.Reset()
+		gtx := layout.Context{Ops: &ops, Source: r.Source(), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1},
+			Constraints: layout.Exact(image.Pt(w, h))}
+		u.scrollList(gtx, &l, n, func(gtx C, i int) D { return D{Size: image.Pt(w, rowH(i))} })
+		r.Frame(&ops)
+	}
+	ev := func(kind pointer.Kind, y float32) {
+		r.Queue(pointer.Event{Kind: kind, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary, Position: f32.Pt(w-4, y)})
+		frame()
+	}
+	at := func() int {
+		s := l.Position.Offset
+		for i := range l.Position.First {
+			s += rowH(i)
+		}
+		return s
+	}
+	frame()
+	frame()
+	b := u.bars[&l]
+	y := float32(b.top + b.thumb/2)
+	ev(pointer.Press, y)
+	last := at()
+	for ; y < h; y++ {
+		ev(pointer.Move, y)
+		if a := at(); a < last || a-last > 20 {
+			t.Fatalf("dragged to %v, the list went from %d to %d px", y, last, a)
+		} else {
+			last = a
+		}
+	}
+	ev(pointer.Release, y)
+}
+
 func abs(x int) int {
 	if x < 0 {
 		return -x

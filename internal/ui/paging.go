@@ -52,37 +52,112 @@ func (u *UI) reloadMessages() {
 
 // pageMessages loads the next page when the list, as laid out last frame,
 // is near an end of the loaded messages. A dragged scrollbar waits for its
-// release (convscroll.go).
+// release (convscroll.go). With a backend that reads pages on another
+// goroutine (PagesAsync) the page loads ahead, from further off, and is
+// added once it's here: a page took up to 22 ms to read, which stopped a
+// scrolling list for a few frames every hundred messages.
 func (u *UI) pageMessages(c *model.Chat) {
 	if len(u.msgs) == 0 || u.conv.scrollTo != nil || u.bar(&u.conv.list).dragging {
 		return
 	}
+	async := u.backend.PagesAsync() && u.wake != nil
+	if async && u.conv.page != nil {
+		p := u.conv.page
+		select {
+		case <-p.done:
+			u.conv.page = nil
+			u.addPage(c, p)
+		default:
+			return // still loading
+		}
+	}
+	ahead := loadAhead
+	if async {
+		ahead = asyncAhead
+	}
 	pos := u.conv.list.Position
+	var p *pageLoad
 	switch {
-	case u.conv.olderMore && pos.First < loadAhead:
+	case u.conv.olderMore && pos.First < ahead:
+		p = &pageLoad{chat: c.ID, edge: u.msgs[0].ID, older: true}
+	case u.conv.newerMore && pos.First+pos.Count > len(u.rows(c))-ahead:
+		p = &pageLoad{chat: c.ID, edge: u.msgs[len(u.msgs)-1].ID}
+	default:
+		return
+	}
+	if !async {
+		p.load(u.backend)
+		u.addPage(c, p)
+		return
+	}
+	p.done = make(chan struct{})
+	u.conv.page = p
+	b, wake := u.backend, u.wake
+	go func() {
+		p.load(b)
+		close(p.done)
+		wake()
+	}()
+}
+
+// asyncAhead is loadAhead for pages that load off the UI goroutine: far
+// enough from the end that the page is here before a quick scroll gets
+// there.
+const asyncAhead = 80
+
+// pageLoad is a page of the open chat being loaded: the messages before
+// (older) or after the loaded message edge.
+type pageLoad struct {
+	chat, edge string
+	older      bool
+	done       chan struct{} // closed once loaded, when loaded off the UI goroutine
+	msgs       []*model.Message
+}
+
+func (p *pageLoad) load(b model.Backend) {
+	if p.older {
+		p.msgs = b.MessagesBefore(p.chat, p.edge, messagePage+1)
+	} else {
+		p.msgs = b.MessagesFrom(p.chat, p.edge, messagePage+2)
+	}
+}
+
+// addPage adds a loaded page to the open chat's messages, if it still
+// goes on from one of their ends.
+func (u *UI) addPage(c *model.Chat, p *pageLoad) {
+	if len(u.msgs) == 0 || p.chat != c.ID {
+		return
+	}
+	if p.older {
+		if !u.conv.olderMore || u.msgs[0].ID != p.edge {
+			return
+		}
 		var older []*model.Message
-		older, u.conv.olderMore = more(u.backend.MessagesBefore(c.ID, u.msgs[0].ID, messagePage+1), messagePage, true)
+		older, u.conv.olderMore = more(p.msgs, messagePage, true)
 		msgs := append(older, u.msgs...)
 		if drop := len(msgs) - perf.loadedMsgs; drop > 0 {
 			msgs = slices.Clone(msgs[:len(msgs)-drop]) // let the dropped ones go
 			u.conv.newerMore = true
 		}
 		u.setMsgs(c, msgs)
-	case u.conv.newerMore && pos.First+pos.Count > len(u.rows(c))-loadAhead:
-		newer := u.backend.MessagesFrom(c.ID, u.msgs[len(u.msgs)-1].ID, messagePage+2)
-		if len(newer) == 0 {
-			// The last loaded message is gone from the store.
-			u.loadLatest()
-			return
-		}
-		newer, u.conv.newerMore = more(newer[1:], messagePage, false)
-		msgs := append(u.msgs[:len(u.msgs):len(u.msgs)], newer...)
-		if drop := len(msgs) - perf.loadedMsgs; drop > 0 {
-			msgs = slices.Clone(msgs[drop:])
-			u.conv.olderMore = true
-		}
-		u.setMsgs(c, msgs)
+		return
 	}
+	if !u.conv.newerMore || u.msgs[len(u.msgs)-1].ID != p.edge {
+		return
+	}
+	newer := p.msgs
+	if len(newer) == 0 {
+		// The last loaded message is gone from the store.
+		u.loadLatest()
+		return
+	}
+	newer, u.conv.newerMore = more(newer[1:], messagePage, false)
+	msgs := append(u.msgs[:len(u.msgs):len(u.msgs)], newer...)
+	if drop := len(msgs) - perf.loadedMsgs; drop > 0 {
+		msgs = slices.Clone(msgs[drop:])
+		u.conv.olderMore = true
+	}
+	u.setMsgs(c, msgs)
 }
 
 // setMsgs replaces the loaded messages, keeping the first message on screen

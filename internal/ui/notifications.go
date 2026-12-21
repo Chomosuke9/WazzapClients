@@ -22,7 +22,17 @@ const (
 	// Groups' sound: "on" or "off"; "" is as prefNotifySound, which was
 	// both's (groupSound).
 	prefNotifyGroupSound = "notify_group_sound"
-	prefBackground       = "background" // keep running when the window closes
+	// Reactions to your messages, on unless "off" (WhatsApp's Show reaction
+	// notifications), for one-to-one chats and groups.
+	prefNotifyReactMessages = "notify_react_messages"
+	prefNotifyReactGroups   = "notify_react_groups"
+	// Status: reactions to your status, on unless "off".
+	prefNotifyStatus      = "notify_status"
+	prefNotifyStatusReact = "notify_status_react"
+	prefNotifyStatusSound = "notify_status_sound"
+	// prefOutSound plays a sound as you send a message when "on".
+	prefOutSound   = "out_sound"
+	prefBackground = "background" // keep running when the window closes
 )
 
 func prefOn(b model.Backend, key string) bool { return b.Pref(key) != "off" }
@@ -66,16 +76,37 @@ func setSound(b model.Backend, groups, on bool) {
 // Notifications. Status updates and reactions have none: they don't notify.
 func (u *UI) notifySettings(sub string) []settingsSection {
 	b, groups := u.backend, sub == "notifygroups"
-	key, sound := prefNotifyMessages, prefOn(b, prefNotifySound)
+	if sub == "notifystatus" {
+		on, react, sound := prefOn(b, prefNotifyStatus), prefOn(b, prefNotifyStatusReact), prefOn(b, prefNotifyStatusSound)
+		return []settingsSection{
+			{rows: []settingRow{
+				{key: prefNotifyStatus, kind: setToggle, title: "Show notifications", on: on, run: func() { setPref(b, prefNotifyStatus, !on) }},
+				{key: prefNotifyStatusReact, kind: setToggle, title: "Show reaction notifications", on: on && react, dim: !on,
+					run: func() {
+						if on {
+							setPref(b, prefNotifyStatusReact, !react)
+						}
+					}},
+			}},
+			{rows: []settingRow{{key: prefNotifyStatusSound, kind: setToggle, title: "Play sound", on: sound,
+				run: func() { setPref(b, prefNotifyStatusSound, !sound) }}}},
+		}
+	}
+	key, react, sound := prefNotifyMessages, prefNotifyReactMessages, prefOn(b, prefNotifySound)
 	sec := settingsSection{}
 	if groups {
-		key, sound = prefNotifyGroups, groupSound(b)
+		key, react, sound = prefNotifyGroups, prefNotifyReactGroups, groupSound(b)
 	} else {
 		sec.note = "For one-to-one chats, and the updates of channels you follow."
 	}
-	on := prefOn(b, key)
+	on, reactOn := prefOn(b, key), prefOn(b, react)
 	sec.rows = []settingRow{
 		{key: key, kind: setToggle, title: "Show notifications", on: on, run: func() { setPref(b, key, !on) }},
+		{key: react, kind: setToggle, title: "Show reaction notifications", on: on && reactOn, dim: !on, run: func() {
+			if on {
+				setPref(b, react, !reactOn)
+			}
+		}},
 		{key: sub + ":sound", kind: setToggle, title: "Play sound", on: sound, run: func() { setSound(b, groups, !sound) }},
 	}
 	return []settingsSection{sec}
@@ -113,6 +144,7 @@ type notifier struct {
 	remove  func(id string)
 	tooltip func(string)
 	focused func() bool // the window has focus
+	locked  func() bool // App lock has locked the app: nothing is shown, as in WhatsApp
 	now     func() time.Time
 	// arm tells the host that pending messages wait for flushAt; nil in
 	// tests.
@@ -133,6 +165,7 @@ type chatInfo struct {
 	group, archived bool
 	locked          bool // in Locked chats: the notification says nothing
 	muted           bool
+	muteAll         bool // Mute @all mentions
 	muteUntil       time.Time
 	unread          int
 }
@@ -151,6 +184,7 @@ func newNotifier(b model.Backend, h *host) *notifier {
 		remove:  func(id string) { removeNote(id) },
 		tooltip: desktop.SetTooltip,
 		focused: func() bool { return h.focused },
+		locked:  func() bool { return h.lock != nil && h.lock.locked },
 		now:     time.Now,
 		chats:   map[string]chatInfo{},
 		shown:   map[string]int{},
@@ -159,7 +193,7 @@ func newNotifier(b model.Backend, h *host) *notifier {
 }
 
 func infoOf(c *model.Chat) chatInfo {
-	return chatInfo{name: c.Name, group: c.IsGroup, archived: c.Archived, locked: c.Locked, muted: c.Muted,
+	return chatInfo{name: c.Name, group: c.IsGroup, archived: c.Archived, locked: c.Locked, muted: c.Muted, muteAll: c.MuteAll,
 		muteUntil: c.MuteUntil, unread: c.Unread}
 }
 
@@ -192,6 +226,8 @@ func (n *notifier) event(ev model.Event) {
 			n.read(e.Chat.ID) // read on another device
 		}
 		n.updateTooltip()
+	case model.ReactionNoticeEvent:
+		n.reaction(e)
 	case model.MessageEvent:
 		if e.New && !e.Msg.FromMe {
 			n.pending = append(n.pending, e.Msg)
@@ -248,7 +284,7 @@ func (n *notifier) read(id string) {
 func (n *notifier) flush() {
 	msgs := n.pending
 	n.pending, n.flushAt = nil, time.Time{}
-	if !n.enabled || n.focused() {
+	if !n.enabled || n.focused() || n.locked != nil && n.locked() {
 		return
 	}
 	var order []string
@@ -290,7 +326,7 @@ func (n *notifier) wanted(id string, c chatInfo, known bool, ms []*model.Message
 		return true
 	}
 	for _, m := range ms {
-		if n.forMe(m) {
+		if m.ForMeBut(n.meID, c.muteAll && c.muted) {
 			return true
 		}
 	}
@@ -465,4 +501,64 @@ func defaultPicture(group bool) []byte {
 var defaultPics struct {
 	once          sync.Once
 	person, group []byte
+}
+
+// reaction shows that someone reacted to a message of yours or to your
+// status, as WhatsApp does when Show reaction notifications is on. It
+// replaces the chat's notification, like a new message.
+func (n *notifier) reaction(e model.ReactionNoticeEvent) {
+	if !n.enabled || n.focused() || n.locked != nil && n.locked() {
+		return
+	}
+	p := n.b
+	if e.Status {
+		if !prefOn(p, prefNotifyStatus) || !prefOn(p, prefNotifyStatusReact) {
+			return
+		}
+		body := e.Emoji + " Reacted to your status"
+		if !prefOn(p, prefNotifyPreviews) || privacyNotice(n.prefs()) {
+			body = "New reaction"
+		}
+		n.show(notify.Notification{ID: n.noteID(statusChatID), Title: plainText(e.From), Body: body,
+			Image: defaultPicture(false), Time: e.Time, Silent: !prefOn(p, prefNotifyStatusSound)})
+		return
+	}
+	c, known := n.chats[e.ChatID]
+	group := c.group || strings.HasSuffix(e.ChatID, "@g.us")
+	key, react, sound := prefNotifyMessages, prefNotifyReactMessages, prefOn(p, prefNotifySound)
+	if group {
+		key, react, sound = prefNotifyGroups, prefNotifyReactGroups, groupSound(p)
+	}
+	if !prefOn(p, key) || !prefOn(p, react) || isChannelID(e.ChatID) {
+		return
+	}
+	if known && (c.archived || c.muted && (c.muteUntil.IsZero() || n.now().Before(c.muteUntil))) {
+		return
+	}
+	title := c.name
+	if title == "" {
+		title = e.From
+	}
+	what := "your message"
+	if e.Msg != nil {
+		if t := notificationText(e.Msg); t != "" {
+			what = "\u201c" + t + "\u201d"
+		}
+	}
+	body := "Reacted " + e.Emoji + " to " + what
+	if group {
+		body = e.From + ": " + body
+	}
+	img := n.b.Avatar(e.ChatID)
+	if img == nil {
+		img = defaultPicture(group)
+	}
+	if !prefOn(p, prefNotifyPreviews) {
+		body = "New reaction"
+	}
+	if privacyNotice(n.prefs()) || c.locked {
+		title, body, img = appName, "New reaction", defaultPicture(false)
+	}
+	n.show(notify.Notification{ID: n.noteID(e.ChatID), Title: plainText(title), Body: body, Image: img,
+		Time: e.Time, Silent: !sound, Reply: !c.locked})
 }

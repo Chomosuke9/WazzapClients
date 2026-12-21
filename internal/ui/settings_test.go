@@ -189,7 +189,6 @@ func TestZoom(t *testing.T) {
 func TestSettingsConfirmButtons(t *testing.T) {
 	u := New(mock.New())
 	for _, c := range []struct{ view, row, action string }{
-		{"profile", "rmphoto", "Remove"},
 		{"blocked", "blocked:spam1", "Unblock"},
 	} {
 		u.ShowPage(c.view)
@@ -203,5 +202,19 @@ func TestSettingsConfirmButtons(t *testing.T) {
 			t.Errorf("%s: buttons %q, want [%s Cancel]", c.row, labels, c.action)
 		}
 		u.closeDialog()
+	}
+	// Your picture's menu: Remove asks the same way.
+	u.ShowPage("profile")
+	for _, it := range u.myPhotoItems() {
+		if it.key == "myphoto:remove" {
+			it.run()
+			if len(u.dialog.buttons) != 2 || u.dialog.buttons[0].label != "Remove" {
+				t.Errorf("remove photo buttons: %+v", u.dialog.buttons)
+			}
+			u.closeDialog()
+		}
+	}
+	if items := u.myPhotoItems(); len(items) == 0 || items[len(items)-1].key == "" {
+		t.Error("no picture menu")
 	}
 }

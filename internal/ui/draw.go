@@ -234,12 +234,30 @@ func clickable(gtx C, c *widget.Clickable, w layout.Widget) D {
 func (u *UI) iconButton(gtx C, c *widget.Clickable, ic *icon.Icon, box, size unit.Dp, col color.NRGBA) D {
 	return clickable(gtx, c, func(gtx C) D {
 		sz := gtx.Dp(box)
-		if h := u.hover(gtx, c); h > 0 {
+		h := u.hover(gtx, c)
+		if ic == icMenu || ic == icAttach {
+			// The button whose menu is open keeps its round highlight, as
+			// WhatsApp's do: it's the one the pointer was on as it opened.
+			if !u.popupOpen() {
+				if u.menuFrom == c {
+					u.menuFrom = nil
+				}
+			} else if u.menuFrom == nil && c.Hovered() {
+				u.menuFrom = c
+			}
+			if u.menuFrom == c {
+				h = 1
+			}
+		}
+		if h > 0 {
 			fillCircle(gtx, image.Pt(sz/2, sz/2), sz/2, faded(u.pal.Hover, h))
 		}
 		return centerIn(gtx, sz, iconW(ic, size, col))
 	})
 }
+
+// popupOpen reports whether a menu is open: the ⋮ menu or a context menu.
+func (u *UI) popupOpen() bool { return u.menu.open || u.ctx.kind != ctxNone }
 
 // badge draws the unread-count pill.
 func (u *UI) badge(gtx C, n int) D {

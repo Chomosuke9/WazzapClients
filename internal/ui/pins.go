@@ -15,7 +15,8 @@ import (
 // Pinned messages: the banner under the open chat's header, and how long
 // a pin lasts.
 
-// pinChoices are how long a message can be pinned, as on WhatsApp.
+// pinChoices are how long a message can be pinned: WhatsApp's 24 hours,
+// 7 days (the default) and Always, with 30 days kept as an extra.
 var pinChoices = []struct {
 	label string
 	d     time.Duration
@@ -23,6 +24,7 @@ var pinChoices = []struct {
 	{"24 hours", 24 * time.Hour},
 	{"7 days", 7 * 24 * time.Hour},
 	{"30 days", 30 * 24 * time.Hour},
+	{"Always", model.PinForever},
 }
 
 // togglePin unpins m, or asks how long to pin it.
@@ -34,21 +36,23 @@ func (u *UI) togglePin(m *model.Message) {
 	u.openPinMenu(m)
 }
 
-// openPinMenu asks how long to pin m, at the pointer.
+// openPinMenu asks how long to pin m, in WhatsApp's dialog of radio
+// buttons with Cancel and Pin.
 func (u *UI) openPinMenu(m *model.Message) {
-	u.ctx = ctxMenu{kind: ctxPin, chatID: m.ChatID, msg: m, at: u.mouse}
-}
-
-func (u *UI) pinItems(m *model.Message) []menuItem {
-	note := "Choose how long your pin lasts. You can unpin at any time."
+	body := "You can unpin at any time."
 	if p := &u.conv.pins; p.chat == m.ChatID && len(p.list) >= model.PinsMax {
-		note += " It replaces the oldest pin."
+		body += " This pin will replace the oldest one."
 	}
-	items := []menuItem{{note: true, label: note}}
-	for _, c := range pinChoices {
-		items = append(items, menuItem{key: "pin:" + c.label, label: c.label, run: func() { u.backend.PinMessage(m, c.d) }})
+	labels := make([]string, len(pinChoices))
+	for i, c := range pinChoices {
+		labels[i] = c.label
 	}
-	return items
+	d := &u.dialog
+	u.confirm("Choose how long your pin lasts", body,
+		dialogButton{label: "Pin", primary: true, run: func() {
+			u.backend.PinMessage(m, pinChoices[d.choice].d)
+		}})
+	d.choices, d.choice = labels, 1
 }
 
 // pinState is the open chat's pinned messages. The banner shows one at a
@@ -95,6 +99,10 @@ func (u *UI) layoutPinnedBanner(gtx C, m *model.Message) D {
 		pins.at = (pins.at + 1) % len(pins.list)
 		gtx.Execute(op.InvalidateCmd{})
 	}
+	more := u.btn("pinned:more")
+	if more.Clicked(gtx) {
+		u.ctx = ctxMenu{kind: ctxPinned, chatID: pins.chat, at: u.mouse}
+	}
 	gtx.Constraints.Min.X = gtx.Constraints.Max.X
 	defer u.hiding(gtx, "pinned", cl.Hovered())()
 	return clickable(gtx, cl, func(gtx C) D {
@@ -113,6 +121,18 @@ func (u *UI) layoutPinnedBanner(gtx C, m *model.Message) D {
 						layout.Rigid(u.label(14.5, who, p.TextSecondary, labelOpts{weight: font.Medium, maxLines: 1}).Layout),
 						layout.Rigid(u.label(14.5, ": ", p.TextSecondary, labelOpts{weight: font.Medium, maxLines: 1}).Layout),
 						layout.Flexed(1, u.label(14.5, firstLine(txt), p.TextSecondary, labelOpts{maxLines: 1}).Layout),
+						layout.Rigid(func(gtx C) D {
+							// A ⌄ while the pointer is over the banner, as
+							// WhatsApp Web shows it, for Unpin.
+							v := max(u.hover(gtx, cl), u.hover(gtx, more))
+							if u.ctx.kind == ctxPinned {
+								v = 1
+							}
+							if v == 0 {
+								return D{Size: image.Pt(gtx.Dp(32), 0)}
+							}
+							return u.iconButton(gtx, more, icChevron, 32, 22, withAlpha(p.TextSecondary, uint8(255*v)))
+						}),
 					)
 				})
 			})
@@ -134,4 +154,14 @@ func (u *UI) layoutPinnedBanner(gtx C, m *model.Message) D {
 		}
 		return d
 	})
+}
+
+// pinnedMenuItems are the pinned banner's ⌄: back to the message, or
+// unpin it.
+func (u *UI) pinnedMenuItems(m *model.Message) []menuItem {
+	items := []menuItem{{key: "goto", ic: icChevronRight, label: "Go to message", run: func() { u.jumpTo(m.ID) }}}
+	if !isChannelID(m.ChatID) {
+		items = append(items, menuItem{key: "unpin", ic: icPin, label: "Unpin", run: func() { u.backend.PinMessage(m, 0) }})
+	}
+	return items
 }

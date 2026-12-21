@@ -2,7 +2,6 @@ package ui
 
 import (
 	"testing"
-	"time"
 
 	"github.com/chomosuke9/wazzapclients/internal/model"
 )
@@ -83,24 +82,25 @@ func TestReplies(t *testing.T) {
 	}
 }
 
-// Pinning asks for how long; unpinning doesn't.
+// Pinning asks for how long in a dialog, 7 days picked; unpinning doesn't.
 func TestPinDuration(t *testing.T) {
 	ft := newFloatTest("work")
 	m := ft.msgs[0]
 	ft.togglePin(m)
-	if ft.ctx.kind != ctxPin {
-		t.Fatalf("menu %v", ft.ctx.kind)
+	d := &ft.dialog
+	if !d.isOpen() || len(d.choices) != len(pinChoices) || d.choices[d.choice] != "7 days" {
+		t.Fatalf("dialog %q choices %v at %d", d.title, d.choices, d.choice)
 	}
-	items := ft.pinItems(m)
-	if len(items) != 1+len(pinChoices) || !items[0].note {
-		t.Fatalf("items %+v", items)
+	if pinChoices[len(pinChoices)-1].d != model.PinForever {
+		t.Error("no Always")
 	}
-	items[3].run()
+	d.choice = len(pinChoices) - 1
+	d.buttons[0].run()
+	ft.closeDialog()
 	ft.applyEvents()
-	if !ft.conv.pins.has(m.ID) || pinChoices[2].d != 30*24*time.Hour {
+	if !ft.conv.pins.has(m.ID) {
 		t.Error("not pinned")
 	}
-	ft.closeMenu()
 	ft.togglePin(ft.conv.pins.shown())
 	ft.applyEvents()
 	if ft.conv.pins.has(m.ID) || ft.ctx.isOpen() {

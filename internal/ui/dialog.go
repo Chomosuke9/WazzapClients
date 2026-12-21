@@ -2,6 +2,8 @@ package ui
 
 import (
 	"image"
+	"image/color"
+	"slices"
 	"strings"
 	"time"
 
@@ -11,6 +13,7 @@ import (
 	"gioui.org/op"
 	"gioui.org/op/clip"
 	"gioui.org/text"
+	"gioui.org/unit"
 	"gioui.org/widget"
 
 	"github.com/chomosuke9/wazzapclients/internal/model"
@@ -33,7 +36,6 @@ const (
 	dialogAppLock    // App lock's password and auto-lock (applock.go)
 	dialogPack       // a sticker pack (stickerpack.go)
 	dialogMyPacks    // Your stickers: the packs added to the picker (stickermanage.go)
-	dialogChannel    // Create channel (channelinfo.go)
 	dialogSchedule   // Schedule message (scheduled.go)
 	dialogTranscript // why a voice message has no transcript (transcripts.go)
 	dialogShortcuts  // Keyboard shortcuts (settingsdetail.go)
@@ -42,6 +44,7 @@ const (
 	dialogPollOption // adding an option to a poll (polladd.go)
 	dialogTranslate  // a chat's translations: its language, automatically (translations.go)
 	dialogMemberTag  // your member tag in a group (membertag.go)
+	dialogEditMsg    // Edit message, over the chat (editmodal.go)
 )
 
 type dialogButton struct {
@@ -50,12 +53,28 @@ type dialogButton struct {
 	danger   bool // filled red
 	flat     bool // green text alone, without the outline
 	disabled bool
-	run      func()
+	// ready, when set, keeps the button disabled while it returns false.
+	ready func() bool
+	run   func()
+}
+
+// pickOne reports whether the chat picker opens the chat picked, rather
+// than ticking chats to send to.
+func (d *dialogState) pickOne() bool { return d.shareText != "" || len(d.sendFiles) > 0 }
+
+// dialogBullet is one of an intro dialog's rows: an icon and a sentence.
+type dialogBullet struct {
+	ic    *icon.Icon
+	glyph func(gtx C, col color.NRGBA) D // instead of ic
+	text  string
+	sub   string // a second, grey line under text
+	green bool   // the icon in the accent colour
 }
 
 // dialogState is the open modal: a confirmation or the forward picker.
 type dialogState struct {
 	kind    dialogKind
+	stacked bool // WA's narrow card: centred title, full-width pills
 	title   string
 	body    string
 	snippet *snippetDialog // dialogPayload's
@@ -66,6 +85,20 @@ type dialogState struct {
 	anim    tween
 
 	// Optional acknowledgment: primary actions wait until it is checked.
+	// toggle is a switch in a shaded box above the buttons, like Clear
+	// chat's "Keep starred messages"; the buttons read toggleOn.
+	toggle, toggleSub string
+	toggleOn          bool
+	// art is drawn centred above the title; bullets are icon rows under
+	// the body; closeX adds a ✕ at the top right (WhatsApp's intro cards).
+	art     layout.Widget
+	bullets []dialogBullet
+	closeX  bool
+	centred bool // title and body centred under the art
+	// choices are radio buttons under the body; choice is the picked one.
+	choices   []string
+	under     layout.Widget // drawn under the choices (Export chat's dates)
+	choice    int
 	agreement string
 	agreed    bool
 
@@ -76,7 +109,19 @@ type dialogState struct {
 	// shareText makes it the picker of a share link with no number
 	// (applink.go): the chat picked opens with the text in its composer.
 	shareText string
-	addTo     string // the group to add the picked people to
+	// sendFiles makes it the picker of the chat that files picked first
+	// (the empty pane's Send document) go to.
+	sendFiles []model.Attachment
+	// toList makes it New list's "Add to list": the chats ticked are the
+	// list's, set on ✓.
+	toList bool
+	// toBlock makes it Blocked contacts' "Add blocked contact": the people
+	// ticked are blocked on ✓, after a question.
+	toBlock bool
+	// toFav makes it Favourites' "Add to Favourites": the chats ticked
+	// become favourites on ✓.
+	toFav bool
+	addTo string // the group to add the picked people to
 	// shareHistory shares the group's recent messages with them
 	// (grouphistory.go's Share recent messages).
 	shareHistory bool
@@ -95,6 +140,7 @@ type dialogState struct {
 	list                    widget.List
 	rows                    []fwdRow          // the list: headers, chats and contacts, a buffer reused every frame
 	people                  []*model.Contact  // saved contacts with no chat, read once the picker opens
+	everyone                []*model.Contact  // every saved contact, A–Z (Send contacts)
 	abouts                  map[string]string // the contacts' abouts, by ID
 	read                    bool              // people was read
 	bar                     tween             // the send bar, shown once a chat is picked
@@ -166,6 +212,7 @@ func (u *UI) confirmDelete(msgs []*model.Message) {
 		u.endSelect()
 	}})
 	u.confirm(title, "", buttons...)
+	u.dialog.stacked = true
 }
 
 func (u *UI) openForward(msgs []*model.Message) {
@@ -178,6 +225,13 @@ func (u *UI) openForward(msgs []*model.Message) {
 	if msgs = keep; len(msgs) == 0 {
 		return
 	}
+	u.openChatPicker(msgs)
+}
+
+// openChatPicker opens the forward dialog's chat and contact picker:
+// to forward msgs, or, with none, for the caller to set what it picks for
+// (Send contacts, Share contact).
+func (u *UI) openChatPicker(msgs []*model.Message) {
 	u.dialog = dialogState{kind: dialogForward, fwd: msgs, statusQuality: savedQuality(u.backend, u.rawPhotos)}
 	u.dialog.search.SingleLine = true
 	u.dialog.list.Axis = layout.Vertical
@@ -192,6 +246,9 @@ func (u *UI) layoutDialog(gtx C) {
 	p := u.pal
 	if d.isOpen() && noFocus(&d.scrim).Clicked(gtx) {
 		u.closeDialog()
+	}
+	if d.kind == dialogEditMsg && d.closing && u.conv.edit.msg != nil {
+		u.cancelEdit() // closed by its X, the scrim or Esc
 	}
 	v := d.anim.step(gtx, d.isOpen(), durDialog)
 	if v == 0 && d.closing {
@@ -238,8 +295,6 @@ func (u *UI) layoutDialog(gtx C) {
 		panel = record(gtx, u.packPanel)
 	case dialogMyPacks:
 		panel = record(gtx, u.myPacksPanel)
-	case dialogChannel:
-		panel = record(gtx, u.createChannelPanel)
 	case dialogSchedule:
 		panel = record(gtx, u.schedulePanel)
 	case dialogTranscript:
@@ -256,8 +311,18 @@ func (u *UI) layoutDialog(gtx C) {
 		panel = record(gtx, u.translatePanel)
 	case dialogMemberTag:
 		panel = record(gtx, u.memberTagPanel)
+	case dialogEditMsg:
+		panel = record(gtx, u.editMsgPanel)
 	}
 	x, y := (sz.X-panel.size.X)/2, (sz.Y-panel.size.Y)/2
+	if d.kind == dialogMemberTag && u.conv.paneW > 0 && u.conv.paneW <= sz.X {
+		// Over the conversation, beside the info panel, as WhatsApp Web
+		// places it.
+		left, right := sz.X-u.conv.paneW, sz.X-u.conv.infoShown
+		if right-left >= panel.size.X+gtx.Dp(16) {
+			x = left + (right-left-panel.size.X)/2
+		}
+	}
 	r := gtx.Dp(16)
 	rect := image.Rectangle{Max: panel.size}.Add(image.Pt(x, y))
 	defer pushFx(gtx, e, scaleAt(rect.Min.Add(rect.Size().Div(2)), lerp(0.95, 1, e))).Pop()
@@ -277,11 +342,22 @@ func (u *UI) layoutDialog(gtx C) {
 func (u *UI) confirmPanel(gtx C) D {
 	d := &u.dialog
 	p := u.pal
+	if d.closeX && d.isOpen() && u.btn("dialog:x").Clicked(gtx) {
+		u.closeDialog()
+	}
+	for i := range d.choices {
+		if d.isOpen() && u.btn("dialog:choice:"+itoa(i)).Clicked(gtx) {
+			d.choice = i
+		}
+	}
+	if d.toggle != "" && d.isOpen() && u.btn("dialog:toggle").Clicked(gtx) {
+		d.toggleOn = !d.toggleOn
+	}
 	if d.agreement != "" && d.isOpen() && u.btn("dialog:agreement").Clicked(gtx) {
 		d.agreed = !d.agreed
 	}
 	for i, bt := range d.buttons {
-		blocked := bt.disabled || (d.agreement != "" && bt.primary && !d.agreed)
+		blocked := bt.disabled || (d.agreement != "" && bt.primary && !d.agreed) || (bt.ready != nil && !bt.ready())
 		if u.btn("dialog:"+itoa(i+1)).Clicked(gtx) && d.isOpen() && !blocked {
 			u.closeDialog() // and keep drawing it as it fades
 			if bt.run != nil {
@@ -290,16 +366,37 @@ func (u *UI) confirmPanel(gtx C) D {
 			break
 		}
 	}
+	// Buttons: stacked when there are three or the dialog asks for it, in a
+	// row otherwise.
+	stack := d.stacked || len(d.buttons) > 2
 	w := min(gtx.Dp(480), gtx.Constraints.Max.X-gtx.Dp(32))
+	if stack {
+		w = min(gtx.Dp(340), gtx.Constraints.Max.X-gtx.Dp(32))
+	}
 	gtx.Constraints = layout.Constraints{Min: image.Pt(w, 0), Max: image.Pt(w, gtx.Constraints.Max.Y)}
-	return layout.UniformInset(24).Layout(gtx, func(gtx C) D {
-		children := []layout.FlexChild{
+	dims := layout.UniformInset(24).Layout(gtx, func(gtx C) D {
+		var children []layout.FlexChild
+		if d.art != nil {
+			children = append(children, layout.Rigid(func(gtx C) D {
+				return layout.Inset{Top: 8, Bottom: 14}.Layout(gtx, func(gtx C) D {
+					gtx.Constraints.Min.X = gtx.Constraints.Max.X
+					return layout.N.Layout(gtx, d.art)
+				})
+			}))
+		}
+		children = append(children,
 			layout.Rigid(func(gtx C) D {
+				if stack || d.centred {
+					l := u.label(20, d.title, p.Text)
+					l.MaxLines = 0
+					l.Alignment = text.Middle
+					gtx.Constraints.Min.X = gtx.Constraints.Max.X
+					return l.Layout(gtx)
+				}
 				l := u.label(19.5, d.title, p.Text, labelOpts{weight: font.Medium})
 				l.MaxLines = 0
 				return l.Layout(gtx)
-			}),
-		}
+			}))
 		body := d.body
 		if d.bodyFn != nil {
 			body = d.bodyFn()
@@ -310,21 +407,73 @@ func (u *UI) confirmPanel(gtx C) D {
 				layout.Rigid(func(gtx C) D {
 					l := u.label(14.5, body, p.TextSecondary)
 					l.MaxLines = 0
+					if d.centred {
+						l.Color = p.Text
+						l.Alignment = text.Middle
+						gtx.Constraints.Min.X = gtx.Constraints.Max.X
+					}
 					return l.Layout(gtx)
 				}))
+		}
+		for _, b := range d.bullets {
+			children = append(children, layout.Rigid(func(gtx C) D {
+				return layout.Inset{Top: 18}.Layout(gtx, func(gtx C) D {
+					col := p.Text
+					if b.green {
+						col = p.Green
+					}
+					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+						layout.Rigid(func(gtx C) D {
+							if b.glyph != nil {
+								return b.glyph(gtx, col)
+							}
+							return iconW(b.ic, 24, col)(gtx)
+						}),
+						layout.Rigid(layout.Spacer{Width: 18}.Layout),
+						layout.Flexed(1, func(gtx C) D {
+							l := u.label(15, b.text, p.Text)
+							l.MaxLines = 0
+							if b.sub == "" {
+								return l.Layout(gtx)
+							}
+							l.TextSize = 16
+							s := u.label(14, b.sub, p.TextSecondary)
+							s.MaxLines = 0
+							return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+								layout.Rigid(l.Layout),
+								layout.Rigid(layout.Spacer{Height: 4}.Layout),
+								layout.Rigid(s.Layout))
+						}))
+				})
+			}))
+		}
+		if len(d.choices) > 0 {
+			children = append(children,
+				layout.Rigid(layout.Spacer{Height: 10}.Layout),
+				layout.Rigid(u.dialogChoices))
+			if d.under != nil {
+				children = append(children, layout.Rigid(d.under))
+			}
+		}
+		if d.toggle != "" {
+			children = append(children,
+				layout.Rigid(layout.Spacer{Height: 18}.Layout),
+				layout.Rigid(u.dialogToggle))
 		}
 		if d.agreement != "" {
 			children = append(children,
 				layout.Rigid(layout.Spacer{Height: 18}.Layout),
 				layout.Rigid(u.dialogAgreement))
 		}
-		children = append(children, layout.Rigid(layout.Spacer{Height: 26}.Layout))
-		// Buttons: stacked when there are three (delete), in a row otherwise.
-		stack := len(d.buttons) > 2
+		gap := unit.Dp(26)
+		if stack {
+			gap = 20
+		}
+		children = append(children, layout.Rigid(layout.Spacer{Height: gap}.Layout))
 		var btns []layout.FlexChild
 		for i, bt := range d.buttons {
 			i, bt := i, bt
-			bt.disabled = bt.disabled || (d.agreement != "" && bt.primary && !d.agreed)
+			bt.disabled = bt.disabled || (d.agreement != "" && bt.primary && !d.agreed) || (bt.ready != nil && !bt.ready())
 			if i > 0 {
 				if stack {
 					btns = append(btns, layout.Rigid(layout.Spacer{Height: 10}.Layout))
@@ -333,14 +482,15 @@ func (u *UI) confirmPanel(gtx C) D {
 				}
 			}
 			btns = append(btns, layout.Rigid(func(gtx C) D {
+				if stack {
+					return u.stackedDialogButton(gtx, "dialog:"+itoa(i+1), bt)
+				}
 				return u.dialogButton(gtx, "dialog:"+itoa(i+1), bt)
 			}))
 		}
 		if stack {
 			children = append(children, layout.Rigid(func(gtx C) D {
-				return layout.E.Layout(gtx, func(gtx C) D {
-					return layout.Flex{Axis: layout.Vertical, Alignment: layout.End}.Layout(gtx, btns...)
-				})
+				return layout.Flex{Axis: layout.Vertical}.Layout(gtx, btns...)
 			}))
 		} else {
 			// Cancel goes first (left), the action last, like WhatsApp.
@@ -355,6 +505,22 @@ func (u *UI) confirmPanel(gtx C) D {
 		}
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
 	})
+	if d.closeX {
+		c := u.btn("dialog:x")
+		sz := gtx.Dp(36)
+		off := op.Offset(image.Pt(dims.Size.X-sz-gtx.Dp(14), gtx.Dp(14))).Push(gtx.Ops)
+		clickable(gtx, c, func(gtx C) D {
+			semantic.LabelOp("Close").Add(gtx.Ops)
+			if h := u.hover(gtx, c); h > 0 {
+				fillCircle(gtx, image.Pt(sz/2, sz/2), sz/2, faded(p.Hover, h))
+			}
+			ic := record(gtx, iconW(icClose, 24, p.Text))
+			ic.at(gtx, (sz-ic.size.X)/2, (sz-ic.size.Y)/2)
+			return D{Size: image.Pt(sz, sz)}
+		})
+		off.Pop()
+	}
+	return dims
 }
 
 func (u *UI) dialogAgreement(gtx C) D {
@@ -377,6 +543,77 @@ func (u *UI) dialogAgreement(gtx C) D {
 				return l.Layout(gtx)
 			}),
 		)
+	})
+}
+
+// dialogChoices are the dialog's radio buttons, one row each.
+func (u *UI) dialogChoices(gtx C) D {
+	d, p := &u.dialog, u.pal
+	var rows []layout.FlexChild
+	for i, label := range d.choices {
+		rows = append(rows, layout.Rigid(func(gtx C) D {
+			c := u.btn("dialog:choice:" + itoa(i))
+			return clickable(gtx, c, func(gtx C) D {
+				semantic.RadioButton.Add(gtx.Ops)
+				semantic.SelectedOp(d.choice == i).Add(gtx.Ops)
+				semantic.LabelOp(label).Add(gtx.Ops)
+				h := gtx.Dp(48)
+				gtx.Constraints.Min = image.Point{}
+				on := d.choice == i
+				sz := gtx.Dp(22)
+				ctr := image.Pt(gtx.Dp(2)+sz/2, h/2)
+				ring := mix(p.TextSecondary, p.Text, 0.3*u.hover(gtx, c))
+				if on {
+					ring = p.Green
+				}
+				fillCircle(gtx, ctr, sz/2, ring)
+				fillCircle(gtx, ctr, sz/2-max(1, gtx.Dp(2)), p.Dialog)
+				if on {
+					fillCircle(gtx, ctr, sz/2-gtx.Dp(5), p.Green)
+				}
+				l := record(gtx, u.label(15, label, p.Text, labelOpts{maxLines: 1}).Layout)
+				x := gtx.Dp(2) + sz + gtx.Dp(18)
+				l.at(gtx, x, (h-l.size.Y)/2)
+				return D{Size: image.Pt(gtx.Constraints.Max.X, h)}
+			})
+		}))
+	}
+	return layout.Flex{Axis: layout.Vertical}.Layout(gtx, rows...)
+}
+
+// dialogToggle is the switch row in its shaded box.
+func (u *UI) dialogToggle(gtx C) D {
+	d, p := &u.dialog, u.pal
+	c := u.btn("dialog:toggle")
+	return clickable(gtx, c, func(gtx C) D {
+		semantic.Switch.Add(gtx.Ops)
+		semantic.SelectedOp(d.toggleOn).Add(gtx.Ops)
+		semantic.LabelOp(d.toggle).Add(gtx.Ops)
+		w := gtx.Constraints.Max.X
+		body := record(gtx, func(gtx C) D {
+			gtx.Constraints.Min = image.Point{}
+			return layout.Inset{Left: 18, Right: 16, Top: 14, Bottom: 14}.Layout(gtx, func(gtx C) D {
+				gtx.Constraints.Min.X = gtx.Constraints.Max.X
+				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+					layout.Flexed(1, func(gtx C) D {
+						return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+							layout.Rigid(u.label(14.5, d.toggle, p.Text).Layout),
+							layout.Rigid(func(gtx C) D {
+								if d.toggleSub == "" {
+									return D{}
+								}
+								l := u.label(12.5, d.toggleSub, p.TextSecondary)
+								l.MaxLines = 0
+								return layout.Inset{Top: 4}.Layout(gtx, l.Layout)
+							}))
+					}),
+					layout.Rigid(layout.Spacer{Width: 16}.Layout),
+					layout.Rigid(func(gtx C) D { return u.themeSwitch(gtx, "dialog:toggle", d.toggleOn) }))
+			})
+		})
+		fillRRect(gtx, image.Rect(0, 0, w, body.size.Y), gtx.Dp(14), mix(p.Dialog, p.Text, 0.05+0.04*u.hover(gtx, c)))
+		body.at(gtx, 0, 0)
+		return D{Size: image.Pt(w, body.size.Y)}
 	})
 }
 
@@ -414,6 +651,44 @@ func (u *UI) dialogButton(gtx C, key string, bt dialogButton) D {
 	})
 }
 
+// stackedDialogButton is a full-width pill in WA's narrow dialogs: outlined
+// with red text for the destructive choice, green text otherwise, and Cancel
+// as plain text with no outline.
+func (u *UI) stackedDialogButton(gtx C, key string, bt dialogButton) D {
+	p := u.pal
+	c := u.btn(key)
+	if bt.disabled {
+		gtx = gtx.Disabled()
+	}
+	return clickable(gtx, c, func(gtx C) D {
+		w := gtx.Constraints.Max.X
+		h := gtx.Dp(46)
+		gtx.Constraints.Min = image.Point{}
+		fg, bg, border := p.Green, p.Dialog, p.PopupBorder
+		switch {
+		case bt.disabled:
+			fg = p.TextSecondary
+		case bt.danger:
+			fg = p.Danger
+		case bt.primary:
+			fg, bg, border = p.OnGreen, p.Green, p.Green
+		}
+		if bt.flat || bt.label == "Cancel" {
+			border = bg
+		}
+		if !bt.disabled {
+			bg = mix(bg, p.Text, 0.06*u.hover(gtx, c))
+			if border == p.Dialog {
+				border = bg
+			}
+		}
+		lbl := record(gtx, u.label(14.5, bt.label, fg, labelOpts{weight: font.Medium, maxLines: 1}).Layout)
+		borderRRect(gtx, image.Rect(0, 0, w, h), h/2, bg, border)
+		lbl.at(gtx, (w-lbl.size.X)/2, (h-lbl.size.Y)/2)
+		return D{Size: image.Pt(w, h)}
+	})
+}
+
 // forwardPanel lists chats to forward to, with search and a send bar.
 func (u *UI) forwardPanel(gtx C) D {
 	d := &u.dialog
@@ -425,11 +700,41 @@ func (u *UI) forwardPanel(gtx C) D {
 		u.confirmDeleteCustomMention(d.mentionFor, d.mentionEdit)
 		return D{} // the confirmation took the dialog's place
 	}
+	if d.addTo != "" && u.btn("fwd:addshare").Clicked(gtx) {
+		// Share the group's invite link, as WhatsApp's round Share button
+		// does: the link goes to the chats you pick.
+		u.fetchGroupLink(d.addTo, false, func(link string) { u.openShareText(link) })
+	}
+	if d.addTo != "" && u.btn("fwd:addcopy").Clicked(gtx) {
+		u.fetchGroupLink(d.addTo, false, func(link string) {
+			u.pendingCopy = link
+			u.toast("Link copied")
+		})
+	}
 	if d.addTo != "" && u.btn("fwd:sharehist").Clicked(gtx) {
 		d.shareHistory = !d.shareHistory
 	}
+	if d.forwarding() && u.btn("fwd:newgroup").Clicked(gtx) && d.isOpen() {
+		// A new group to forward to: the new-group flow, as WhatsApp Web's
+		// header button opens it.
+		u.closeDialog()
+		u.openNewGroup(nil)
+	}
 	sent := u.btn("fwd:send").Clicked(gtx) && d.isOpen()
-	if sent && d.mentionFor != "" {
+	if sent && d.toBlock && len(d.picked) > 0 {
+		u.confirmBlockPicked(slices.Clone(d.picked))
+	} else if sent && d.toFav {
+		for _, id := range d.picked {
+			u.backend.SetFavorite(id, true)
+			if c := u.chatByID(id); c != nil {
+				c.Favorite = true
+			}
+		}
+		u.closeDialog()
+	} else if sent && d.toList {
+		u.newChat.listPicked = slices.Clone(d.picked)
+		u.closeDialog()
+	} else if sent && d.mentionFor != "" {
 		u.saveCustomMention(d)
 	} else if sent && len(d.picked) > 0 {
 		if d.addTo != "" {
@@ -457,7 +762,11 @@ func (u *UI) forwardPanel(gtx C) D {
 				// A channel's posts shared to your status, each an update.
 				chats = append(chats[:i:i], chats[i+1:]...)
 				for _, m := range d.fwd {
-					u.shareToStatus(m, d.statusQuality)
+					if isChannelID(m.ChatID) || m.FromChannel != nil {
+						u.shareToStatus(m, d.statusQuality)
+					} else {
+						u.postChatStatus(m, d.statusQuality)
+					}
 				}
 			}
 			if len(chats) > 0 {
@@ -467,7 +776,7 @@ func (u *UI) forwardPanel(gtx C) D {
 		}
 		u.closeDialog()
 	}
-	ready := len(d.picked) > 0
+	ready := len(d.picked) > 0 || d.toList // a list may be left empty
 	problem := ""
 	if d.mentionFor != "" {
 		problem = u.customMentionProblem(d.mentionFor, d.listName.Text(), d.mentionEdit)
@@ -480,9 +789,16 @@ func (u *UI) forwardPanel(gtx C) D {
 	}
 	rows := u.forwardRows(d)
 	for _, r := range rows {
-		if r.header == "" && d.shareText != "" && u.btn("fwd:"+r.id).Clicked(gtx) && d.isOpen() {
+		if r.header == "" && d.pickOne() && u.btn("fwd:"+r.id).Clicked(gtx) && d.isOpen() {
 			u.closeDialog()
 			u.openLinkedChat(r.id, u.forwardName(d, r.id), d.shareText)
+			if len(d.sendFiles) > 0 && u.selected != nil && u.selected.ID == r.id {
+				files := make([]*attachFile, len(d.sendFiles))
+				for i, f := range d.sendFiles {
+					files[i] = &attachFile{Attachment: f}
+				}
+				u.addFiles(r.id, files)
+			}
 			continue
 		}
 		if r.header == "" && u.btn("fwd:"+r.id).Clicked(gtx) {
@@ -505,11 +821,23 @@ func (u *UI) forwardPanel(gtx C) D {
 		title = "Share contact"
 	case d.shareText != "":
 		title = "Send message to"
+	case len(d.sendFiles) > 0:
+		title = "Send document to"
+	case d.toList:
+		title = "Add to list"
+	case d.toBlock:
+		title = "Add blocked contact"
+	case d.toFav:
+		title = "Add to Favourites"
 	case d.contacts:
-		title = "Share contacts"
+		title = "Send contacts"
 	}
 	w := min(gtx.Dp(460), gtx.Constraints.Max.X-gtx.Dp(32))
 	h := min(gtx.Dp(640), gtx.Constraints.Max.Y-gtx.Dp(48))
+	if d.forwarding() || d.addTo != "" {
+		// Forward's picker and Add member are tall, as WhatsApp Web's are.
+		h = min(gtx.Dp(940), gtx.Constraints.Max.Y-gtx.Dp(56))
+	}
 	gtx.Constraints = layout.Exact(image.Pt(w, h))
 	defer clip.UniformRRect(image.Rectangle{Max: image.Pt(w, h)}, gtx.Dp(16)).Push(gtx.Ops).Pop()
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
@@ -521,6 +849,9 @@ func (u *UI) forwardPanel(gtx C) D {
 						layout.Rigid(layout.Spacer{Width: 12}.Layout),
 						layout.Flexed(1, u.label(18, title, p.Text, labelOpts{weight: font.Medium, maxLines: 1}).Layout),
 						layout.Rigid(func(gtx C) D {
+							if d.forwarding() {
+								return u.iconButton(gtx, u.btn("fwd:newgroup"), icGroupAdd, 40, 24, p.IconStrong)
+							}
 							if d.mentionEdit == "" {
 								return D{}
 							}
@@ -553,8 +884,21 @@ func (u *UI) forwardPanel(gtx C) D {
 		}),
 		layout.Rigid(func(gtx C) D {
 			return layout.Inset{Left: 16, Right: 16, Bottom: 8}.Layout(gtx, func(gtx C) D {
-				return u.searchField(gtx, &d.search, "Search name or number")
+				hint := "Search name or number"
+				if d.toList || d.forwarding() || d.addTo != "" {
+					hint = "Search name, number or @username"
+				}
+				return u.searchField(gtx, &d.search, hint)
 			})
+		}),
+		layout.Rigid(func(gtx C) D {
+			if d.addTo == "" {
+				return D{}
+			}
+			if info := u.timerInfo(d.addTo); info == nil || !u.isAdminIn(info) {
+				return D{} // only admins get the invite link
+			}
+			return u.addMemberActions(gtx)
 		}),
 		layout.Rigid(func(gtx C) D {
 			if d.addTo == "" || !u.canShareHistory(d.addTo) {
@@ -602,7 +946,7 @@ func (u *UI) forwardPanel(gtx C) D {
 								}
 								// A share link's picker opens the chat clicked: no boxes.
 								check, gap := iconW(box, 24, col), layout.Spacer{Width: 18}.Layout
-								if d.shareText != "" {
+								if d.pickOne() {
 									check, gap = layout.Spacer{}.Layout, layout.Spacer{}.Layout
 								}
 								return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
@@ -670,7 +1014,27 @@ func (u *UI) readForwardPeople(d *dialogState) {
 		if !chats[ct.ID] {
 			d.people = append(d.people, ct)
 		}
+		if d.contacts {
+			d.everyone = append(d.everyone, ct)
+		}
 	}
+	// Groups show who's in them, as WhatsApp Web's picker does; only the
+	// first groups, since each is a read of its info.
+	n := 0
+	for _, c := range u.chats {
+		if !c.IsGroup || isChannelID(c.ID) || n >= 40 {
+			continue
+		}
+		n++
+		if info := u.backend.Info(c.ID); info != nil {
+			if line := memberLine(info); line != "" {
+				d.abouts[c.ID] = line
+			}
+		}
+	}
+	slices.SortStableFunc(d.everyone, func(a, b *model.Contact) int {
+		return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+	})
 }
 
 // forwardRows lists the chats that match the search under "Recent chats",
@@ -694,9 +1058,21 @@ func (u *UI) forwardRows(d *dialogState) []fwdRow {
 		return true
 	}
 	rows := d.rows[:0] // reused every frame
-	if statusShareable(d.fwd) && (q == "" || strings.Contains("my status", q)) {
-		// As phones offer a channel's post: your status first.
-		rows = append(rows, fwdRow{header: "Status"}, fwdRow{id: statusRowID, name: "My status", about: "Share to your status"})
+	if d.addTo != "" {
+		rows = u.addMemberRows(d, rows, q, digits, number)
+		d.rows = rows
+		return rows
+	}
+	if d.contacts {
+		// Send contacts, like WhatsApp's: you, then every saved contact
+		// A–Z with their about.
+		rows = u.sendContactRows(d, rows, q, digits, number)
+		d.rows = rows
+		return rows
+	}
+	if (statusShareable(d.fwd) || chatStatusOK(d.fwd)) && (q == "" || strings.Contains("my status", q)) {
+		// Your status first, as WhatsApp Web offers it.
+		rows = append(rows, fwdRow{id: statusRowID, name: "My status", about: "Share to your status"})
 	}
 	n := len(rows)
 	for _, c := range u.chats {
@@ -707,9 +1083,12 @@ func (u *UI) forwardRows(d *dialogState) []fwdRow {
 			if len(rows) == n {
 				rows = append(rows, fwdRow{header: "Recent chats"})
 			}
-			r := fwdRow{id: c.ID, name: c.Name, group: c.IsGroup}
-			if !c.IsGroup {
-				r.about = d.abouts[c.ID]
+			r := fwdRow{id: c.ID, name: c.Name, group: c.IsGroup, about: d.abouts[c.ID]}
+			if c.Self {
+				// You, first, as WhatsApp Web lists yourself.
+				r.name, r.about = c.Name+" (You)", "Message yourself"
+				rows = slices.Insert(rows, n+1, r)
+				continue
 			}
 			rows = append(rows, r)
 		}
@@ -816,6 +1195,79 @@ func (u *UI) shareDownloaded(e model.MediaEvent) {
 	u.statusShares = keep
 }
 
+// forwarding reports whether the picker forwards messages (Forward
+// message to), not one of the pickers that share its look.
+func (d *dialogState) forwarding() bool {
+	return len(d.fwd) > 0 && d.mentionEdit == "" && d.mentionFor == "" && d.addTo == "" &&
+		d.share == "" && d.shareText == "" && len(d.sendFiles) == 0 && !d.toList && !d.contacts
+}
+
+// memberLine lists a group's members by name, you last, as WhatsApp Web's
+// forward picker shows under a group.
+func memberLine(info *model.ChatInfo) string {
+	var names []string
+	me := false
+	for _, m := range info.Members {
+		if m.Me {
+			me = true
+			continue
+		}
+		names = append(names, plainText(memberTitle(m)))
+	}
+	if me {
+		names = append(names, "You")
+	}
+	return strings.Join(names, ", ")
+}
+
+// chatStatusOK reports whether a chat's messages can go to your status as
+// they are: text with no link card, photos and videos.
+func chatStatusOK(msgs []*model.Message) bool {
+	for _, m := range msgs {
+		if isChannelID(m.ChatID) || m.FromChannel != nil {
+			return false
+		}
+		switch {
+		case m.Kind != model.KindText && m.Kind != model.KindImage:
+			return false
+		case m.Media == model.MediaImage, m.Media == model.MediaVideo && !m.Round:
+		case m.Media == model.MediaNone && trimSpace(m.Text) != "" && !hasCard(m):
+		default:
+			return false
+		}
+	}
+	return len(msgs) > 0
+}
+
+// postChatStatus posts a chat's message to your status: its text as a
+// text status, or its photo or video with the caption.
+func (u *UI) postChatStatus(m *model.Message, q model.Quality) {
+	txt := stripIsolates(plainText(m.Text))
+	switch m.Media {
+	case model.MediaNone:
+		u.backend.PostStatus(model.StatusPost{Text: txt, Background: statusColors[0]})
+	case model.MediaImage:
+		data := u.backend.MediaData(m.ChatID, m.ID)
+		if data == nil {
+			u.toast("Download the photo first to share it to status")
+			return
+		}
+		path, err := writeTemp("status.jpg", data)
+		if err != nil {
+			u.toast("Couldn't share to status")
+			return
+		}
+		u.backend.PostStatus(model.StatusPost{Text: txt, File: &model.Attachment{Path: path, Media: model.MediaImage, Quality: q}})
+	case model.MediaVideo:
+		path := u.backend.MediaFile(m)
+		if path == "" {
+			u.toast("Sharing to status once the video downloads…")
+			return
+		}
+		u.backend.PostStatus(model.StatusPost{Text: txt, File: &model.Attachment{Path: path, Media: model.MediaVideo}})
+	}
+}
+
 // statusRowID is the forward picker's My status row.
 const statusRowID = "status@broadcast"
 
@@ -874,7 +1326,7 @@ func (u *UI) forwardBar(gtx C, d *dialogState) D {
 		}
 	}
 	send := icSend
-	if d.mentionFor != "" {
+	if d.mentionFor != "" || d.toList || d.toFav {
 		send = icTick
 	}
 	gtx.Constraints.Min.X = gtx.Constraints.Max.X
@@ -924,6 +1376,23 @@ func indexOf(s []string, v string) int {
 func (u *UI) searchField(gtx C, ed *widget.Editor, hint string) D {
 	p := u.pal
 	gtx.Constraints.Min.X = gtx.Constraints.Max.X
+	// WhatsApp outlines a focused search box in green.
+	if gtx.Focused(ed) {
+		m := op.Record(gtx.Ops)
+		d := u.searchFieldBox(gtx, ed, hint)
+		call := m.Stop()
+		r := image.Rectangle{Max: d.Size}
+		fillRRect(gtx, r, d.Size.Y/2, p.Green)
+		fillRRect(gtx, r.Inset(gtx.Dp(2)), d.Size.Y/2-gtx.Dp(2), p.Panel)
+		call.Add(gtx.Ops)
+		return d
+	}
+	return u.searchFieldBox(gtx, ed, hint)
+}
+
+// searchFieldBox is searchField without the focus outline.
+func (u *UI) searchFieldBox(gtx C, ed *widget.Editor, hint string) D {
+	p := u.pal
 	return background(gtx, p.Search, 20, func(gtx C) D {
 		return vcenter(gtx, gtx.Dp(40), func(gtx C) D {
 			return layout.Inset{Left: 14, Right: 12}.Layout(gtx, func(gtx C) D {
@@ -936,6 +1405,36 @@ func (u *UI) searchField(gtx C, ed *widget.Editor, hint string) D {
 						e.Color = p.Text
 						e.HintColor = p.TextSecondary
 						return e.Layout(gtx)
+					}),
+				)
+			})
+		})
+	})
+}
+
+// searchFieldClear is searchField with a ✕ that clears it while it
+// holds text.
+func (u *UI) searchFieldClear(gtx C, ed *widget.Editor, hint, key string) D {
+	p := u.pal
+	gtx.Constraints.Min.X = gtx.Constraints.Max.X
+	return background(gtx, p.Search, 24, func(gtx C) D {
+		return vcenter(gtx, gtx.Dp(48), func(gtx C) D {
+			return layout.Inset{Left: 16, Right: 10}.Layout(gtx, func(gtx C) D {
+				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+					layout.Rigid(iconW(icSearch, 22, p.TextSecondary)),
+					layout.Rigid(layout.Spacer{Width: 14}.Layout),
+					layout.Flexed(1, func(gtx C) D {
+						e := u.editor(ed, hint)
+						e.TextSize = 16
+						e.Color = p.Text
+						e.HintColor = p.TextSecondary
+						return e.Layout(gtx)
+					}),
+					layout.Rigid(func(gtx C) D {
+						if ed.Len() == 0 {
+							return D{}
+						}
+						return u.iconButton(gtx, u.btn(key), icClose, 32, 22, p.Text)
 					}),
 				)
 			})
@@ -982,4 +1481,114 @@ func (u *UI) layoutToast(gtx C) {
 	fillRRect(gtx, rect.Add(image.Pt(0, gtx.Dp(2))).Inset(-gtx.Dp(1)), gtx.Dp(9), p.Shadow)
 	fillRRect(gtx, rect, gtx.Dp(8), p.Toast)
 	card.at(gtx, x, y)
+}
+
+// sendContactRows lists Send contacts' rows after rows: "You" with your
+// own chat, then "Contacts", every saved contact A–Z with their about.
+func (u *UI) sendContactRows(d *dialogState, rows []fwdRow, q, digits string, number bool) []fwdRow {
+	for _, c := range u.chats {
+		if c.Self && (q == "" || strings.Contains(strings.ToLower(c.Name), q) || strings.Contains("you", q)) {
+			rows = append(rows, fwdRow{header: "You"}, fwdRow{id: c.ID, name: c.Name, about: "Message yourself"})
+			break
+		}
+	}
+	n := len(rows)
+	for _, ct := range d.everyone {
+		if q == "" || strings.Contains(strings.ToLower(ct.Name), q) ||
+			(number && strings.Contains(digitsOf(ct.Phone), digits)) {
+			if len(rows) == n {
+				rows = append(rows, fwdRow{header: "Contacts"})
+			}
+			rows = append(rows, fwdRow{id: ct.ID, name: ct.Name, about: ct.About})
+		}
+	}
+	return rows
+}
+
+// addMemberRows lists who can be added to a group as WhatsApp Web's Add
+// member does: "Frequently contacted" (your recent one-to-one chats) and
+// then "Contacts" A–Z, leaving out members and anyone shown only as a
+// raw id.
+func (u *UI) addMemberRows(d *dialogState, rows []fwdRow, q, digits string, number bool) []fwdRow {
+	out := func(id string) bool { return indexOf(d.members, id) >= 0 }
+	match := func(name, phone string) bool {
+		return q == "" || strings.Contains(strings.ToLower(name), q) ||
+			(number && strings.Contains(digitsOf(phone), digits))
+	}
+	n, seen := len(rows), map[string]bool{}
+	for _, c := range u.chats {
+		if c.IsGroup || c.Self || c.Locked || isChannelID(c.ID) || out(c.ID) || rawIDName(c) {
+			continue
+		}
+		if len(seen) == frequentlyContacted {
+			break
+		}
+		if match(c.Name, c.Name) {
+			if len(rows) == n {
+				rows = append(rows, fwdRow{header: "Frequently contacted"})
+			}
+			seen[c.ID] = true
+			rows = append(rows, fwdRow{id: c.ID, name: c.Name, about: d.abouts[c.ID]})
+		}
+	}
+	n = len(rows)
+	for _, ct := range d.everyone {
+		if out(ct.ID) || seen[ct.ID] || !match(ct.Name, ct.Phone) {
+			continue
+		}
+		if len(rows) == n {
+			rows = append(rows, fwdRow{header: "Contacts"})
+		}
+		rows = append(rows, fwdRow{id: ct.ID, name: ct.Name, about: ct.About})
+	}
+	return rows
+}
+
+// frequentlyContacted is how many recent chats Add member offers first.
+const frequentlyContacted = 5
+
+// rawIDName reports a one-to-one chat known only by its hidden id (a LID):
+// its name is that id's digits, with no phone number or name to show.
+func rawIDName(c *model.Chat) bool {
+	if !strings.HasSuffix(c.ID, "@lid") || c.Name == "" {
+		return c.Name == ""
+	}
+	for _, r := range c.Name {
+		if r != '+' && r != ' ' && r != '-' && (r < '0' || r > '9') {
+			return false
+		}
+	}
+	return true
+}
+
+// addMemberActions are Add member's two round buttons, Share and Copy link,
+// for the group's invite link, with a divider under them.
+func (u *UI) addMemberActions(gtx C) D {
+	p := u.pal
+	btn := func(key string, ic *icon.Icon, label string) layout.FlexChild {
+		return layout.Rigid(func(gtx C) D {
+			c := u.btn(key)
+			return layout.Inset{Left: 14, Right: 14}.Layout(gtx, func(gtx C) D {
+				return clickable(gtx, c, func(gtx C) D {
+					return layout.Flex{Axis: layout.Vertical, Alignment: layout.Middle}.Layout(gtx,
+						layout.Rigid(func(gtx C) D {
+							sz := gtx.Dp(44)
+							fillRRect(gtx, image.Rect(0, 0, sz, sz), sz/2, mix(p.Hover, rgb(0xffffff), 0.06*u.hover(gtx, c)))
+							return centerIn(gtx, sz, iconW(ic, 22, p.IconStrong))
+						}),
+						layout.Rigid(layout.Spacer{Height: 6}.Layout),
+						layout.Rigid(u.label(13, label, p.Text, labelOpts{maxLines: 1}).Layout),
+					)
+				})
+			})
+		})
+	}
+	d := layout.Inset{Top: 4, Bottom: 14}.Layout(gtx, func(gtx C) D {
+		gtx.Constraints.Min.X = gtx.Constraints.Max.X
+		return layout.Center.Layout(gtx, func(gtx C) D {
+			return layout.Flex{}.Layout(gtx, btn("fwd:addshare", icShare, "Share"), btn("fwd:addcopy", icCopy, "Copy link"))
+		})
+	})
+	fillRect(gtx, image.Rect(0, d.Size.Y-max(1, gtx.Dp(1)), d.Size.X, d.Size.Y), p.Divider)
+	return d
 }

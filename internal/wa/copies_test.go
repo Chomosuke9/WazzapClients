@@ -199,6 +199,7 @@ func TestCopyOfDeleted(t *testing.T) {
 // What was downloaded before the HD copy came goes, once.
 func TestHDCopyReplacesDownload(t *testing.T) {
 	b := testBackend(t)
+	b.SetPref(model.PrefAutoHD, "on")
 	arrive(t, b, copyParent, 1000, sentPhoto())
 	path := b.mediaPath(copyChat, copyParent)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {

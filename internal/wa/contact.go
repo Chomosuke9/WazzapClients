@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"os"
 	"strings"
 	"time"
 
@@ -59,7 +60,7 @@ func (b *Backend) SetBlocked(chatID string, blocked bool) {
 
 // ExportChat implements model.Backend. The text follows WhatsApp's export
 // format: "dd/mm/yyyy, HH:MM - Name: text", with media left out.
-func (b *Backend) ExportChat(chatID string) {
+func (b *Backend) ExportChat(chatID string, from, to time.Time) {
 	go func() {
 		ctx := b.ctx
 		jid, err := types.ParseJID(chatID)
@@ -92,6 +93,8 @@ func (b *Backend) ExportChat(chatID string) {
 		// out before the next, so a long chat never sits in memory whole.
 		w := bufio.NewWriter(f)
 		const page = 500
+		lines := 0
+	pages:
 		for id := first; id != ""; {
 			msgs := b.MessagesFrom(chatID, id, page+1)
 			id = ""
@@ -100,6 +103,13 @@ func (b *Backend) ExportChat(chatID string) {
 				msgs = msgs[:page]
 			}
 			for _, m := range msgs {
+				if !from.IsZero() && m.Time.Before(from) {
+					continue
+				}
+				if !to.IsZero() && m.Time.After(to) {
+					break pages
+				}
+				lines++
 				who := m.Sender
 				switch {
 				case m.FromMe:
@@ -117,6 +127,11 @@ func (b *Backend) ExportChat(chatID string) {
 		if err != nil {
 			b.log.Warnf("export %s: %v", chatID, err)
 			b.emit(model.NoticeEvent{Text: "Couldn't export the chat."})
+			return
+		}
+		if lines == 0 {
+			_ = os.Remove(path)
+			b.emit(model.NoticeEvent{Text: "There are no messages in that date range."})
 			return
 		}
 		b.emit(model.NoticeEvent{Text: "Chat exported to " + path})

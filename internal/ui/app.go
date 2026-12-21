@@ -2,9 +2,11 @@
 package ui
 
 import (
+	"bytes"
 	"context"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"os"
 	"slices"
 	"sort"
@@ -35,15 +37,19 @@ const (
 	filterUnread
 	filterFavorites
 	filterGroups
-	filterList // a custom list, sidebar.listID (lists.go)
+	filterCommunities // groups of your communities, shown while you're in one
+	filterList        // a custom list, sidebar.listID (lists.go)
 )
 
-var filterNames = [...]string{"All", "Unread", "Favourites", "Groups"}
+var filterNames = [...]string{"All", "Unread", "Favourites", "Groups", "Communities"}
 
 // UI holds all interface state. Everything is redrawn from it every frame.
 // It is only touched from the window goroutine; backend updates arrive
 // through Backend.Poll.
 type UI struct {
+	// seed is what Start shows first, read already as the account opened
+	// (the host's openSwitch), or nil.
+	seed *uiSeed
 	// Rows reused while lists scroll (rowcache.go). rowGen counts the
 	// backend's events and notified the background work that finished.
 	convRows, listRows rowCache
@@ -53,6 +59,7 @@ type UI struct {
 	// every frame, or its player stops (rowcache.go).
 	liveDraws   uint64
 	notified    atomic.Uint64
+	wake        func()    // asks for a frame, from any goroutine
 	scrollInput time.Time // the mouse wheel or touchpad last scrolled a list
 	fps         fpsMeter  // the FPS counter, WAZZAP_FPS=1 (fps.go)
 
@@ -81,6 +88,9 @@ type UI struct {
 	deco      widget.Decorations
 	// winWidth is the window width in px, for panels sized relative to it.
 	winWidth int
+	// winHeight is the window height in px, for empty states centred in a
+	// scrolling panel.
+	winHeight int
 
 	backend model.Backend
 	// memberColors are the colors of the names in each chat (sendercolor.go).
@@ -169,7 +179,11 @@ type UI struct {
 
 	rail struct {
 		chats, calls, status, channels, communities, media, profile widget.Clickable
+		metaAI                                                      widget.Clickable
 	}
+	// metaAIID is Meta AI's chat once resolved (metaAIChat): the LID
+	// that the bot's number maps to, when there is one.
+	metaAIID string
 
 	// cardPhone is the number of a shared contact whose chat opens once
 	// the backend has looked it up, and cardPhoneName their name.
@@ -180,6 +194,11 @@ type UI struct {
 	// resolving is the code of the link ResolveLink is looking up, and
 	// followed a channel followed from a link, opened once it's listed.
 	resolving, followed string
+	// viewing is the channel a forward's View channel is asking the
+	// server for, which opens without a dialog once it comes (viewChannel),
+	// and viewed the channels it opened, to preview (channelByID).
+	viewing string
+	viewed  []*model.Channel
 
 	files fileState // documents and audio on disk
 	// transfers are the files uploading and downloading (transfer.go).
@@ -188,8 +207,10 @@ type UI struct {
 	rec       recState    // the voice message being recorded (voicerec.go)
 	attach    attachState // files picked to send
 
-	menu  menuState
-	split splitState // the list column's width, or hidden (split.go)
+	menu menuState
+	// menuFrom is the ⋮ button whose menu is open (iconButton).
+	menuFrom *widget.Clickable
+	split    splitState // the list column's width, or hidden (split.go)
 
 	// lock is App lock (applock.go), shared with the host's other UIs,
 	// and lockDlg its dialog.
@@ -207,10 +228,12 @@ type UI struct {
 	reacts                  reactionsPopup // who reacted to a message (reactions.go)
 	replies                 repliesPopup   // the replies to an announcement (replies.go)
 	dialog                  dialogState
+	exportFrom, exportTo    widget.Editor // Export chat's custom date range
 	picker                  emojiPicker
-	gifs                    gifSearch    // the picker's GIF tab (gifs.go)
-	transcripts             transcripts  // voice messages' (transcripts.go)
-	translations            translations // messages' (translations.go)
+	gifs                    gifSearch     // the picker's GIF tab (gifs.go)
+	stickerFind             stickerFinder // the sticker tab's search (stickersearch.go)
+	transcripts             transcripts   // voice messages' (transcripts.go)
+	translations            translations  // messages' (translations.go)
 	viewer                  mediaViewer
 	picView                 picView // a profile picture shown big (photoview.go)
 	toastMsg                toastState
@@ -247,6 +270,7 @@ type UI struct {
 	anims    animStore                     // keyed fades: hovers, new messages, reactions
 	follows  followerStore                 // keyed glides: a poll's bars
 	wheels   map[*layout.List]*wheelScroll // lists still easing a wheel scroll
+	padGap   time.Duration                 // the touchpad's interval between events (scroll.go)
 	pageIn   tween                         // the page content fading in after a switch
 	railSel  switcher[*widget.Clickable]   // the active rail button
 	pageSeen page                          // page shown last frame, to notice switches
@@ -257,6 +281,9 @@ type UI struct {
 	codes   shortcodes   // :emoji: names typed in the composer (shortcode.go)
 	// Extra features turned on (extras.go); slash commands are slash.on.
 	extendedMentions, rawPhotos, editHistory, keepDeleted, viewOnceReplay, premiumStickers, sendPremium bool
+	// hideMetaAI hides the rail's Meta AI button and the home page's
+	// Ask Meta AI (prefHideMetaAI). Its chat stays in the list.
+	hideMetaAI bool
 	// Custom mentions (custommention.go): each group's as read from its
 	// preference, and a count of the changes to them.
 	customMentions    map[string][]customMention
@@ -313,6 +340,13 @@ type UI struct {
 		video, search, menu widget.Clickable
 		community           widget.Clickable // the announcements' group picker
 		attach, emoji, send widget.Clickable
+		// sendWide is set while the send view covers the info panel
+		// too (layoutWithInfo draws it).
+		sendWide bool
+		// paneW and infoShown are the width of the conversation and info
+		// area, flush with the window's right edge, and how much of it the
+		// side panel covers: a dialog can centre over the conversation.
+		paneW, infoShown int
 		// editorElsewhere is set while the send view shows: the
 		// composer's editor is its caption field.
 		editorElsewhere bool
@@ -355,11 +389,13 @@ type UI struct {
 		// olderMore and newerMore report stored messages past either end
 		// of msgs (see paging.go).
 		olderMore, newerMore bool
-		scroll               convScroll      // the scrollbar (convscroll.go)
-		pins                 pinState        // the pinned banner's messages
-		members              *model.ChatInfo // group members for @mentions
-		membersFor           string
-		admins               adminCache // members' admin pills (membertag.go)
+		// page is the next page loading off the UI goroutine (paging.go).
+		page       *pageLoad
+		scroll     convScroll      // the scrollbar (convscroll.go)
+		pins       pinState        // the pinned banner's messages
+		members    *model.ChatInfo // group members for @mentions
+		membersFor string
+		admins     adminCache // members' admin pills (membertag.go)
 		// mentionHits' answer for one query.
 		hitsKey mentionHitsKey
 		hits    []model.Member
@@ -468,6 +504,7 @@ func New(b model.Backend) *UI {
 // (from any goroutine) whenever the UI should redraw.
 func (u *UI) Start(notify func()) {
 	wake := notify
+	u.wake = wake
 	notify = func() {
 		u.notified.Add(1) // something may show differently: see rowcache.go
 		wake()
@@ -485,19 +522,32 @@ func (u *UI) Start(notify func()) {
 	if translator != nil {
 		translator.SetNotify(notify)
 	}
-	u.setChats(u.backend.Chats())
-	u.loadLists()
-	u.loadPages()
-	u.loadTransfers()
+	if s := u.seed; s != nil {
+		// Read on a goroutine as the account opened (openSwitch).
+		u.seed = nil
+		u.setChats(s.chats)
+		u.setLists(s.lists)
+		u.setPages(s.statuses, s.channels, s.suggested, s.communities)
+		u.setTransfers(s.transfers)
+	} else {
+		u.setChats(u.backend.Chats())
+		u.loadLists()
+		u.loadPages()
+		u.loadTransfers()
+	}
 	u.backend.Start(notify)
 }
 
 // loadPages reads what the Status, Channels and Communities pages show.
 func (u *UI) loadPages() {
-	u.statuses = u.backend.Statuses()
-	u.channels = u.backend.Channels()
-	u.suggested = u.backend.SuggestedChannels()
-	u.setCommunities(u.backend.Communities())
+	b := u.backend
+	u.setPages(b.Statuses(), b.Channels(), b.SuggestedChannels(), b.Communities())
+}
+
+// setPages sets what the Status, Channels and Communities pages show.
+func (u *UI) setPages(st []*model.StatusThread, ch, sug []*model.Channel, com []*model.Community) {
+	u.statuses, u.channels, u.suggested = st, ch, sug
+	u.setCommunities(com)
 }
 
 func (u *UI) setCommunities(list []*model.Community) {
@@ -650,6 +700,7 @@ func (u *UI) setPage(pg page) {
 	}
 	u.page = pg
 	u.status.groupID = ""
+	u.commun.home = "" // a community's home closes with its page
 	u.closeNewChat()
 	u.closeStatusPrivacy()
 	u.settings.detail = 0
@@ -847,7 +898,7 @@ func (u *UI) layoutWindow(gtx C) D {
 	defer u.memberColors.endFrame(u.backend)
 
 	sz := gtx.Constraints.Max
-	u.winWidth = sz.X
+	u.winWidth, u.winHeight = sz.X, sz.Y
 	fillRect(gtx, image.Rectangle{Max: sz}, u.pal.Frame)
 	tb := u.layoutTitleBar(gtx)
 	u.kb.top = tb.Size.Y
@@ -892,7 +943,7 @@ func (u *UI) layoutWindow(gtx C) D {
 	u.layoutGallery(gtx)
 	u.layoutViewer(gtx)
 	u.layoutPicView(gtx)
-	if u.picker.shown() && (u.picker.mode == pickReaction || u.picker.mode == pickMedia || u.picker.mode == pickAudience || u.picker.mode == pickStatus || u.picker.mode == pickGroupReaction) {
+	if u.picker.shown() && (u.picker.mode == pickReaction || u.picker.mode == pickMedia || u.picker.mode == pickAudience || u.picker.mode == pickStatus || u.picker.mode == pickGroupReaction || u.picker.mode == pickField) {
 		u.layoutPicker(gtx, image.Point{}, gtx.Constraints.Max.X)
 	}
 	u.layoutReplies(gtx)
@@ -968,6 +1019,10 @@ func (u *UI) layoutPageSidebar(gtx C) D {
 	u.sidebar.openSel.step(gtx, openID, durSwitch)
 	switch u.page {
 	case pageStatus:
+		if u.status.text.privacy {
+			// The text status composer draws it, over itself.
+			return u.layoutStatusList(gtx)
+		}
 		if u.statusPrivacyCovers() {
 			u.layoutStatusPrivacy(gtx)
 			return D{Size: gtx.Constraints.Max}
@@ -976,9 +1031,23 @@ func (u *UI) layoutPageSidebar(gtx C) D {
 		u.layoutStatusPrivacy(gtx)
 		return d
 	case pageChannels:
-		return u.layoutChannelList(gtx)
+		// New channel slides in over the list, as WhatsApp Web's page does.
+		if u.newChat.step == ncChanForm && u.newChatCovers() {
+			u.layoutNewChat(gtx)
+			return D{Size: gtx.Constraints.Max}
+		}
+		d := u.layoutChannelList(gtx)
+		u.layoutNewChat(gtx)
+		return d
 	case pageCommunities:
-		return u.layoutCommunityList(gtx)
+		// New community slides in over the list, as on WhatsApp Web.
+		if (u.newChat.step == ncCommIntro || u.newChat.step == ncCommForm) && u.newChatCovers() {
+			u.layoutNewChat(gtx)
+			return D{Size: gtx.Constraints.Max}
+		}
+		d := u.layoutCommunityList(gtx)
+		u.layoutNewChat(gtx)
+		return d
 	case pageSettings:
 		if u.statusPrivacyCovers() { // opened from Privacy
 			u.layoutStatusPrivacy(gtx)
@@ -1003,6 +1072,7 @@ func (u *UI) layoutPageSidebar(gtx C) D {
 // it), or the selected page's placeholder. Each of them paints its own
 // background over the whole pane: the card under it has none.
 func (u *UI) layoutRightPane(gtx C) D {
+	u.conv.paneW, u.conv.infoShown = gtx.Constraints.Max.X, 0
 	if u.selected != nil && u.selPage == u.page && u.page != pageStatus && u.page != pageSettings {
 		if !u.info.shown() && !u.search.shown() && !u.msgInfo.shown() && !u.themeUI.shown() {
 			return u.layoutConversation(gtx)
@@ -1051,7 +1121,7 @@ func (u *UI) layoutPlaceholder(gtx C) D {
 			"Create communities", "Bring members together in topic-based groups and easily send them admin announcements.",
 			"Your personal messages in communities are end-to-end encrypted")
 	case pageSettings:
-		return u.emptyPane(gtx, iconGlyph(icSettings, 64), "Settings", "Manage your account, privacy, chats and notifications.", "")
+		return u.layoutEmpty(gtx) // WhatsApp's quick actions, as on the Chats page
 	case pageCalls:
 		return u.emptyPane(gtx, iconGlyph(icCallLine, 60), "Calls",
 			"Calling from this app isn't supported yet. Use your phone to make and answer calls.", "")
@@ -1080,14 +1150,31 @@ func (u *UI) layoutWithInfo(gtx C) D {
 	infoW = min(infoW, sz.X)
 	shown := lerpInt(0, infoW, v) // how much of the panel is on screen
 	convW := sz.X - shown
+	u.conv.infoShown = shown
 	u.search.covers = sz.X-infoW < gtx.Dp(380)
+	if u.search.covers {
+		u.conv.infoShown = 0
+	}
 	if u.search.covers {
 		// Too narrow to share: the panel covers the conversation.
 		convW = sz.X
 	}
+	// The send view covers the panel too, as WhatsApp Web's does.
+	sv := u.attach.anim.v
+	u.conv.sendWide = sv > 0 && u.selected != nil
+	defer func() { u.conv.sendWide = false }()
 	cgtx := gtx
 	cgtx.Constraints = layout.Exact(image.Pt(convW, sz.Y))
 	u.layoutConversation(cgtx)
+	if u.conv.sendWide {
+		defer func() {
+			u.layoutSendPane(gtx, u.selected, easeOut(u.attach.anim.v))
+			u.layoutDropHint(gtx)
+		}()
+		if sv >= 1 {
+			return D{Size: sz}
+		}
+	}
 	if shown == 0 {
 		return D{Size: sz}
 	}
@@ -1121,6 +1208,7 @@ func (u *UI) update(gtx C) {
 	u.updateMenu(gtx)
 	u.updateGroupEdit(gtx)
 	u.updateGIFs()
+	u.updateStickerFinder()
 	u.galleryUpdate(gtx)
 	if u.sidebar.menu.Clicked(gtx) {
 		u.menu.open = !u.menu.open
@@ -1142,6 +1230,10 @@ func (u *UI) update(gtx C) {
 		u.setPage(pageChats)
 		u.setListHidden(false)
 		u.sidebar.list.Position = layout.Position{}
+	}
+	if u.rail.metaAI.Clicked(gtx) {
+		u.setPage(pageChats)
+		u.openMetaAI()
 	}
 	for c, pg := range map[*widget.Clickable]page{&u.rail.calls: pageCalls, &u.rail.status: pageStatus,
 		&u.rail.channels: pageChannels, &u.rail.communities: pageCommunities, &u.rail.profile: pageSettings} {
@@ -1191,7 +1283,13 @@ func (u *UI) update(gtx C) {
 	}
 	for id, click := range u.sidebar.rows {
 		if click.Clicked(gtx) {
-			if c := u.chatByID(id); c != nil {
+			switch c := u.chatByID(id); {
+			case c == nil:
+			case u.sidebar.pick.on:
+				// Select chats: a click anywhere on the row picks it,
+				// like WhatsApp's, rather than opening the chat.
+				u.pickRow(id)
+			default:
 				u.open(c)
 			}
 		}
@@ -1233,6 +1331,7 @@ func (u *UI) update(gtx C) {
 			u.touchLock()
 			if u.conv.composer.Text() != before {
 				u.completeShortcode(before)
+				u.replaceEmoticon(before)
 				u.reportComposerTyping()
 			}
 		case widget.SubmitEvent:
@@ -1290,6 +1389,8 @@ func (u *UI) escape() {
 		u.closePicView()
 	case u.picker.open && u.picker.mode == pickStatus:
 		u.closePicker() // over the composer
+	case u.status.text.isOpen() && u.status.text.privacy && u.status.privacy.open():
+		u.statusPrivacyBack() // Status privacy, over the composer
 	case u.status.text.isOpen():
 		u.closeStatusText()
 	case u.picker.open:
@@ -1327,7 +1428,7 @@ func (u *UI) escape() {
 		case ed.sel >= 0:
 			ed.sel = -1
 		default:
-			u.closeSendView(false)
+			u.askDiscardSendView()
 		}
 	case u.info.edit.field != 0:
 		u.cancelGroupEdit()
@@ -1603,6 +1704,7 @@ func quietMessage(m *model.Message) bool {
 // listSent puts the open chat in the chat list when m, just sent in it,
 // is its first message. A channel stays on its own page.
 func (u *UI) listSent(m *model.Message) {
+	u.playOutSound()
 	if u.chatByID(m.ChatID) == nil && u.selected != nil && u.selected.ID == m.ChatID && !isChannelID(m.ChatID) {
 		u.chats = append(u.chats, u.selected)
 	}
@@ -1623,8 +1725,14 @@ func (u *UI) sortChats() {
 
 func (u *UI) upsertMessage(m *model.Message) {
 	c := u.chatByID(m.ChatID)
+	if c != nil && quietMessage(m) && (c.Last == nil || !m.Time.Before(c.Last.Time)) {
+		c.Notice = m // the preview only
+	}
 	if c != nil && !quietMessage(m) && (c.Last == nil || c.Last.ID == m.ID || !m.Time.Before(c.Last.Time)) {
 		c.Last = m
+		if c.Notice != nil && m.Time.After(c.Notice.Time) {
+			c.Notice = nil
+		}
 		if m.Time.After(c.Time) {
 			c.Time = m.Time
 		}
@@ -1723,7 +1831,7 @@ func (u *UI) applyReceipt(e model.ReceiptEvent) {
 // "keptmenu" (a message kept in the chat), "report" (Report's question for the last message received), "emoji", "sticker", "gifs" (the GIF tab with demo results), "viewer", "forward", "reply", "replyphoto" (a reply to a photo), "linkpreview" (a link's preview
 // over the composer) and "linkloading" (the card while it loads), "delete", "select", "edit" (your last message in the composer to edit), "recording" (a voice message
 // being recorded) and "recordingpaused" (paused, to play back), "edits" (an edited message's Edit history), "listpick" (a bot's list of choices: -ochat shop), "msginfo" (your last message's Message info), "votes" (the
-// first poll's or event's votes), "reactions" (who reacted to the first message with reactions), "stickerreact" (sticker reactions on the chat's last messages), "stickerring" (more of them, around the bubbles), "stickerreactors" (who gave them), "stickersound" (stickers with a sound) and "soundpicker" (the picker with some), "reactpicker" (the reaction picker), "transfers" (files uploading and downloading, at the end of the chat), "skintone" (the picker's tones under its tone button), "emojitones" (👍's tones, a right click at -at in the panel), "attach", "poll", "newevent" (the attach menu's Create event), "contacts", "invite" (a demo group's invite link), "tray", "search" (the search panel, with
+// first poll's or event's votes), "reactions" (who reacted to the first message with reactions), "stickerreact" (sticker reactions on the chat's last messages), "stickerring" (more of them, around the bubbles), "stickerreactors" (who gave them), "stickersound" (stickers with a sound) and "soundpicker" (the picker with some), "reactpicker" (the reaction picker, under the bar at -at), "reactstickers" (its Sticker tab), "transfers" (files uploading and downloading, at the end of the chat), "skintone" (the picker's tones under its tone button), "emojitones" (👍's tones, a right click at -at in the panel), "attach", "poll", "newevent" (the attach menu's Create event), "contacts", "invite" (a demo group's invite link), "tray", "search" (the search panel, with
 // $WAZZAP_DEMO_SEARCH typed in), "membersearch"; the chat list's search "listsearch" (also
 // $WAZZAP_DEMO_SEARCH), its first list's chip "listchip" and the New list dialog "newlist"; on the Status page "statusadd",
 // "statusmenu", "statusprivacy", "statustext" and "statussend"; the zoom's "zoombubble" and
@@ -1760,6 +1868,12 @@ func (u *UI) applyReceipt(e model.ReceiptEvent) {
 func (u *UI) ShowOverlay(name string, x, y int) {
 	u.applyEvents()
 	u.mouse = image.Pt(x, y)
+	if pg, ok := strings.CutPrefix(name, "page:"); ok {
+		// Any page ShowPage knows, such as a settings page (page:blocked).
+		u.ShowPage(pg)
+		u.applyEvents()
+		return
+	}
 	var lastIn, lastOut, img, sticker *model.Message
 	for _, m := range u.msgs {
 		if m.Kind == model.KindSystem {
@@ -1866,6 +1980,39 @@ func (u *UI) ShowOverlay(name string, x, y int) {
 		} else {
 			u.openAppLock()
 		}
+	case "communityinfo", "communityinfo2":
+		// A community's info, from its announcements, on either tab.
+		for _, cm := range u.communities {
+			if ch := u.chatByID(cm.Announcements); ch != nil {
+				u.open(ch)
+				u.openInfo(ch.ID)
+				u.info.anim.snap(true)
+				if name == "communityinfo2" {
+					u.info.commTab = 1
+				}
+				break
+			}
+		}
+	case "hdoffer":
+		// Auto-download quality Standard: a picture sent in HD shows its
+		// HD pill.
+		var msgs []*model.Message
+		if u.selected != nil {
+			msgs = u.backend.Messages(u.selected.ID, 100)
+		}
+		for _, m := range msgs {
+			if m.Kind == model.KindImage && !m.FromMe {
+				m.Media = model.MediaImage
+				m.HD, m.HDOffered, m.FileSize = false, true, 2400000
+				break
+			}
+		}
+	case "favempty":
+		// Favourites with none: its empty page.
+		for _, c := range u.chats {
+			c.Favorite = false
+		}
+		u.sidebar.filter = filterFavorites
 	case "chatmenu":
 		if len(u.chats) > 1 {
 			u.openChatMenu(u.chats[1])
@@ -1933,6 +2080,9 @@ func (u *UI) ShowOverlay(name string, x, y int) {
 	case "sticker":
 		u.picker.composerTab = tabSticker // as if the sticker tab was used last
 		u.openPicker(pickComposer, nil)
+		if u.gifs.key() == "" {
+			u.gifs.on, u.gifs.userKey = true, "demo" // the search box shows
+		}
 	case "packtab", "mypacks", "mypacksdrag":
 		// The chat's sticker packs added to the picker, the last one open.
 		for _, m := range u.msgs {
@@ -2004,6 +2154,60 @@ func (u *UI) ShowOverlay(name string, x, y int) {
 		if lastOut != nil {
 			u.confirmDelete([]*model.Message{lastOut})
 		}
+	case "pindur":
+		if lastOut != nil {
+			u.openPinMenu(lastOut)
+		}
+	case "pinbanner":
+		// A pinned message: the pin by its time, the banner and its ⌄ menu.
+		if lastOut != nil {
+			u.backend.PinMessage(lastOut, 7*24*time.Hour)
+			lastOut.Pinned = true
+			u.loadPins(lastOut.ChatID)
+			u.ctx = ctxMenu{kind: ctxPinned, chatID: lastOut.ChatID, at: u.mouse}
+		}
+	case "timerintro":
+		u.backend.SetPref("timer_intro_seen", "")
+		if c := u.selected; c != nil {
+			u.openTimerMenu(c)
+		}
+	case "export", "exportrange":
+		if c := u.selected; c != nil {
+			u.openExportDialog(c.ID)
+			if name == "exportrange" {
+				u.dialog.choice = 1
+			}
+		}
+	case "chipmenu":
+		u.closeChat()
+		u.sidebar.filter = filterCommunities
+		u.openChipMenu()
+	case "home":
+		u.closeChat()
+	case "managecontacts":
+		u.closeChat()
+		u.openManageContacts()
+	case "groupnotif":
+		if c := u.selected; c != nil {
+			u.backend.SetMuted(c.ID, true, 0)
+			u.applyEvents()
+			u.openInfo(c.ID)
+			u.openInfoSub(infoNotif)
+		}
+	case "channelintro":
+		u.openChannelIntro()
+	case "themedialog":
+		u.openThemeDialog()
+	case "groupencryption":
+		u.openPrivacyPromise()
+	case "clearchat":
+		if c := u.selected; c != nil {
+			u.confirmClearChat(c.ID)
+		}
+	case "exitgroup":
+		if c := u.selected; c != nil {
+			u.confirmExitGroup(c.ID, c.Name)
+		}
 	case "usercmds", "usercmdadd", "usercmdpick":
 		u.showUserCommandPreview(name)
 	case "graywarning":
@@ -2052,13 +2256,17 @@ func (u *UI) ShowOverlay(name string, x, y int) {
 			}
 		}
 	case "reactpicker":
-		// The picker a message's React opens, with its Sticker tab.
+		// The picker the reaction bar's "+" opens (the bar's bottom
+		// middle at the pointer), with its Sticker tab.
 		if lastIn != nil {
 			u.openPicker(pickReaction, lastIn)
+			u.picker.fromBar, u.picker.barTop = true, u.mouse
 			u.picker.anim.snap(true)
 		}
-	case "stickersound", "soundpicker":
-		// Stickers with a sound, at the chat's end, and in the picker.
+	case "stickersound", "soundpicker", "reactstickers":
+		// Stickers with a sound, at the chat's end, and in the picker
+		// (reactstickers: the reaction picker's Sticker tab, under the bar
+		// at the pointer).
 		raw := u.backend
 		if u.auto != nil {
 			raw = u.auto.Backend
@@ -2077,6 +2285,19 @@ func (u *UI) ShowOverlay(name string, x, y int) {
 			}
 			u.picker.composerTab = tabSticker
 			u.openPicker(pickComposer, nil)
+		}
+		if name == "reactstickers" && lastIn != nil {
+			var list []*model.Message
+			for range 3 {
+				for _, m := range u.msgs[max(0, len(u.msgs)-2):] {
+					list = append(list, m)
+				}
+			}
+			u.picker.stickers[model.StickersRecent], u.picker.stickersOK[model.StickersRecent] = list, true
+			u.openPicker(pickReaction, lastIn)
+			u.picker.fromBar, u.picker.barTop = true, u.mouse
+			u.picker.tab, u.picker.stickerSet = tabSticker, model.StickersRecent
+			u.picker.anim.snap(true)
 		}
 	case "transfers":
 		// Files uploading and downloading, at the end of the chat.
@@ -2135,9 +2356,14 @@ func (u *UI) ShowOverlay(name string, x, y int) {
 		if lastIn != nil {
 			u.startSelect(lastIn)
 		}
-	case "search":
+	case "search", "searchdate":
 		u.openChatSearch()
 		u.search.anim.snap(true)
+		if name == "searchdate" {
+			now := u.now()
+			u.search.dateOpen, u.search.month = true, time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location())
+			u.search.dateIn.snap(true)
+		}
 		q := os.Getenv("WAZZAP_DEMO_SEARCH")
 		if q == "" {
 			q = "the"
@@ -2151,15 +2377,27 @@ func (u *UI) ShowOverlay(name string, x, y int) {
 		}
 		u.sidebar.search.SetText(q)
 	case "listchip":
-		u.pickChip(u.chipItems()[len(filterNames)]) // the first custom list
+		for _, it := range u.chipItems() {
+			if it.filter == filterList {
+				u.pickChip(it) // the first custom list
+				break
+			}
+		}
 	case "newlist":
 		u.openNewList([]string{"gym"})
 		u.newChat.listName.SetText("Friends")
 		u.newChat.snap()
 	case "newlistchats":
 		u.openNewList([]string{"gym"})
-		u.newChat.step = ncListChats
 		u.newChat.snap()
+		u.openChatPicker(nil)
+		u.dialog.toList = true
+		u.dialog.picked = []string{"gym"}
+	case "contactinfo":
+		// A person's info, with the pencil and Message alone (-ochat rina).
+		u.openInfo(u.selected.ID)
+		u.info.anim.snap(true)
+		u.applyEvents()
 	case "membersearch":
 		u.openInfo(u.selected.ID)
 		u.info.anim.snap(true)
@@ -2191,13 +2429,22 @@ func (u *UI) ShowOverlay(name string, x, y int) {
 	case "zoommenu":
 		u.ShowPage("general")
 		u.openZoomMenu()
-	case "newchat", "newnumber":
+	case "newchat", "newnumber", "newphone", "newcommunity", "newcommform":
 		u.openNewChat()
-		if name == "newnumber" {
-			u.newChat.search.SetText("+62 812 5550 0199")
+		nc := &u.newChat
+		switch name {
+		case "newnumber":
+			nc.search.SetText("+62 812 5550 0199")
+		case "newphone":
+			nc.step = ncPhone
+		case "newcommunity":
+			nc.step = ncCommIntro
+		case "newcommform":
+			nc.step = ncCommForm
+			nc.commDesc.SetText(communityAbout)
 		}
-		u.newChat.snap()
-	case "newmembers", "newgroup":
+		nc.snap()
+	case "newmembers", "newgroup", "newgroupperms":
 		var members []model.Contact
 		if info := u.backend.Info(u.selected.ID); info != nil {
 			for _, m := range info.Members {
@@ -2207,6 +2454,9 @@ func (u *UI) ShowOverlay(name string, x, y int) {
 			}
 		}
 		u.openNewGroup(members)
+		if name == "newgroupperms" {
+			u.newChat.step = ncGroupPerms
+		}
 		if name == "newgroup" {
 			u.newChat.step = ncGroup
 			u.newChat.name.SetText("Product Team offsite")
@@ -2220,7 +2470,7 @@ func (u *UI) ShowOverlay(name string, x, y int) {
 		u.SelectID("budi")
 		u.addFiles("budi", []*attachFile{{Attachment: model.Attachment{Path: "beach.jpg", Media: model.MediaImage}}})
 		u.SelectID("dewi")
-	case "tray", "quality", "sendedit", "senddoc", "sendcrop", "sendfilter", "sendslash":
+	case "tray", "quality", "sendedit", "senddoc", "sendcrop", "sendfilter", "sendtext", "sendslash":
 		// $WAZZAP_DEMO_PHOTO is a real photo to show.
 		photo := os.Getenv("WAZZAP_DEMO_PHOTO")
 		if photo == "" {
@@ -2234,7 +2484,7 @@ func (u *UI) ShowOverlay(name string, x, y int) {
 		switch name {
 		case "senddoc":
 			u.showFile(1)
-		case "sendedit", "sendcrop", "sendfilter":
+		case "sendedit", "sendcrop", "sendfilter", "sendtext":
 			// The edit waits for the photo to decode (see demoEdit).
 			u.attach.demoEdit = strings.TrimPrefix(name, "send")
 		}
@@ -2457,9 +2707,13 @@ func (u *UI) ShowOverlay(name string, x, y int) {
 			u.split.hidden = true
 			u.split.anim.snap(false)
 		}
-	case "gallery", "gallerydocs", "gallerylinks", "galleryselect":
-		// The Media panel: every chat's media, docs or links.
+	case "gallery", "gallerydocs", "gallerylinks", "galleryselect", "gallerysort":
+		// The Media panel: every chat's media, docs or links, and its sort
+		// menu.
 		u.openGallery("", "")
+		if name == "gallerysort" {
+			u.ctx = ctxMenu{kind: ctxGallerySort, at: u.mouse}
+		}
 		switch name {
 		case "gallerydocs":
 			u.gallery.tab = model.GalleryDocs
@@ -2484,7 +2738,42 @@ func (u *UI) ShowOverlay(name string, x, y int) {
 		}
 		u.openStarred()
 		u.applyEvents()
-		u.gallery.anim.snap(true)
+		u.newChat.snap()
+	case "autoalbum":
+		// Five photos in a row from one sender: WhatsApp Web's grid.
+		if img != nil {
+			for i := range 5 {
+				m := *img
+				m.ID, m.Text, m.Album, m.Quote, m.Reactions = "auto"+itoa(i), "", "", nil, nil
+				m.Time = u.now().Add(time.Duration(i) * time.Second)
+				u.msgs = append(u.msgs, &m)
+			}
+			u.msgsVer++
+		}
+	case "composelink":
+		// Formatting and a link typed in the composer.
+		u.conv.composer.SetText("Pesan uji: *tebal* _miring_ ~coret~ `kode` https://github.com")
+		u.conv.sendAnim.snap(true)
+		// A fetched preview, with a picture drawn here.
+		pic := image.NewRGBA(image.Rect(0, 0, 300, 200))
+		for y := range 200 {
+			for x := range 300 {
+				pic.Set(x, y, color.NRGBA{R: uint8(40 + x/3), G: uint8(120 + y/3), B: 200, A: 255})
+			}
+		}
+		var jb bytes.Buffer
+		_ = jpeg.Encode(&jb, pic, nil)
+		l := &u.conv.link
+		l.url, l.since = "https://github.com", u.now()
+		l.got = &linkResult{url: l.url, prev: &linkpreview.Preview{Title: "GitHub · Change is constant. GitHub keeps you ahead. · GitHub",
+			Description: "Join the world's most widely adopted, AI-powered developer platform where millions of developers, businesses, and the largest open source community build software that advances humanity.",
+			Image:       jb.Bytes()}}
+		l.anim.snap(true)
+	case "starredempty":
+		u.openStarred()
+		u.applyEvents()
+		u.newChat.starred = galleryList{} // as if nothing were starred
+		u.newChat.snap()
 	case "convmenu":
 		u.openConvMenu() // the open chat's ⋮ menu
 	case "left":
@@ -2498,11 +2787,11 @@ func (u *UI) ShowOverlay(name string, x, y int) {
 		// The App theme page with the Catppuccin palette.
 		u.setScheme("catppuccin")
 		u.ShowPage("apptheme")
-	case "theme", "themebubble", "themewall", "themecolor":
+	case "theme", "themebubble", "themewall", "themecolor", "themeall":
 		// The Chat theme panel's pages, the chat in Pearl Indigo.
 		u.openChatTheme(u.selected)
 		u.setChatTheme(u.selected.ID, schemeIndex("Pearl-Indigo"))
-		u.themeUI.page = map[string]string{"themebubble": "bubble", "themewall": "wall", "themecolor": "color"}[name]
+		u.themeUI.page = map[string]string{"themebubble": "bubble", "themewall": "wall", "themecolor": "color", "themeall": "all"}[name]
 	case "encryption":
 		u.openEncryption(u.selected, u.selected.Name)
 		u.applyEvents()
@@ -2565,12 +2854,24 @@ func (u *UI) ShowOverlay(name string, x, y int) {
 		u.openInfo(u.selected.ID)
 		u.info.anim.snap(true)
 		u.applyEvents()
+	case "communitylist", "communitynew", "communityhome":
+		// The Communities page, New community over it, and a community's
+		// home.
+		u.setPage(pageCommunities)
+		if name == "communityhome" && len(u.communities) > 0 {
+			u.openCommunityHome(u.communities[0].ID)
+		}
+		if name == "communitynew" {
+			u.openNewCommunity()
+			u.newChat.snap()
+		}
 	case "channelnew", "channeladd":
 		// Create channel, and the Channels page's ⊕ menu.
 		u.setPage(pageChannels)
 		if name == "channelnew" {
-			u.openCreateChannel()
-			u.channel.newName.SetText("Morning notes")
+			u.openChannelForm()
+			u.newChat.chanName.SetText("Morning notes")
+			u.newChat.snap()
 		} else {
 			u.ctx = ctxMenu{kind: ctxChannelAdd, at: u.mouse}
 		}
@@ -2592,11 +2893,23 @@ func (u *UI) ShowOverlay(name string, x, y int) {
 		u.openPicker(pickGroupReaction, nil)
 		u.picker.anim.snap(true)
 		u.applyEvents()
-	case "perms", "starred", "changes", "chatgallery", "timer", "restricted", "admins":
-		// The info panel's pages.
+	case "perms", "starred", "changes", "chatgallery", "timer", "restricted", "admins", "members", "chatdocs", "chatlinks":
+		// The info panel's pages; chatdocs and chatlinks open the media
+		// page on its Docs or Links tab.
 		u.openInfo(u.selected.ID)
 		u.info.anim.snap(true)
-		u.openInfoSub(name)
+		switch name {
+		case "chatdocs", "chatlinks":
+			u.openInfoSub("chatgallery")
+			u.applyEvents()
+			u.info.gallery.tab = model.GalleryDocs
+			if name == "chatlinks" {
+				u.info.gallery.tab = model.GalleryLinks
+			}
+			u.loadInfoGallery()
+		default:
+			u.openInfoSub(name)
+		}
 		u.applyEvents()
 	case "transcripts", "transcriptwhy", "transcriptlang", "transcriptinfo", "transcriptsettings":
 		// A voice message's transcript in each of its states (-ochat work),

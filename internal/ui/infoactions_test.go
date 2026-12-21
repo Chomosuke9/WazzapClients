@@ -70,8 +70,18 @@ func TestInfoActions(t *testing.T) {
 	u.info.list.Position.First = 0
 	frame()
 	click("info:notif")
+	if u.info.sub != infoNotif {
+		t.Fatalf("Notification settings opened page %q", u.info.sub)
+	}
+	// The demo family group is muted: its Muted switch unmutes it, and
+	// switched on again asks for how long.
+	click("info:notif:muted")
+	if u.chatByID("family").Muted {
+		t.Fatal("Muted didn't unmute")
+	}
+	click("info:notif:muted")
 	if u.ctx.kind != ctxMute {
-		t.Fatalf("Notification settings opened menu %v", u.ctx.kind)
+		t.Fatalf("Muted opened menu %v", u.ctx.kind)
 	}
 	click("menu:8h")
 	if c := u.chatByID("family"); !c.Muted || c.MuteUntil.Sub(testNow()) < 7*time.Hour {
@@ -82,6 +92,7 @@ func TestInfoActions(t *testing.T) {
 	if c := u.chatByID("family"); c.Muted {
 		t.Error("the mute outlasted its 8 hours")
 	}
+	u.closeInfoSub()
 	for range 30 {
 		frame()
 	}
@@ -91,6 +102,6 @@ func TestInfoActions(t *testing.T) {
 	frame()
 	click("info:exit")
 	if u.dialog.kind != dialogConfirm || u.dialog.buttons[0].label != "Exit group" {
-		t.Errorf("Exit group didn't ask first: %+v", u.dialog)
+		t.Errorf("Exit group didn't ask first: %q", u.dialog.title)
 	}
 }

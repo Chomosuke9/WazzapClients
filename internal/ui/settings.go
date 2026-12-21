@@ -52,7 +52,7 @@ type settingsState struct {
 // Video & voice, Performance and Extra features are this app's own.
 var settingsItems = [...]listItem{
 	{ic: icLaptop, title: "General", sub: "Startup and close"},
-	{ic: icAccount, title: "Profile", sub: "Name, profile picture, about"},
+	{ic: icAccount, title: "Profile", sub: "Name, profile picture, username"},
 	{ic: icKey, title: "Account", sub: "Security notifications, account info, accounts"},
 	{ic: icLockOutline, title: "Privacy", sub: "Blocked contacts, disappearing messages"},
 	{title: "Chats", sub: "Theme, wallpaper, chat settings"},
@@ -97,9 +97,10 @@ type settingsHit struct {
 // finds too: those with settings of their own, rather than one setting's
 // choices.
 var settingsSearched = map[int][]string{
-	settingPrivacy:       {"lastseen", "photo", "about", "timer"},
-	settingChats:         {"autodownload", "emojianim"},
-	settingNotifications: {"notifymessages", "notifygroups"},
+	settingAccount:       {"security", "accountinfo"},
+	settingPrivacy:       {"lastseen", "photo", "about", "timer", "applock"},
+	settingChats:         {"autodownload", "autodlquality", "emojianim"},
+	settingNotifications: {"notifymessages", "notifygroups", "notifystatus"},
 	settingPerformance:   {"advanced", "stickers"},
 }
 

@@ -118,6 +118,17 @@ func (u *UI) startSelect(m *model.Message) {
 	u.conv.picked = map[string]bool{m.ID: true}
 }
 
+// startSelectAll starts select mode with all of ms picked, as Forward on
+// an album does: WhatsApp Web picks the messages first and forwards from
+// the bar at the bottom.
+func (u *UI) startSelectAll(ms []*model.Message) {
+	u.conv.selecting = true
+	u.conv.picked = map[string]bool{}
+	for _, m := range ms {
+		u.conv.picked[m.ID] = true
+	}
+}
+
 func (u *UI) endSelect() {
 	u.conv.selecting = false
 	u.conv.picked = nil
@@ -398,6 +409,8 @@ func (u *UI) mentionCandidates(c *model.Chat, query string) []model.Member {
 			out = append(out, m)
 		}
 	}
+	// Private chats' mentions are an extra feature (Extended mentions),
+	// and offer you too.
 	if me, ok := u.mentionMe(); ok && (query == "" || personScore(query, "", me.Name, me.Name) != 0) {
 		out = append(out, me)
 	}
@@ -461,7 +474,7 @@ type mentionHitsKey struct {
 
 // mentionHits lists what the mention picker offers for query: "@all",
 // "@admin" and custom mentions, then the members it finds (see fuzzy.go),
-// best first, saved contacts before the rest, yourself last.
+// best first, saved contacts before the rest; not you, as WhatsApp's.
 func (u *UI) mentionHits(info *model.ChatInfo, query string) []model.Member {
 	c := &u.conv
 	k := mentionHitsKey{query: query, me: u.meName(), info: info, extended: u.extendedMentions, custom: u.customMentionsVer}
@@ -473,21 +486,15 @@ func (u *UI) mentionHits(info *model.ChatInfo, query string) []model.Member {
 		score int
 	}
 	var hits []hit
-	var me *hit
 	for _, m := range info.Members {
+		if m.Me {
+			continue // WhatsApp's picker doesn't offer you
+		}
 		s := matchExact // everyone, for a bare "@"
-		switch {
-		case query == "":
-		case m.Me:
-			s = personScore(query, "", m.Name, k.me)
-		default:
+		if query != "" {
 			s = memberScore(m, query)
 		}
-		switch {
-		case s == 0:
-		case m.Me:
-			me = &hit{m, s}
-		default:
+		if s != 0 {
 			hits = append(hits, hit{m, s})
 		}
 	}
@@ -517,9 +524,6 @@ func (u *UI) mentionHits(info *model.ChatInfo, query string) []model.Member {
 	}
 	for _, h := range hits {
 		out = append(out, h.m)
-	}
-	if me != nil {
-		out = append(out, me.m)
 	}
 	c.hitsKey, c.hits, c.hitsOK = k, out, true
 	return out
@@ -831,9 +835,10 @@ func (u *UI) layoutComposerBox(gtx C) D {
 	}
 	// The bar above the input quotes the message being answered, or the
 	// one being edited.
-	reply, editing := c.reply, c.edit.msg != nil
-	if editing {
-		reply = c.edit.msg
+	// An edit shows in its own window (editmodal.go), not above here.
+	reply, editing := c.reply, false
+	if c.edit.msg != nil {
+		reply = nil
 	}
 	if reply != nil {
 		c.replyGhost, c.ghostEdit = reply, editing
@@ -851,13 +856,16 @@ func (u *UI) layoutComposerBox(gtx C) D {
 	if lv == 0 {
 		c.link.ghost = nil
 	}
-	hasText := trimSpace(c.composer.Text()) != "" && !c.editorElsewhere
+	hasText := trimSpace(c.composer.Text()) != "" && !c.editorElsewhere && c.edit.msg == nil
 	sv := easeOut(c.sendAnim.step(gtx, hasText, durSwitch))
 	return layout.Inset{Left: 12, Right: 12, Top: 6, Bottom: 12}.Layout(gtx, func(gtx C) D {
 		gtx.Constraints.Min.X = gtx.Constraints.Max.X
 		var picker, slashPicker, codePicker part
 		if ghost := c.mentionGhost; ghost != nil {
-			picker = record(gtx, func(gtx C) D {
+			// WhatsApp's is a narrow card at the caret.
+			pgtx := gtx
+			pgtx.Constraints.Max.X = min(gtx.Constraints.Max.X, gtx.Dp(370))
+			picker = record(pgtx, func(gtx C) D {
 				if ms == nil {
 					var done func()
 					gtx, done = fadeOut(gtx)
@@ -961,6 +969,10 @@ func (u *UI) layoutComposerBox(gtx C) D {
 							}),
 							layout.Rigid(layout.Spacer{Width: 10}.Layout),
 							layout.Flexed(1, func(gtx C) D {
+								if c.edit.msg != nil {
+									// The Edit message window has the editor.
+									return vcenter(gtx, gtx.Constraints.Min.Y, u.label(16, composerHint(u.selected), p.ComposerHint).Layout)
+								}
 								if c.editorElsewhere {
 									// The send view has the editor; this is
 									// only seen while it slides.
@@ -973,6 +985,21 @@ func (u *UI) layoutComposerBox(gtx C) D {
 								return u.layoutComposerEditor(gtx, composerHint(u.selected))
 							}),
 							layout.Rigid(layout.Spacer{Width: 8}.Layout),
+							layout.Rigid(func(gtx C) D {
+								// WhatsApp's clock left of Send schedules the message.
+								if sv == 0 || editing || !u.canSchedule() {
+									return D{}
+								}
+								b := u.btn("conv:schedule")
+								if b.Clicked(gtx) {
+									u.openSchedule()
+								}
+								return layout.Inset{Right: 6}.Layout(gtx, func(gtx C) D {
+									fx := pushFx(gtx, sv, scaleAt(image.Pt(gtx.Dp(20), gtx.Dp(20)), lerp(0.5, 1, sv)))
+									defer fx.Pop()
+									return u.iconButton(gtx, b, icSchedule, 40, 26, p.IconStrong)
+								})
+							}),
 							layout.Rigid(func(gtx C) D {
 								// The mic turns into the send button as you type.
 								defer func() {
@@ -1024,16 +1051,26 @@ func (u *UI) layoutComposerBox(gtx C) D {
 		for _, pk := range []struct {
 			p part
 			v float32
-		}{{picker, mv}, {slashPicker, spv}, {codePicker, csv}} {
+			x int
+		}{{picker, mv, u.mentionPickerX(gtx, picker.size.X, dims.Size.X)}, {slashPicker, spv, 0}, {codePicker, csv, 0}} {
 			if pk.p.size.Y > 0 {
 				fx := pushFx(gtx, pk.v, moveBy(0, float32(gtx.Dp(10))*(1-pk.v)))
-				pk.p.at(gtx, 0, -pk.p.size.Y-gtx.Dp(8))
+				pk.p.at(gtx, pk.x, -pk.p.size.Y-gtx.Dp(8))
 				fx.Pop()
 			}
 		}
 		u.conv.composerH = dims.Size.Y + gtx.Dp(18)
 		return dims
 	})
+}
+
+// mentionPickerX is where the mention picker, w wide, starts in the
+// composer's box, boxW wide: by the caret, as WhatsApp's.
+func (u *UI) mentionPickerX(gtx C, w, boxW int) int {
+	// The text starts after the attach and emoji buttons.
+	left := gtx.Dp(8 + 40 + 2 + 40 + 10)
+	x := left + int(u.conv.composer.CaretCoords().X) - gtx.Dp(16)
+	return max(0, min(x, boxW-w))
 }
 
 // layoutComposerEditor lays out the composer's editor, which is also the

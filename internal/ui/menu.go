@@ -85,7 +85,7 @@ func (u *UI) markAllRead() {
 
 // The ⋮ menu's row and divider heights.
 const (
-	menuRowH     = 42
+	menuRowH     = 36
 	menuDividerH = 9
 )
 

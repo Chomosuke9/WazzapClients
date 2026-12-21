@@ -26,6 +26,9 @@ import (
 // background), so they are resolved whenever messages are loaded.
 type msgStore struct {
 	db *sql.DB
+	// hdAuto reports whether pictures sent in HD download in HD by
+	// themselves (Auto-download quality); nil means they do.
+	hdAuto func() bool
 }
 
 type execer interface {
@@ -219,6 +222,7 @@ var migrations = []string{
 	`ALTER TABLE wz_reveal_keys ADD COLUMN id TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE wz_messages ADD COLUMN pin_until INTEGER NOT NULL DEFAULT 0`, // setPin
 	`ALTER TABLE wz_chats ADD COLUMN locked INTEGER NOT NULL DEFAULT 0`,       // chatlock.go
+	`ALTER TABLE wz_chats ADD COLUMN mute_all INTEGER NOT NULL DEFAULT 0`,     // SetMuteAll: unix s, -1 = always
 	`ALTER TABLE wz_status ADD COLUMN music TEXT NOT NULL DEFAULT ''`,         // statusmusic.go
 	`ALTER TABLE wz_chats ADD COLUMN reactions TEXT NOT NULL DEFAULT ''`,      // groupreactions.go
 	`ALTER TABLE wz_status ADD COLUMN channel TEXT NOT NULL DEFAULT ''`,       // statusforward.go
@@ -231,6 +235,11 @@ var migrations = []string{
 	`CREATE INDEX IF NOT EXISTS wz_messages_restricted ON wz_messages (chat, ts) WHERE restricted = 1`,
 	`ALTER TABLE wz_member_labels ADD COLUMN hide_admin INTEGER NOT NULL DEFAULT 0`, // labels.go
 	`ALTER TABLE wz_member_labels ADD COLUMN hide_ts INTEGER NOT NULL DEFAULT 0`,    // labels.go
+	// 1 once you asked for a picture's HD file (Backend.WantHD).
+	`ALTER TABLE wz_messages ADD COLUMN hd_wanted INTEGER NOT NULL DEFAULT 0`,
+	// The messages with a link, newest first, so the Links tab of the
+	// Media panel opens without reading every message (gallery.go).
+	`CREATE INDEX IF NOT EXISTS wz_messages_links ON wz_messages (ts) WHERE ` + linkCond,
 }
 
 func (s *msgStore) init(ctx context.Context) error {
@@ -820,12 +829,16 @@ func (s *msgStore) mediaBlob(ctx context.Context, chat, id string) (media model.
 		return model.MediaImage, richMediaBlob(raw, name), err
 	}
 	var raw, cp []byte
-	err = s.db.QueryRowContext(ctx, `SELECT media, raw_payload, copy_payload FROM wz_messages WHERE chat = ? AND id = ?`, chat, id).
-		Scan(&media, &raw, &cp)
+	var fromMe, hdWanted bool
+	err = s.db.QueryRowContext(ctx, `SELECT media, raw_payload, copy_payload, from_me, hd_wanted FROM wz_messages WHERE chat = ? AND id = ?`, chat, id).
+		Scan(&media, &raw, &cp, &fromMe, &hdWanted)
 	if errors.Is(err, sql.ErrNoRows) {
 		// A sticker someone reacted with (stickerreact.go).
 		blob, err = s.stickerReactBlob(ctx, chat, id)
 		return model.MediaSticker, blob, err
+	}
+	if media == model.MediaImage && !fromMe && !hdWanted && s.hdAuto != nil && !s.hdAuto() {
+		cp = nil // Standard quality: the HD file waits for WantHD
 	}
 	if blob = hdBlob(media, cp); blob == nil {
 		_, blob = rawMedia(raw)
@@ -843,6 +856,8 @@ type rawMsg struct {
 	buttons               *buttonsInfo
 	quote                 *rawQuote // made Quote by resolve
 	hasBlob               bool      // its payload holds what downloading its media takes
+	hdWanted              bool      // you asked for its HD file (WantHD)
+	stdSize               int64     // the standard file's size, when fillHD gave the HD one's
 	fwdScore              uint32    // its ContextInfo.ForwardingScore; forwarding it adds one
 	// stub and stubParams are a system message's (model.KindSystem),
 	// which resolve words.
@@ -852,7 +867,7 @@ type rawMsg struct {
 
 // msgColumns are what scanMessage reads.
 const msgColumns = `chat, id, sender_jid, sender_push, from_me, ts, kind, media, text, receipt, reaction, starred, pinned, pin_until,
-	edited, revoked, revoked_by, opened, whisper, kept, ` + stickerColumn + `, ` + commentColumn + `, ` + postStatsColumn + `, raw_payload, edit_payload, copy_payload, restricted`
+	edited, revoked, revoked_by, opened, whisper, kept, ` + stickerColumn + `, ` + commentColumn + `, ` + postStatsColumn + `, raw_payload, edit_payload, copy_payload, restricted, hd_wanted`
 
 type scanner interface{ Scan(dest ...any) error }
 
@@ -865,11 +880,12 @@ func scanMessage(sc scanner) (rawMsg, error) {
 		edited, revoked         int64
 		fromMe, starred, opened bool
 		kept, restricted        bool
+		hdWanted                bool
 		raw, edit, cp           []byte
 		react, stickers, stats  string
 	)
 	err := sc.Scan(&m.ChatID, &m.ID, &r.senderJID, &r.senderPush, &fromMe, &ts, &kind, &media, &m.Text, &receipt,
-		&react, &starred, &pinned, &pinUntil, &edited, &revoked, &r.revokedBy, &opened, &r.whisper, &kept, &stickers, &m.Replies, &stats, &raw, &edit, &cp, &restricted)
+		&react, &starred, &pinned, &pinUntil, &edited, &revoked, &r.revokedBy, &opened, &r.whisper, &kept, &stickers, &m.Replies, &stats, &raw, &edit, &cp, &restricted, &hdWanted)
 	if err != nil {
 		return r, err
 	}
@@ -894,6 +910,7 @@ func scanMessage(sc scanner) (rawMsg, error) {
 	m.SenderID = r.senderJID
 	r.Message = &m
 	r.fill(raw, edit)
+	r.hdWanted = hdWanted
 	r.fillHD(cp)
 	if m.Kind == model.KindViewOnce {
 		// Your own, still uploading, is on this computer already, and so
@@ -941,6 +958,21 @@ func (s *msgStore) messagesFrom(ctx context.Context, chat, id string, limit int)
 		SELECT m.*, m.rowid AS rid FROM `+cursorJoin+` AND m.ts >= a.ats AND (m.ts > a.ats OR m.rowid >= a.arid)
 		ORDER BY m.ts, rid LIMIT ?
 	)`, chat, id, chat, limit)
+}
+
+// messageAt is Backend.MessageAt.
+func (s *msgStore) messageAt(ctx context.Context, chat string, at int64) (string, time.Time) {
+	var id string
+	var oldest sql.NullInt64
+	if s.db.QueryRowContext(ctx, `SELECT id FROM wz_messages WHERE chat = ? AND ts >= ? AND quiet = 0 ORDER BY ts, rowid LIMIT 1`,
+		chat, at).Scan(&id) != nil {
+		_ = s.db.QueryRowContext(ctx, `SELECT id FROM wz_messages WHERE chat = ? ORDER BY ts DESC, rowid DESC LIMIT 1`, chat).Scan(&id)
+	}
+	_ = s.db.QueryRowContext(ctx, `SELECT MIN(ts) FROM wz_messages WHERE chat = ?`, chat).Scan(&oldest)
+	if !oldest.Valid {
+		return id, time.Time{}
+	}
+	return id, time.Unix(oldest.Int64, 0)
 }
 
 // oldestID returns the ID of a chat's first message, or "".
@@ -1092,14 +1124,21 @@ type rawChat struct {
 // is (a call: calls.go).
 var chatQuery = fmt.Sprintf(`
 	SELECT c.jid, c.name, c.is_group, c.pinned, c.muted_until, c.archived, c.unread, c.last_ts, c.favorite,
-		c.mentioned, c.general, c.ephemeral, c.not_member, c.locked, c.reactions, m.id, m.sender_jid, m.sender_push, m.from_me, m.ts, m.kind, m.media, m.text, m.receipt,
+		c.mentioned, c.general, c.ephemeral, c.not_member, c.locked, c.reactions, c.mute_all, m.id, m.sender_jid, m.sender_push, m.from_me, m.ts, m.kind, m.media, m.text, m.receipt,
 		m.revoked, m.revoked_by, m.restricted,
 		CASE WHEN m.media IN (%d, %d, %d, %d) OR instr(m.text, '@') > 0 OR m.kind = %d OR (m.media = 0 AND m.text = '')
 			THEN m.raw_payload END,
-		CASE WHEN instr(m.text, '@') > 0 THEN m.edit_payload END
+		CASE WHEN instr(m.text, '@') > 0 THEN m.edit_payload END,
+		q.id, q.ts, q.text, k.cid, k.cts, k.cwho, k.cpush
 	FROM wz_chats c
 	LEFT JOIN wz_messages m ON m.rowid = (
 		SELECT rowid FROM wz_messages WHERE chat = c.jid AND quiet = 0 ORDER BY ts DESC, rowid DESC LIMIT 1
+	)
+	LEFT JOIN wz_messages q ON q.rowid = (
+		SELECT rowid FROM wz_messages WHERE chat = c.jid AND quiet = 1 ORDER BY ts DESC, rowid DESC LIMIT 1
+	)
+	LEFT JOIN wz_comments k ON k.cchat = c.jid AND k.cid = (
+		SELECT cid FROM wz_comments WHERE cchat = c.jid AND crevoked = 0 ORDER BY cts DESC LIMIT 1
 	)`, model.MediaVideo, model.MediaGIF, model.MediaVoice, model.MediaAudio, model.KindSystem)
 
 func scanChat(sc scanner, now time.Time) (rawChat, error) {
@@ -1111,15 +1150,20 @@ func scanChat(sc scanner, now time.Time) (rawChat, error) {
 		reactions                      string
 		ephemeral                      int64
 		pinned, mutedUntil, lastTS     int64
+		muteAll                        int64
 		mID, mSender, mPush, mText     sql.NullString
 		mRevokedBy                     sql.NullString
 		mFromMe, mTS, mKind, mMedia    sql.NullInt64
 		mReceipt, mRevoked, mRestrict  sql.NullInt64
 		mRaw, mEdit                    []byte
+		qID, qText                     sql.NullString
+		qTS                            sql.NullInt64
+		kID, kWho, kPush               sql.NullString
+		kTS                            sql.NullInt64
 	)
 	err := sc.Scan(&c.ID, &c.Name, &isGroup, &pinned, &mutedUntil, &archived, &unread, &lastTS, &fav,
-		&mentioned, &general, &ephemeral, &notMember, &locked, &reactions, &mID, &mSender, &mPush, &mFromMe, &mTS, &mKind, &mMedia, &mText, &mReceipt,
-		&mRevoked, &mRevokedBy, &mRestrict, &mRaw, &mEdit)
+		&mentioned, &general, &ephemeral, &notMember, &locked, &reactions, &muteAll, &mID, &mSender, &mPush, &mFromMe, &mTS, &mKind, &mMedia, &mText, &mReceipt,
+		&mRevoked, &mRevokedBy, &mRestrict, &mRaw, &mEdit, &qID, &qTS, &qText, &kID, &kTS, &kWho, &kPush)
 	if err != nil {
 		return rawChat{}, err
 	}
@@ -1132,6 +1176,7 @@ func scanChat(sc scanner, now time.Time) (rawChat, error) {
 	if c.Muted && mutedUntil > 0 {
 		c.MuteUntil = time.Unix(mutedUntil, 0)
 	}
+	c.MuteAll = muteAll == -1 || muteAll > now.Unix()
 	c.Favorite = fav != 0
 	c.General = general != 0
 	c.Left = notMember != 0 && c.IsGroup
@@ -1162,6 +1207,24 @@ func scanChat(sc scanner, now time.Time) (rawChat, error) {
 		if m.Time.After(c.Time) {
 			c.Time = m.Time
 		}
+	}
+	// A security code change newer than the last message is the preview
+	// (see model.Chat.Notice).
+	if qID.Valid && (c.Last == nil || qTS.Int64 >= c.Last.Time.Unix()) {
+		c.Notice = &model.Message{ID: qID.String, ChatID: c.ID, Kind: model.KindSystem,
+			Notice: model.NoticeSecurity, Text: qText.String, Time: time.Unix(qTS.Int64, 0)}
+	}
+	// So is a reply to one of a community's announcements, which notifies
+	// no one: "~Zaen replied to an announcement", like WhatsApp's.
+	if kID.Valid && (c.Last == nil || kTS.Int64 >= c.Last.Time.Unix()) && (c.Notice == nil || kTS.Int64 >= c.Notice.Time.Unix()) {
+		who := "~" + kPush.String
+		if kWho.String == meVoter {
+			who = "You"
+		} else if kPush.String == "" {
+			who = "Someone"
+		}
+		c.Notice = &model.Message{ID: kID.String, ChatID: c.ID, Kind: model.KindSystem,
+			Text: who + " replied to an announcement", Time: time.Unix(kTS.Int64, 0)}
 	}
 	return rc, nil
 }

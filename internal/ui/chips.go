@@ -2,6 +2,8 @@ package ui
 
 import (
 	"image"
+	"image/color"
+	"slices"
 
 	"gioui.org/font"
 	"gioui.org/layout"
@@ -54,15 +56,26 @@ func (u *UI) layoutChips(gtx C) D {
 			shown++
 		}
 		u.sidebar.chipHidden = shown
+		// With a chip that didn't fit on, WhatsApp shows All and it alone.
+		row := make([]int, 0, shown+1)
+		if on := u.activeChip(items); on >= shown && on > 0 {
+			row = append(row, 0, on)
+		} else {
+			for i := 0; i < shown; i++ {
+				row = append(row, i)
+			}
+		}
 		x, h := 0, 0
-		for i := 0; i < shown; i++ {
+		for _, i := range row {
 			parts[i].at(gtx, x, 0)
 			x += parts[i].size.X + gap
 			h = max(h, parts[i].size.Y)
 		}
 		var hiddenActive float32
 		for i := shown; i < len(parts); i++ {
-			hiddenActive = max(hiddenActive, sel.of(i))
+			if !slices.Contains(row, i) {
+				hiddenActive = max(hiddenActive, sel.of(i))
+			}
 		}
 		t := op.Offset(image.Pt(x, 0)).Push(gtx.Ops)
 		d := u.chip(cgtx, u.btn("chip:more"), hiddenActive, func(gtx C) D {
@@ -99,7 +112,8 @@ func (u *UI) chipCounts(items []chipItem) []int {
 			case it.add || it.filter == filterAll || it.filter == filterList:
 			case it.filter == filterUnread,
 				it.filter == filterFavorites && c.Favorite,
-				it.filter == filterGroups && c.IsGroup:
+				it.filter == filterGroups && c.IsGroup,
+				it.filter == filterCommunities && u.inCommunity[c.ID] != nil:
 				counts[i]++
 			}
 		}
@@ -139,12 +153,28 @@ func (u *UI) openChipMenu() {
 func (u *UI) chipMenuItems() []menuItem {
 	items := u.chipItems()
 	on := u.activeChip(items)
+	counts := u.chipCounts(items)
+	// Like WhatsApp: the chips that didn't fit, or, with one of those on,
+	// every chip (the row then shows All and it alone), each with its
+	// count and the one on ticked at the left; then New list.
+	from := u.sidebar.chipHidden
+	if on >= from {
+		from = 0
+	}
+	none := func(gtx C, col color.NRGBA) D { return D{} }
 	var out []menuItem
-	for i := u.sidebar.chipHidden; i < len(items); i++ {
+	for i := from; i < len(items); i++ {
 		it := items[i]
-		mi := menuItem{key: "chip:" + itoa(i), label: it.name, tick: i == on, run: func() { u.pickChip(it) }}
-		if it.add {
-			mi.ic = icAdd
+		mi := menuItem{key: "chip:" + itoa(i), label: it.name, glyph: none, run: func() { u.pickChip(it) }}
+		switch {
+		case it.add:
+			mi.glyph, mi.ic = nil, icAdd
+			out = append(out, menuItem{divider: true})
+		case i == on:
+			mi.glyph, mi.ic = nil, icTick
+		}
+		if counts[i] > 0 {
+			mi.count = itoa(counts[i])
 		}
 		out = append(out, mi)
 	}

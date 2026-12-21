@@ -78,6 +78,7 @@ func (r *rawMsg) fillHD(copyPayload []byte) {
 		return
 	}
 	if c, pm := describeRaw(copyPayload); pm != nil && c.media == m.Media && isHD(pm) {
+		r.stdSize = m.FileSize
 		m.HD, m.FileSize = true, c.file.Size
 	}
 }
@@ -106,6 +107,29 @@ func (s *msgStore) hasCopy(ctx context.Context, chat, id string) bool {
 	var has bool
 	_ = s.db.QueryRowContext(ctx, `SELECT copy_payload IS NOT NULL FROM wz_messages WHERE chat = ? AND id = ?`, chat, id).Scan(&has)
 	return has
+}
+
+// WantHD implements model.Backend: it fetches the HD file of a picture
+// that shows in standard quality (Auto-download quality).
+func (b *Backend) WantHD(m *model.Message) {
+	if _, err := b.db.ExecContext(b.ctx, `UPDATE wz_messages SET hd_wanted = 1 WHERE chat = ? AND id = ?`, m.ChatID, m.ID); err != nil {
+		b.log.Errorf("want HD %s: %v", m.ID, err)
+		return
+	}
+	b.dropSmallerMedia(m)
+	b.emitMessage(m.ChatID, m.ID)
+}
+
+// hdAuto reports whether pictures sent in HD download in HD by themselves.
+func (b *Backend) hdAuto() bool { return b.Pref(model.PrefAutoHD) == "on" }
+
+// standardQuality shows a picture someone sent in HD in standard quality
+// until you ask for the HD file, as Auto-download quality Standard does.
+func (b *Backend) standardQuality(r rawMsg) {
+	m := r.Message
+	if m.HD && m.Media == model.MediaImage && !m.FromMe && !r.hdWanted && !b.hdAuto() {
+		m.HD, m.HDOffered, m.FileSize = false, true, r.stdSize
+	}
 }
 
 // dropSmallerMedia removes what was downloaded of m before its HD copy came,

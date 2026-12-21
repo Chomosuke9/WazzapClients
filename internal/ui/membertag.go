@@ -56,7 +56,7 @@ func (u *UI) openMemberTag(chatID, current string) {
 	t.ed.SetText(current)
 	t.ed.SetCaret(t.ed.Len(), t.ed.Len())
 	u.dialog = dialogState{kind: dialogMemberTag}
-	u.requestFocus(&t.ed)
+	// Not focused, as WhatsApp Web opens it: the field shows "Member tag" until clicked.
 }
 
 // memberTagSync takes your tag and Admin pill's choice as the group's
@@ -147,7 +147,7 @@ func (u *UI) memberTagPanel(gtx C) D {
 		group = c.Name
 	}
 
-	w := min(gtx.Dp(520), gtx.Constraints.Max.X-gtx.Dp(32))
+	w := min(gtx.Dp(360), gtx.Constraints.Max.X-gtx.Dp(32))
 	gtx.Constraints = layout.Constraints{Min: image.Pt(w, 0), Max: image.Pt(w, gtx.Constraints.Max.Y)}
 	return layout.Inset{Left: 20, Right: 20, Top: 14, Bottom: 20}.Layout(gtx, func(gtx C) D {
 		section := func(txt string) layout.Widget {
@@ -193,7 +193,7 @@ func (u *UI) memberTagPanel(gtx C) D {
 							layout.Rigid(u.memberTagAbout),
 							layout.Rigid(layout.Spacer{Height: 26}.Layout),
 							layout.Rigid(func(gtx C) D {
-								return u.floatingField(gtx, &t.ed, "Member tag", "e.g. Flávia's dad, manager")
+								return u.floatingField(gtx, &t.ed, "Member tag", "")
 							}),
 							layout.Rigid(layout.Spacer{Height: 6}.Layout),
 							layout.Rigid(func(gtx C) D {

@@ -86,13 +86,29 @@ func (u *UI) layoutRail(gtx C) D {
 	u.railSel.step(gtx, active, durSwitch)
 
 	gtx.Constraints = layout.Exact(sz)
-	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+	top := []layout.FlexChild{
 		layout.Rigid(layout.Spacer{Height: 10}.Layout),
 		item(&u.rail.chats, onChats, chats, unread, false),
 		item(&u.rail.calls, u.page == pageCalls, glyph(icCall), 0, false),
 		item(&u.rail.status, u.page == pageStatus, status, 0, statusUnseen),
 		item(&u.rail.channels, u.page == pageChannels, channels, 0, channelUnread),
 		item(&u.rail.communities, u.page == pageCommunities, communities, 0, false),
+	}
+	if !u.hideMetaAI {
+		top = append(top,
+			// WhatsApp's divider and Meta AI button.
+			layout.Rigid(func(gtx C) D {
+				return layout.Inset{Top: 4, Bottom: 9}.Layout(gtx, func(gtx C) D {
+					w := gtx.Dp(30)
+					x := (gtx.Constraints.Max.X - w) / 2
+					fillRect(gtx, image.Rect(x, 0, x+w, max(1, gtx.Dp(1))), p.Divider)
+					return D{Size: image.Pt(gtx.Constraints.Max.X, max(1, gtx.Dp(1)))}
+				})
+			}),
+			item(&u.rail.metaAI, u.isMetaAIChat(u.selected),
+				func(gtx C, col color.NRGBA) D { return u.metaAIIcon(gtx, 24) }, 0, false))
+	}
+	return layout.Flex{Axis: layout.Vertical}.Layout(gtx, append(top,
 		layout.Flexed(1, layout.Spacer{}.Layout),
 		item(&u.rail.media, u.gallery.open && u.gallery.chatID == "", glyph(icMedia), 0, false),
 		layout.Rigid(func(gtx C) D {
@@ -109,7 +125,7 @@ func (u *UI) layoutRail(gtx C) D {
 				})
 			})
 		}),
-	)
+	)...)
 }
 
 func (u *UI) railButton(gtx C, c *widget.Clickable, active bool, glyph func(gtx C, col color.NRGBA) D, badge int, dot bool) D {

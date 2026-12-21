@@ -88,7 +88,7 @@ var accentColors = []accentColor{
 
 // bubbleThemes are the themes the Chat bubble page offers, in the Android
 // app's order, each as its vibrant and tonal bubbles.
-var bubbleThemes = []string{"WhatsApp-Green", "Royal-Blue", "Pearl-Indigo", "Dark-Cerulean", "Tyrian-Purple", "Dune-Mono", "Sunset-Orange", "Charcoal-Green", "Merino-Teal", "Persian-Plum", "Brown", "Cream", "Emerald", "Lemon", "Lime", "Pink", "Red", "Sunrise-Orange", "Warm-Yellow", "Sky-Blue", "Default-Blue", "Default-Mono"}
+var bubbleThemes = []string{"WhatsApp-Green", "Pearl-Indigo", "Tyrian-Purple", "Sunset-Orange", "Merino-Teal", "Royal-Blue", "Dark-Cerulean", "Charcoal-Green", "Persian-Plum", "Dune-Mono", "Brown", "Cream", "Emerald", "Lemon", "Lime", "Pink", "Red", "Sunrise-Orange", "Warm-Yellow", "Sky-Blue", "Default-Blue", "Default-Mono"}
 
 // solidWalls are the plain color wallpapers (WAWebSolidColorPalette): a
 // light and a dark color, the doodles' opacity on them and a name.

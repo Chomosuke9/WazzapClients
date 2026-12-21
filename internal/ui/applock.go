@@ -364,6 +364,7 @@ func (u *UI) appLockPanel(gtx C) D {
 		buttons = []dialogButton{{label: "Turn on", primary: true, disabled: !newOK, run: func() {
 			b.SetPref(prefAppLock, hashPassword(pw))
 			b.SetPref(prefAppLockAfter, strconv.Itoa(d.after))
+			u.settings.stale = true
 			u.touchLock()
 			u.closeDialog()
 			u.toast("App lock is on")
@@ -405,6 +406,7 @@ func (u *UI) appLockPanel(gtx C) D {
 				return
 			}
 			b.SetPref(prefAppLock, "")
+			u.settings.stale = true
 			u.closeDialog()
 			u.toast("App lock is off")
 		}}, {label: "Cancel", run: func() { u.lockPage(lockManage) }}}
@@ -428,6 +430,7 @@ func (u *UI) appLockPanel(gtx C) D {
 		if u.btn("lockafter:"+itoa(ch.min)).Clicked(gtx) && open {
 			if d.page == lockManage {
 				b.SetPref(prefAppLockAfter, strconv.Itoa(ch.min))
+				u.settings.stale = true
 				u.touchLock()
 			}
 			d.after, after = ch.min, ch.min

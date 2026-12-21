@@ -18,6 +18,7 @@ import (
 	"github.com/chomosuke9/wazzapclients/internal/auto"
 	"github.com/chomosuke9/wazzapclients/internal/memtrim"
 	"github.com/chomosuke9/wazzapclients/internal/model"
+	"github.com/chomosuke9/wazzapclients/internal/notify"
 	"github.com/chomosuke9/wazzapclients/internal/ui/icon"
 )
 
@@ -166,7 +167,20 @@ func (h *host) addAccount() {
 // switchAccount closes the open account and opens the one with dir. One
 // that runs in the background opens as it is: its backend doesn't open a
 // second time.
+//
+// Opening a backend migrates its database and the new window's UI reads
+// its chats, and closing one waits for the work it runs: on a busy
+// account that took seconds, with the window frozen. So the backend opens
+// and the UI's first reads are made on a goroutine (openSwitch), and the
+// account switched away from closes on another (closeAccount); the open
+// account's window goes on meanwhile, and switchOpened takes over once
+// the next one is ready. One switch runs at a time: another asked for
+// meanwhile follows it.
 func (h *host) switchAccount(dir string) {
+	if s := h.switching; s != nil {
+		s.next, s.hasNext = dir, dir != s.dir
+		return
+	}
 	l := h.o.Accounts
 	if l == nil || h.o.Open == nil || l.Find(dir) == nil {
 		h.leaving = false
@@ -177,45 +191,214 @@ func (h *host) switchAccount(dir string) {
 		h.refreshAccounts()
 		return
 	}
-	bg := h.takeBackground(dir)
+	s := &acctSwitch{dir: dir}
+	h.switching = s
+	s.note = time.AfterFunc(switchNoteAfter, func() { h.request(request{kind: reqSwitchNote}) })
+	if bg := h.bg[dir]; bg != nil && bg.opening {
+		// A check is opening it: switchOpened takes that backend, once
+		// bgOpened has it (resumeSwitch).
+		s.waitBg = true
+		return
+	}
+	h.openSwitch(s)
+}
+
+// switchNoteAfter is how long a switch runs before the window says so.
+var switchNoteAfter = 300 * time.Millisecond
+
+// acctSwitch is a switch to another account under way (switchAccount).
+type acctSwitch struct {
+	dir string
+	// bg is the account taken from the background, if it was there.
+	bg *bgAccount
+	// waitBg is set while the account's background backend is opening.
+	waitBg bool
+	// acts are notifications' activations that wait for the switch
+	// (route).
+	acts []notify.Activation
+	// next is the account a switch asked for meanwhile is to, if hasNext.
+	next    string
+	hasNext bool
+	note    *time.Timer // says "Opening …" in the window
+}
+
+// switchOpened is the next account's backend, as openSwitch opened it.
+type switchOpened struct {
+	b    model.Backend
+	seed *uiSeed
+	err  error
+}
+
+// uiSeed is what a new UI reads first (UI.Start), read on a goroutine.
+type uiSeed struct {
+	chats       []*model.Chat
+	lists       []*model.ChatList
+	statuses    []*model.StatusThread
+	channels    []*model.Channel
+	suggested   []*model.Channel
+	communities []*model.Community
+	transfers   []model.Transfer
+}
+
+// readSeed reads what a UI of b shows first.
+func readSeed(b model.Backend) *uiSeed {
+	return &uiSeed{
+		chats:       b.Chats(),
+		lists:       b.Lists(),
+		statuses:    b.Statuses(),
+		channels:    b.Channels(),
+		suggested:   b.SuggestedChannels(),
+		communities: b.Communities(),
+		transfers:   b.Transfers(),
+	}
+}
+
+// openSwitch opens the backend of the account s switches to, on a
+// goroutine, unless it runs in the background already, and reads what its
+// UI shows first; switchOpened takes it from there. The app's preferences
+// carry over to it, and the open account's picture is kept for the
+// switcher, there too.
+func (h *host) openSwitch(s *acctSwitch) {
+	l := h.o.Accounts
+	if l.Find(s.dir) == nil {
+		// It left the list meanwhile.
+		h.switching = nil
+		s.note.Stop()
+		h.afterSwitch(s, false)
+		return
+	}
+	s.bg = h.takeBackground(s.dir)
 	var b model.Backend
-	if bg != nil && bg.b != nil {
-		b = bg.b
-	} else {
-		h.awaitClosed(dir)
-		var err error
-		b, err = h.o.Open(l.Path(dir))
-		if err != nil {
-			h.leaving = false
-			if !l.Find(dir).Linked() {
-				_ = l.Remove(dir) // added just now
+	if s.bg != nil {
+		b = s.bg.b
+	}
+	path, open, out := l.Path(s.dir), h.o.Open, h.switched
+	closing := h.closing[s.dir]
+	delete(h.closing, s.dir)
+	prefs := make(map[string]string, len(appPrefs))
+	for _, k := range appPrefs {
+		prefs[k] = h.b.Pref(k)
+	}
+	cur, picPath := h.b, l.PicturePath(l.Active)
+	var ids []string
+	if a := cur.Account(); a.ID != "" {
+		ids = []string{a.ID, a.LID, h.conn.MeID}
+	}
+	go func() {
+		savePicture(cur, ids, picPath)
+		if b == nil {
+			if closing != nil {
+				<-closing
 			}
-			if bg != nil {
-				h.bg[dir] = bg // it goes on as it was
-				h.armBg()
+			var err error
+			if b, err = open(path); err != nil {
+				out <- switchOpened{err: err}
+				return
 			}
-			h.toast("Couldn't open the account: " + err.Error())
+		}
+		for k, v := range prefs {
+			b.SetPref(k, v)
+		}
+		out <- switchOpened{b: b, seed: readSeed(b)}
+	}()
+}
+
+// savePicture keeps the picture of the account cur, whose IDs are ids,
+// at path, for the switcher.
+func savePicture(cur model.Backend, ids []string, path string) {
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		if pic := cur.Avatar(id); len(pic) > 0 {
+			err := os.MkdirAll(filepath.Dir(path), 0o700)
+			if err == nil {
+				err = os.WriteFile(path, pic, 0o600)
+			}
+			if err != nil {
+				log.Printf("save account picture: %v", err)
+			}
 			return
 		}
 	}
-	h.closeAccount(b)
-	l.Active = dir
+}
+
+// resumeSwitch goes on with a switch that waited for the background
+// backend of the account with dir to open.
+func (h *host) resumeSwitch(dir string) {
+	s := h.switching
+	if s == nil || !s.waitBg || s.dir != dir {
+		return
+	}
+	if bg := h.bg[dir]; bg != nil && bg.opening {
+		return
+	}
+	s.waitBg = false
+	h.openSwitch(s)
+}
+
+// switchOpened ends the switch under way: the open account closes and
+// the one openSwitch opened takes its place.
+func (h *host) switchOpened(o switchOpened) {
+	s := h.switching
+	if s == nil {
+		if o.b != nil {
+			o.b.Close() // can't happen: one switch runs at a time
+		}
+		return
+	}
+	h.switching = nil
+	s.note.Stop()
+	l := h.o.Accounts
+	if o.err != nil {
+		h.leaving = false
+		if a := l.Find(s.dir); a != nil && !a.Linked() {
+			_ = l.Remove(s.dir) // added just now
+		}
+		if s.bg != nil {
+			h.bg[s.dir] = s.bg // it goes on as it was
+			h.armBg()
+		}
+		h.toast("Couldn't open the account: " + o.err.Error())
+		h.afterSwitch(s, false)
+		return
+	}
+	h.closeAccount(o.b)
+	l.Active = s.dir
 	h.saveAccounts()
-	h.useBackend(b, bg)
+	h.useBackend(o.b, s.bg, o.seed)
+	h.afterSwitch(s, true)
+}
+
+// afterSwitch serves what waited for the switch s: the notifications'
+// activations (those of its account only if it opened), and a switch
+// asked for meanwhile.
+func (h *host) afterSwitch(s *acctSwitch, ok bool) {
+	for _, a := range s.acts {
+		if dir, _, _ := splitNoteID(a.ID); ok || dir != s.dir {
+			h.switchedTo(a)
+		}
+	}
+	if s.hasNext {
+		h.switchAccount(s.next)
+	}
+}
+
+// switchNote says in the window that an account is opening, once a
+// switch takes long enough to notice.
+func (h *host) switchNote() {
+	if s := h.switching; s != nil {
+		h.toast("Opening " + h.accountLabel(s.dir) + "…")
+	}
 }
 
 // takeBackground takes the account with dir out of the background, to
-// open it: a backend being opened is waited for.
+// open it. It isn't opening (switchAccount waits for that): its events
+// then wait in its backend for the next UI.
 func (h *host) takeBackground(dir string) *bgAccount {
 	bg := h.bg[dir]
 	if bg == nil {
 		return nil
-	}
-	for bg.opening {
-		h.bgOpened(<-h.bgOpen)
-	}
-	if h.bg[dir] != bg {
-		return nil // it was logged out meanwhile
 	}
 	delete(h.bg, dir)
 	if bg.loggingOut {
@@ -225,37 +408,17 @@ func (h *host) takeBackground(dir string) *bgAccount {
 	return bg
 }
 
-// closeAccount closes the open account before next opens: the app's
-// preferences carry over to next, the account's picture is kept for the
-// switcher, and an account that isn't linked (any more), or was logged
+// closeAccount closes the open account as next takes its place (the
+// app's preferences and the account's picture went to next already, in
+// openSwitch). An account that isn't linked (any more), or was logged
 // out to leave it, leaves the list. One that runs in the background goes
 // on there, connected (toBackground) or checked from time to time; the
-// others' notifications go.
+// others' notifications go. A linked account's backend closes on a
+// goroutine: a busy one takes a while.
 func (h *host) closeAccount(next model.Backend) {
 	l := h.o.Accounts
 	cur := *l.Current()
-	for _, k := range appPrefs {
-		next.SetPref(k, h.b.Pref(k))
-	}
 	a := h.b.Account()
-	if a.ID != "" {
-		for _, id := range []string{a.ID, a.LID, h.conn.MeID} {
-			if id == "" {
-				continue
-			}
-			if pic := h.b.Avatar(id); len(pic) > 0 {
-				path := l.PicturePath(cur.Dir)
-				err := os.MkdirAll(filepath.Dir(path), 0o700)
-				if err == nil {
-					err = os.WriteFile(path, pic, 0o600)
-				}
-				if err != nil {
-					log.Printf("save account picture: %v", err)
-				}
-				break
-			}
-		}
-	}
 	if h.u != nil {
 		h.u.stopOutgoingTyping()
 		h.u.shutdown()
@@ -270,15 +433,23 @@ func (h *host) closeAccount(next model.Backend) {
 	if x, ok := h.b.(*auto.Backend); ok {
 		nextJob = x.Next()
 	}
-	h.b.Close()
-	switch {
-	case !linked:
+	if !linked {
+		// Here, not on a goroutine: its directory goes next. It's logged
+		// out, or never was linked, so it has no work to wait for.
+		h.b.Close()
 		if err := l.Remove(cur.Dir); err != nil {
 			log.Printf("remove account: %v", err)
 		}
-	case cur.Background != accounts.Off:
+		return
+	}
+	done := h.closeLater(cur.Dir, h.b)
+	go func() {
+		<-done
+		memtrim.Trim() // what the backend held
+	}()
+	if cur.Background != accounts.Off {
 		// Checked every few minutes from now on. It was open, so it's
-		// caught up.
+		// caught up. Its first check waits for the close (openBg).
 		now := timeNow()
 		l.Find(cur.Dir).Checked = now
 		bg := &bgAccount{dir: cur.Dir, nextJob: nextJob}
@@ -301,8 +472,8 @@ func (h *host) toBackground(dir string) {
 
 // useBackend makes b the open account's backend and gives the window a
 // new UI for it. b was just opened, or ran in the background (bg) and
-// goes on as it is.
-func (h *host) useBackend(b model.Backend, bg *bgAccount) {
+// goes on as it is. seed is what the new UI shows first.
+func (h *host) useBackend(b model.Backend, bg *bgAccount, seed *uiSeed) {
 	b, _ = withAuto(b)
 	h.b = b
 	loadPerf(b)
@@ -331,13 +502,14 @@ func (h *host) useBackend(b model.Backend, bg *bgAccount) {
 	}
 	h.openNotes(h.notes)
 	if !running {
-		h.notes.setChats(b.Chats())
+		h.notes.setChats(seed.chats)
 	}
 	if x, ok := b.(model.Backgrounder); ok {
 		x.SetBackground(false)
 	}
 	if h.win != nil {
 		dropCaches()
+		h.seed = seed
 		h.newUI()
 		h.win.Invalidate()
 	}
@@ -350,7 +522,7 @@ func (h *host) useBackend(b model.Backend, bg *bgAccount) {
 	}
 	h.applyRemote()
 	h.updateTooltip()
-	memtrim.Trim()
+	go memtrim.Trim()
 }
 
 // toast shows text in the window, if there is one.

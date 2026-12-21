@@ -564,7 +564,7 @@ func (b *Backend) DiscoverChannels() {
 }
 
 // CreateChannel implements model.Backend.
-func (b *Backend) CreateChannel(name, description string) {
+func (b *Backend) CreateChannel(name, description string, picture []byte) {
 	cli := b.client()
 	if cli == nil || !cli.IsConnected() {
 		b.emit(model.ChannelCreatedEvent{Err: "You're offline. Try again when you're connected."})
@@ -577,7 +577,7 @@ func (b *Backend) CreateChannel(name, description string) {
 		if err := cli.AcceptTOSNotice(ctx, "20601218", "5"); err != nil {
 			b.log.Debugf("accept channel terms: %v", err)
 		}
-		n, err := cli.CreateNewsletter(ctx, whatsmeow.CreateNewsletterParams{Name: name, Description: description})
+		n, err := cli.CreateNewsletter(ctx, whatsmeow.CreateNewsletterParams{Name: name, Description: description, Picture: picture})
 		if err == nil && n == nil {
 			err = errors.New("no channel in the reply")
 		}
@@ -648,4 +648,10 @@ func (b *Backend) onChannelEvent(evt any) {
 		return
 	}
 	b.emit(model.ChannelsEvent{})
+}
+
+// PostServerID implements model.Backend.
+func (b *Backend) PostServerID(chat, id string) int {
+	_, sid := b.store.postCounts(b.ctx, chat, id)
+	return int(sid)
 }

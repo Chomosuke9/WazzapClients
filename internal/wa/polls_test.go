@@ -117,3 +117,30 @@ func TestParseVCard(t *testing.T) {
 		t.Errorf("round trip = %+v", back)
 	}
 }
+
+// TestEventCreatorGoing checks an event's creator counts as going until
+// they answer otherwise, as in WhatsApp (its card said 1 going where
+// WhatsApp says 2).
+func TestEventCreatorGoing(t *testing.T) {
+	b := testBackend(t)
+	ctx := b.ctx
+	ev := &waE2E.EventMessage{Name: proto.String("Meetup"), StartTime: proto.Int64(5000)}
+	c := eventContent(ev)
+	raw := marshal(&waE2E.Message{EventMessage: ev})
+	m := &model.Message{ID: "e2", ChatID: "g@g.us", SenderID: "c@lid", Sender: "C", Text: c.text, Media: c.media, Time: time.Unix(100, 0)}
+	c.extra.apply(m)
+	_ = b.store.ensureChat(ctx, b.db, m.ChatID, true, "G")
+	if err := b.store.putMessage(ctx, b.db, storedMsg{Message: m, rawPayload: raw, senderJID: "c@lid"}); err != nil {
+		t.Fatal(err)
+	}
+	_ = b.store.putVote(ctx, b.db, m.ChatID, m.ID, vote{who: meVoter, ts: 1, choice: strconv.Itoa(int(model.RSVPGoing))})
+	e := b.Messages(m.ChatID, 10)[0].Event
+	if e == nil || e.Going != 2 || e.Mine != model.RSVPGoing {
+		t.Fatalf("with the creator not answering, answers = %+v", e)
+	}
+	_ = b.store.putVote(ctx, b.db, m.ChatID, m.ID, vote{who: "c@lid", ts: 2, choice: strconv.Itoa(int(model.RSVPNotGoing))})
+	e = b.Messages(m.ChatID, 10)[0].Event
+	if e.Going != 1 || e.NotGoing != 1 {
+		t.Errorf("with the creator not going, answers = %+v", e)
+	}
+}

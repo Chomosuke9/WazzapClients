@@ -36,7 +36,7 @@ func TestTranscripts(t *testing.T) {
 	if err := b.store.markDeleted(b.ctx, chat, "B", ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.store.clearChat(b.ctx, chat, 0); err != nil {
+	if err := b.store.clearChat(b.ctx, chat, 0, false); err != nil {
 		t.Fatal(err)
 	}
 	b.SetTranscript(chat, "A", want)

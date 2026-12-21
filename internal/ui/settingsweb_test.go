@@ -137,9 +137,9 @@ func TestSettingsSearchSubPages(t *testing.T) {
 		"play sound":              {category: settingNotifications, sub: "notifymessages", title: "Play sound"},
 		"sound":                   {category: settingNotifications, sub: "notifygroups", title: "Play sound"},
 		"groups":                  {category: settingNotifications, title: "Groups"},
-		"on this computer":        {category: settingAccount, title: "Show security notifications on this computer"},
+		"on this computer":        {category: settingAccount, sub: "security", title: "Show security notifications on this computer"},
 		"help centre":             {category: settingHelp, title: "Help centre"},
-		"search the open chat":    {category: settingShortcuts, title: "Search the open chat"},
+		"search chat":             {category: settingShortcuts, title: "Search chat"},
 		"keep the picker open":    {category: settingPerformance, sub: "stickers", title: "Keep the picker open"},
 		"play gifs and animated ": {category: settingPerformance, title: "Play GIFs and animated stickers"},
 	} {
@@ -194,9 +194,9 @@ func TestShortcutsDialog(t *testing.T) {
 	if u.dialog.kind != dialogNone {
 		t.Fatal("OK didn't close it")
 	}
-	u.settings.search.SetText("search the open chat")
+	u.settings.search.SetText("search chat")
 	st.frame()
-	open(func() { u.btn("settings:hit:" + itoa(settingShortcuts) + "::key:Search the open chat").Click() })
+	open(func() { u.btn("settings:hit:" + itoa(settingShortcuts) + "::key:Search chat").Click() })
 	st.press(key.NameEscape)
 	for range 30 {
 		st.frame()

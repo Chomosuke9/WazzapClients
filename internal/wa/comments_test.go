@@ -141,3 +141,26 @@ func TestAnnouncementReplies(t *testing.T) {
 		t.Errorf("%d replies outlived their announcement", n)
 	}
 }
+
+// A reply to an announcement newer than the chat's last message is its
+// preview, "~Zaen replied to an announcement", without moving it up.
+func TestCommentPreview(t *testing.T) {
+	b := testBackend(t)
+	ctx := b.ctx
+	chat := "555@g.us"
+	if err := b.store.ensureChat(ctx, b.db, chat, true, "News"); err != nil {
+		t.Fatal(err)
+	}
+	m := &model.Message{ID: "A", ChatID: chat, Kind: model.KindText, Text: "Meeting at 7", Time: time.Unix(1000, 0)}
+	if err := b.store.putMessage(ctx, b.db, storedMsg{Message: m}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.store.putComment(ctx, b.db, chat, "A", comment{id: "R", who: "9@lid", push: "Zaen", at: time.Unix(2000, 0),
+		payload: marshal(&waE2E.Message{Conversation: proto.String("ok")})}); err != nil {
+		t.Fatal(err)
+	}
+	c := b.chat(chat)
+	if c == nil || c.Notice == nil || c.Notice.Text != "~Zaen replied to an announcement" || c.Time.Unix() != 1000 {
+		t.Fatalf("chat %+v", c)
+	}
+}

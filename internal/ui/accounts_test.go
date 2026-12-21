@@ -36,6 +36,10 @@ func (h *host) settle() {
 		for h.opening() {
 			h.bgOpened(<-h.bgOpen)
 		}
+		h.finishSwitch()
+		for dir := range h.closing {
+			h.awaitClosed(dir)
+		}
 		h.poll(false)
 		h.pollBackground()
 		select {
@@ -43,6 +47,18 @@ func (h *host) settle() {
 			h.handle(r)
 		default:
 		}
+	}
+}
+
+// finishSwitch waits for the switch under way, if any, to open its
+// account, and ends it.
+func (h *host) finishSwitch() {
+	for h.switching != nil {
+		if h.switching.waitBg {
+			h.bgOpened(<-h.bgOpen)
+			continue
+		}
+		h.switchOpened(<-h.switched)
 	}
 }
 
@@ -108,5 +124,35 @@ func TestAccountAddedTwice(t *testing.T) {
 	h.settle()
 	if l.Active != "" || len(l.Accounts) != 1 {
 		t.Fatalf("active %q, accounts %+v; want the first account only", l.Active, l.Accounts)
+	}
+}
+
+// A switch opens the next account on a goroutine: the open account goes
+// on until it's open, and a switch asked for meanwhile follows it.
+func TestSwitchOpensAside(t *testing.T) {
+	h := newAccountsHost(t)
+	l := h.o.Accounts
+	h.addAccount()
+	h.settle()
+	if l.Active != "accounts/2" {
+		t.Fatalf("active %q after adding", l.Active)
+	}
+
+	release := make(chan struct{})
+	open := h.o.Open
+	h.o.Open = func(dir string) (model.Backend, error) {
+		<-release
+		return open(dir)
+	}
+	h.switchAccount("")
+	if h.switching == nil || l.Active != "accounts/2" {
+		t.Fatalf("the switch didn't wait for the backend: active %q", l.Active)
+	}
+	// Back to the open account meanwhile: it follows, and does nothing.
+	h.switchAccount("accounts/2")
+	close(release)
+	h.settle()
+	if l.Active != "accounts/2" || h.switching != nil {
+		t.Fatalf("active %q, switching %v; want the second switch to follow the first", l.Active, h.switching)
 	}
 }

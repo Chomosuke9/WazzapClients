@@ -121,6 +121,31 @@ Gotchas already found in the pinned version (v0.10.x):
   capture, Windows then reports the pointer in DPI-unaware coordinates (divided by the
   display scale), so every dragged thing lagged the pointer. `dpi_windows.go` makes the
   whole process per-monitor aware at init.
+- On Wayland a compositor composes soon after it sends the frame callbacks (niri
+  about 3 ms after, at 165 Hz). Upstream Gio drew a frame only once the callback
+  came, so any frame over ~3 ms waited a refresh and scrolling juddered between 6
+  and 12 ms frames. `patches/gio.patch` draws an animating window's next frame
+  ahead and has its present wait for the callback (`waitFrame`). The iGPU is shared
+  (niri's compositing and other apps took ~75% of it while measuring): read each
+  process's GPU time from `/proc/<pid>/fdinfo` (`drm-engine-render`).
+- On Wayland Gio's patch scrolls a wheel notch 120 px (as on Windows) and a
+  touchpad's deltas in pixels: `wheelNotch` eases notches only. A touchpad's events
+  (about 125 Hz) are resampled at each frame's time, one interval behind
+  (`padScroll`, `internal/ui/scroll.go`), from their timestamps
+  (`scrollEventTime`, CLOCK_MONOTONIC); moved as they came, some frames got two and
+  others none. Linux used to ease every delta as a notch, which lagged the fingers
+  by ~200 ms at half their speed.
+- Upstream Gio drew Wayland windows at the outputs' integer scale, rounded up (2
+  on niri's 1.5), and the compositor scaled them down: 78% more pixels, blurrier
+  text. `patches/gio.patch` draws at the compositor's preferred scale
+  (`wp_fractional_scale_v1` with `wp_viewporter`); `bufScale` is what positions,
+  scrolling and the metric go by, the pointer's enter position included: left
+  in surface units, a tap before the pointer moved (niri scrolling the window
+  under it) clicked at 1/1.5 of where it was, which opened "Invite a friend"'s
+  mailto: again and again. Windows already drew at its fractional DPI.
+- A page of the open chat took up to 22 ms to read. Backends that allow it
+  (`PagesAsync`, `wa`'s) load the next page on a goroutine, `asyncAhead` rows ahead
+  (`pageMessages`, `paging.go`); the demo's mock loads in place.
 - `material.List`'s scrollbar turns thumb drags into "scroll by N items" against a length
   re-estimated from the visible rows, so the thumb drifts from the pointer. Use
   `u.scrollList` (`internal/ui/scrollbar.go`) for every list. The open chat has a bar of
@@ -1485,7 +1510,7 @@ go vet ./... && go build ./...
 # account, accounts (Settings > Account with demo accounts), accountmode and
 # accountcheck (the pages of an account always connected and of one checked),
 # privacy, lastseen, blocked, chatsettings, theme, uploadquality, appearance, apptheme, notifications, notifygroups, shortcuts, extras, help,
-# videovoice, microphone, storage, stickers, info, statusviewer, contact (a group member's contact info:
+# videovoice, microphone, storage, stickers, info, chatdocs and chatlinks (the info panel's Docs and Links tabs), statusviewer, contact (a group member's contact info:
 # -contact <id>, default the demo business nova@lid)
 go run ./cmd/screenshot -compare shot.webp -crop 0,0,2000,1250 -scale 1.22 -view status
 # A crop of the right edge of a 2560x1600 window, with the info panel scrolled:
@@ -1494,7 +1519,7 @@ go run ./cmd/screenshot -compare info.png -crop 0,0,795,1597 -win 2560,1600 -rig
 # Render one overlay with demo data (menu, albummenu (-ochat family), accounts, loginaccounts, acctmode (an account's background modes, over the switcher: -at 1170,455), slash, slashkick, slashcalc, slashrun, scheduled (scheduled messages' notes and the AFK bar), schedpanel (the Scheduled messages panel), formatting (the composer drawing formatting), catchup (missed messages being counted), syncbar (the history sync's banner), syncing, syncwaiting, syncdone and syncstopped (its dialog), sendmenu (the send button's menu: -at 1858,1078 with -ochat work), schedule (Schedule message), ghost (/ghost; open a
 # group: -ochat work), membertag, membertagtyped and membertaginfo (your member tag's dialog, empty
 # and with one typed, and the member list with tags: -ochat work), statusviews (your status's Viewed by sheet), statusshared and statussharedphoto (a channel's post shared to your status: its card), statusmention and statusmentioned (a status mention's card, and the status it opens: -ochat work), chatmenu, mute, lists, msgmenu, stickermenu, emoji, sticker, gifs (the GIF tab with demo results), viewer, forward, forwardpick (two chats picked), reply, replyphoto, linkpreview, linkloading (its card while it loads), invite,
-# delete, select, edit, edits, recording, recordingpaused (a voice message being recorded, paused), reactions (who reacted: -ochat work), replies (an announcement's: -ochat work-ann), stickerreact (sticker reactions on the chat's last messages), stickerring (20 of them around a bubble), stickerreactors (who gave them), stickersound (stickers with a sound, and reactions: -ochat work), soundpicker (the picker with some), reactpicker (the reaction picker, with its Sticker tab), transfers (files uploading and downloading: -ochat mom -h 2400), mention, mentioned, shortcode (the :emoji: picker), votes (a poll's or event's votes: -ochat design or family), search (WAZZAP_DEMO_SEARCH=<query>), membersearch, listsearch (the chat list's search, the same variable), listchip, newlist, selectchats, applock, applockon, lockscreen, linkbar (the bar asking to open WhatsApp links here), pack and packtab (a sticker pack's dialog, and the picker with the chat's packs added: -ochat clara), mypacks and mypacksdrag (Your stickers with them, and its first pack dragged), channellink (a channel's link, to follow), sharelink (a share link's chat picker), zoombubble, zoommenu, privacy (also
+# delete, select, edit, edits, recording, recordingpaused (a voice message being recorded, paused), reactions (who reacted: -ochat work), replies (an announcement's: -ochat work-ann), stickerreact (sticker reactions on the chat's last messages), stickerring (20 of them around a bubble), stickerreactors (who gave them), stickersound (stickers with a sound, and reactions: -ochat work), soundpicker (the picker with some), reactpicker (the reaction picker under the reaction bar, with its Sticker tab), reactstickers (its Sticker tab), transfers (files uploading and downloading: -ochat mom -h 2400), mention, mentioned, shortcode (the :emoji: picker), votes (a poll's or event's votes: -ochat design or family), search (WAZZAP_DEMO_SEARCH=<query>), membersearch, listsearch (the chat list's search, the same variable), listchip, newlist, selectchats, applock, applockon, lockscreen, linkbar (the bar asking to open WhatsApp links here), pack and packtab (a sticker pack's dialog, and the picker with the chat's packs added: -ochat clara), mypacks and mypacksdrag (Your stickers with them, and its first pack dragged), channellink (a channel's link, to follow), sharelink (a share link's chat picker), zoombubble, zoommenu, privacy (also
 # privacystatus, privacycommunities); your own commands: usercmds (their page), usercmdadd (its dialog), usercmdpick (one in the picker); the Media panel:
 # gallery, gallerydocs, gallerylinks, galleryselect, starredall (the ⋮ menu's Starred messages); selectmenu, newlistchats; the open chat's convmenu, theme,
 # encryption, addmember, invitelink, left (a group you left: -ochat family), and its info pages perms, starred, changes, admins, timer, restricted, chatgallery;

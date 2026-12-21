@@ -20,11 +20,24 @@ import (
 // the thumb drifts away from the pointer. This one maps the thumb's
 // position straight to a scroll position, and while dragging the thumb
 // stays exactly under the pointer.
+//
+// It keeps the height of every row it has seen laid out, and guesses the
+// others' from those. Mapping a place to a row by one average height
+// instead made the list jump: past a short row (its offset ran into the
+// next one) and back again, or by hundreds of px under a tall one.
 type scrollbar struct {
 	hover, dragging bool
 	grab            int     // pointer offset into the thumb when the drag began
 	t               float32 // thumb position while dragging, 0 to 1
-	est             float32 // estimated row height, frozen while dragging
+	est             float32 // estimated height of a row not seen yet
+
+	// h is each row's height plus 1, 0 for a row not laid out yet; sum
+	// and known add up those seen. A drag maps the thumb through frozen,
+	// a copy taken as it began, whose rows add up to total px: rows that
+	// show up meanwhile change none of the places the thumb went past.
+	h, frozen  []int32
+	sum, known int
+	total      float32
 
 	// Last frame's geometry, for input handled before this frame's layout.
 	n, view, track, thumb, top int
@@ -73,7 +86,12 @@ func (u *UI) barList(gtx C, l *widget.List, n int, el layout.ListElement) D {
 		b.seek(l)
 	}
 
-	dims := l.List.Layout(gtx, n, el)
+	b.resize(n)
+	dims := l.List.Layout(gtx, n, func(gtx C, i int) D {
+		d := el(gtx, i)
+		b.note(i, d.Size.Y)
+		return d
+	})
 
 	pos := l.Position
 	view := dims.Size.Y
@@ -85,8 +103,11 @@ func (u *UI) barList(gtx C, l *widget.List, n int, el layout.ListElement) D {
 	}
 	if !b.dragging || b.est <= 0 {
 		b.est = float32(pos.Length) / float32(n)
+		if b.known > 0 {
+			b.est = float32(b.sum) / float32(b.known)
+		}
 	}
-	content := max(float32(n)*b.est, float32(view+1))
+	content := max(float32(b.sum)+float32(n-b.known)*b.est, float32(view+1))
 	t := b.t
 	if !b.dragging {
 		switch {
@@ -95,12 +116,53 @@ func (u *UI) barList(gtx C, l *widget.List, n int, el layout.ListElement) D {
 		case atEnd:
 			t = 1
 		default:
-			s := float32(pos.First)*b.est + float32(pos.Offset)
+			s := float32(pos.Offset)
+			for i := range min(pos.First, n) {
+				s += b.rowH(b.h, i)
+			}
 			t = min(1, max(0, s/(content-float32(view))))
 		}
 	}
 	b.draw(gtx, u.pal, dims.Size, n, content, t)
 	return dims
+}
+
+// resize makes room for the heights of n rows.
+func (b *scrollbar) resize(n int) {
+	if n < len(b.h) {
+		for _, h := range b.h[n:] {
+			if h > 0 {
+				b.sum -= int(h) - 1
+				b.known--
+			}
+		}
+		b.h = b.h[:n]
+	}
+	if n > len(b.h) {
+		b.h = append(b.h, make([]int32, n-len(b.h))...)
+	}
+}
+
+// note keeps row i's height h.
+func (b *scrollbar) note(i, h int) {
+	if i < 0 || i >= len(b.h) {
+		return
+	}
+	if old := b.h[i]; old > 0 {
+		b.sum -= int(old) - 1
+	} else {
+		b.known++
+	}
+	b.h[i] = int32(h) + 1
+	b.sum += h
+}
+
+// rowH is row i's height in hs, or the estimate for one not seen.
+func (b *scrollbar) rowH(hs []int32, i int) float32 {
+	if i < len(hs) && hs[i] > 0 {
+		return float32(hs[i] - 1)
+	}
+	return b.est
 }
 
 // draw draws the scrollbar of a list of n rows, size on screen, whose
@@ -176,6 +238,9 @@ func (b *scrollbar) update(gtx C, l *widget.List) (moved bool) {
 			if b.grab < 0 || b.grab >= b.thumb {
 				b.grab = b.thumb / 2
 			}
+			if !b.dragging {
+				b.freeze()
+			}
 			b.dragging = true
 			moved = b.follow(y) || moved
 		case pointer.Drag:
@@ -206,9 +271,21 @@ func (b *scrollbar) follow(y int) bool {
 	return true
 }
 
-// seek scrolls the list to the thumb's place.
+// freeze keeps the rows' heights as a drag begins.
+func (b *scrollbar) freeze() {
+	b.frozen = append(b.frozen[:0], b.h[:min(b.n, len(b.h))]...)
+	b.total = 0
+	for i := range b.n {
+		b.total += b.rowH(b.frozen, i)
+	}
+}
+
+// seek scrolls the list to the thumb's place: t of the way down the
+// rows' heights as the drag began. Into a row whose height turned out
+// otherwise it goes the same share of the row, so the list moves on
+// without jumping back or ahead.
 func (b *scrollbar) seek(l *widget.List) {
-	if b.est <= 0 {
+	if b.est <= 0 || b.n <= 0 {
 		return
 	}
 	if b.t >= 1 {
@@ -216,9 +293,21 @@ func (b *scrollbar) seek(l *widget.List) {
 		l.Position.First, l.Position.Offset, l.Position.BeforeEnd = b.n, 0, false
 		return
 	}
-	s := b.t * (float32(b.n)*b.est - float32(b.view))
-	first := int(s / b.est)
-	l.Position.First = first
-	l.Position.Offset = int(s - float32(first)*b.est)
+	s := b.t * max(0, b.total-float32(b.view))
+	var at float32
+	i := 0
+	for ; i < b.n-1; i++ {
+		h := b.rowH(b.frozen, i)
+		if at+h > s {
+			break
+		}
+		at += h
+	}
+	off := s - at
+	if h := b.rowH(b.frozen, i); h > 0 {
+		off *= b.rowH(b.h, i) / h
+	}
+	l.Position.First = i
+	l.Position.Offset = int(off)
 	l.Position.BeforeEnd = true
 }

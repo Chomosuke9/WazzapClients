@@ -6,6 +6,7 @@ import (
 	"image/color"
 	"io"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -120,6 +121,7 @@ type menuItem struct {
 	more    func() []menuItem
 	check   int         // 1 checked box, -1 empty box, 0 none
 	tick    bool        // a check mark on the right: the chosen option
+	count   string      // a number on the right, like the chip menu's unread
 	note    bool        // explanatory text under the options, wrapped
 	col     color.NRGBA // the icon's color, if not the text's
 	divider bool
@@ -133,33 +135,39 @@ const (
 	ctxNone ctxKind = iota
 	ctxChat
 	ctxMessage
-	ctxViewer      // the media viewer's ⋮ menu
-	ctxAttach      // the composer's attach menu
-	ctxQuality     // the attach tray's photo quality menu
-	ctxMute        // a chat's mute durations
-	ctxLists       // a chat's "Add to list" checkboxes, on their own
-	ctxStatusAdd   // the Status page's ⊕: post photos and videos, or text
-	ctxStatusMenu  // the Status page's ⋮
-	ctxStatusRow   // a contact's status updates: Hide or Unhide (chatID is theirs)
-	ctxStatusList  // an audience of your own's ⋮ (statusprivacy.go)
-	ctxGroupPhoto  // the new group's picture
-	ctxGroupTimer  // the new group's disappearing messages
-	ctxCommunity   // the announcements' groups (chatID is the community's)
-	ctxConv        // the open chat's ⋮ menu
-	ctxPin         // how long a message stays pinned (pins.go)
-	ctxReply       // a reply to an announcement (replies.go)
-	ctxGallerySort // the Media panel's sort order
-	ctxScheduled   // a scheduled message's (scheduled.go)
-	ctxZoom        // the Font size choices (scale.go)
-	ctxAcctMode    // an account's background modes (chatID is its Dir)
-	ctxInfoPhoto   // a group's picture in its info panel (groupedit.go)
-	ctxReact       // a message's reaction bar alone, from its React button (sidebuttons.go)
-	ctxPick        // what to do with the chats picked (selectchats.go)
-	ctxPickMute    // mute durations for them
-	ctxChips       // the filter chips that didn't fit (chips.go)
-	ctxChannel     // a channel's row in the Channels page (channelinfo.go)
-	ctxChannelAdd  // the Channels page's ⊕
-	ctxSend        // the composer's send button, right-clicked or held (scheduled.go)
+	ctxViewer        // the media viewer's ⋮ menu
+	ctxAttach        // the composer's attach menu
+	ctxQuality       // the attach tray's photo quality menu
+	ctxMute          // a chat's mute durations
+	ctxLists         // a chat's "Add to list" checkboxes, on their own
+	ctxStatusAdd     // the Status page's ⊕: post photos and videos, or text
+	ctxStatusMenu    // the Status page's ⋮
+	ctxStatusRow     // a contact's status updates: Hide or Unhide (chatID is theirs)
+	ctxStatusList    // an audience of your own's ⋮ (statusprivacy.go)
+	ctxGroupPhoto    // the new group's picture
+	ctxCommunity     // the announcements' groups (chatID is the community's)
+	ctxConv          // the open chat's ⋮ menu
+	ctxReply         // a reply to an announcement (replies.go)
+	ctxGallerySort   // the Media panel's sort order
+	ctxScheduled     // a scheduled message's (scheduled.go)
+	ctxZoom          // the Font size choices (scale.go)
+	ctxAcctMode      // an account's background modes (chatID is its Dir)
+	ctxInfoPhoto     // a group's picture in its info panel (groupedit.go)
+	ctxReact         // a message's reaction bar alone, from its React button (sidebuttons.go)
+	ctxPick          // what to do with the chats picked (selectchats.go)
+	ctxPickMute      // mute durations for them
+	ctxChips         // the filter chips that didn't fit (chips.go)
+	ctxStarred       // Starred messages' ⋮ (starredpanel.go)
+	ctxPinned        // the pinned banner's ⌄ (pins.go)
+	ctxCommon        // a group in common's ⌄ in contact info (contactinfo.go)
+	ctxStatusView    // the status viewer's ⋮ on someone's update (status.go)
+	ctxStatusMine    // its ⋮ on one of your own
+	ctxCommunityHome // a community's home page ⋮ (communities.go)
+	ctxGalleryItem   // a Docs or Links row's ⌄ in the Media panel (gallerytable.go)
+	ctxMyPhoto       // your picture on the Profile page (settingsdetail.go)
+	ctxChannel       // a channel's row in the Channels page (channelinfo.go)
+	ctxChannelAdd    // the Channels page's ⊕
+	ctxSend          // the composer's send button, right-clicked or held (scheduled.go)
 )
 
 // ctxMenu is the open context menu: a chat's (right-click in the chat
@@ -179,6 +187,10 @@ type ctxMenu struct {
 	closing bool
 	anim    tween
 	items   []menuItem
+	chevron bool // opened from a message's chevron, which at is on
+	// barMoved is set once the reaction bar's "+" opened the picker,
+	// which draws the bar from then on: the closing menu leaves it out.
+	barMoved bool
 }
 
 // isOpen reports whether the menu is open and not fading out.
@@ -195,6 +207,15 @@ func (u *UI) openMessageMenu(m *model.Message) {
 	}
 }
 
+// openChevronMenu opens a message's menu from its chevron: under it, like
+// WhatsApp's, rather than at the pointer.
+func (u *UI) openChevronMenu(m *model.Message) {
+	u.ctx = ctxMenu{kind: ctxMessage, chatID: m.ChatID, msg: m, at: u.mouse, chevron: true}
+	if m.Media == model.MediaSticker && m.Kind != model.KindDeleted {
+		u.ctx.fav = u.backend.FavoriteSticker(m)
+	}
+}
+
 func (u *UI) closeMenu() { u.ctx.closing = true }
 
 // chatMenuItems mirrors WhatsApp's chat context menu.
@@ -203,6 +224,9 @@ func (u *UI) chatMenuItems(c *model.Chat) []menuItem {
 	id := c.ID
 	var items []menuItem
 	add := func(it menuItem) { items = append(items, it) }
+	// A community's row (its announcements) has neither Mute nor Lock chat
+	// in WhatsApp, and exits the whole community.
+	community := u.announcementsOf(c)
 	switch {
 	case c.Locked:
 		add(menuItem{key: "lock", ic: icLockOpen, label: "Unlock chat", run: func() { u.lockChat(c, false) }})
@@ -211,7 +235,7 @@ func (u *UI) chatMenuItems(c *model.Chat) []menuItem {
 	default:
 		add(menuItem{key: "archive", ic: icArchive, label: "Archive chat", run: func() { b.SetArchived(id, true) }})
 	}
-	if !c.Self || c.Muted {
+	if (!c.Self || c.Muted) && community == nil {
 		add(u.muteRow(c))
 	}
 	if !c.Archived && !c.Locked {
@@ -235,14 +259,14 @@ func (u *UI) chatMenuItems(c *model.Chat) []menuItem {
 		}})
 	}
 	if c.Favorite {
-		add(menuItem{key: "fav", ic: icHeart, label: "Remove from Favourites", run: func() { b.SetFavorite(id, false) }})
+		add(menuItem{key: "fav", ic: icHeart, label: "Remove from favourites", run: func() { b.SetFavorite(id, false) }})
 	} else {
-		add(menuItem{key: "fav", ic: icHeart, label: "Add to Favourites", run: func() { b.SetFavorite(id, true) }})
+		add(menuItem{key: "fav", ic: icHeart, label: "Add to favourites", run: func() { b.SetFavorite(id, true) }})
 	}
 	if !c.Locked {
 		add(u.listsRow(c))
 	}
-	if !c.Locked && !isChannelID(id) {
+	if !c.Locked && !isChannelID(id) && community == nil {
 		add(menuItem{key: "lock", ic: icLockOutline, label: "Lock chat", run: func() { u.lockChat(c, true) }})
 	}
 	add(menuItem{divider: true})
@@ -254,6 +278,9 @@ func (u *UI) chatMenuItems(c *model.Chat) []menuItem {
 	if c.IsGroup && c.Left {
 		name := c.Name
 		add(menuItem{key: "delete", ic: icDelete, label: "Delete group", run: func() { u.confirmDeleteGroup(id, name) }})
+	} else if community != nil {
+		cm := community
+		add(menuItem{key: "exit", ic: icLogout, label: "Exit community", run: func() { u.confirmExitCommunity(cm.ID, cm.Name) }})
 	} else if c.IsGroup {
 		name := c.Name
 		add(menuItem{key: "exit", ic: icLogout, label: "Exit group", run: func() { u.confirmExitGroup(id, name) }})
@@ -288,9 +315,6 @@ func (u *UI) messageMenuItems(c *model.Chat, m *model.Message) []menuItem {
 	revoked := !m.Revoked.IsZero()
 	if m.FromMe && !deleted && !isChannelID(c.ID) && m.Receipt != model.Pending && m.Receipt != model.Failed {
 		add(menuItem{key: "info", ic: icInfo, label: "Message info", run: func() { u.openMsgInfo(m) }})
-	}
-	if m.CanEdit(u.now()) && (!isChannelID(c.ID) || u.ownsChannel(c.ID)) && u.sendBlocked(c) == "" {
-		add(menuItem{key: "edit", ic: icEdit, label: "Edit", run: func() { u.startEdit(m) }})
 	}
 	if !deleted && !isChannelID(c.ID) && u.sendBlocked(c) == "" {
 		add(menuItem{key: "reply", ic: icReply, label: "Reply", run: func() { u.startReply(m) }})
@@ -329,7 +353,7 @@ func (u *UI) messageMenuItems(c *model.Chat, m *model.Message) []menuItem {
 	}
 	if !deleted {
 		if m.Kind != model.KindUnsupported && m.Kind != model.KindViewOnce {
-			add(menuItem{key: "forward", ic: icForward, label: "Forward", run: func() { u.openForward([]*model.Message{m}) }})
+			add(menuItem{key: "forward", ic: icForward, label: "Forward", run: func() { u.startSelect(m) }})
 		}
 		if !isChannelID(c.ID) && !revoked {
 			if m.Pinned {
@@ -343,6 +367,21 @@ func (u *UI) messageMenuItems(c *model.Chat, m *model.Message) []menuItem {
 		} else {
 			add(menuItem{key: "star", ic: icStar, label: "Star", run: func() { b.Star(m, true) }})
 		}
+		// Edit comes after Star, as in WhatsApp's menu.
+		if m.CanEdit(u.now()) && (!isChannelID(c.ID) || u.ownsChannel(c.ID)) && u.sendBlocked(c) == "" {
+			add(menuItem{key: "edit", ic: icEdit, label: "Edit", run: func() { u.startEdit(m) }})
+		}
+		// A channel post's own link, as WhatsApp Web's Copy link copies it.
+		if ch := u.channelByID(c.ID); ch != nil && ch.Invite != "" {
+			link := model.ChannelLink(ch.Invite)
+			add(menuItem{key: "postlink", ic: icLink, label: "Copy link", run: func() {
+				if sid := b.PostServerID(m.ChatID, m.ID); sid > 0 {
+					link += "/" + itoa(sid) // the post's own link
+				}
+				u.pendingCopy = link
+				u.toast("Link copied")
+			}})
+		}
 		// Keep in chat, in a chat with disappearing messages.
 		if !revoked && !isChannelID(c.ID) && u.sendBlocked(c) == "" {
 			if m.Kept {
@@ -353,9 +392,9 @@ func (u *UI) messageMenuItems(c *model.Chat, m *model.Message) []menuItem {
 		}
 		if m.Media == model.MediaSticker && !isChannelID(c.ID) {
 			if u.ctx.fav {
-				add(menuItem{key: "favsticker", ic: icHeart, label: "Remove from Favourites", run: func() { b.SetFavoriteSticker(m, false) }})
+				add(menuItem{key: "favsticker", ic: icHeart, label: "Remove from favourites", run: func() { b.SetFavoriteSticker(m, false) }})
 			} else {
-				add(menuItem{key: "favsticker", ic: icHeart, label: "Add to Favourites", run: func() { b.SetFavoriteSticker(m, true) }})
+				add(menuItem{key: "favsticker", ic: icHeart, label: "Add to favourites", run: func() { b.SetFavoriteSticker(m, true) }})
 			}
 		}
 	}
@@ -473,10 +512,6 @@ func (u *UI) layoutCtxMenu(gtx C) {
 			if u.newChat.step == ncGroup {
 				items = u.groupPhotoItems()
 			}
-		case ctxGroupTimer:
-			if u.newChat.step == ncGroup {
-				items = u.groupTimerItems()
-			}
 		case ctxMute:
 			if c := u.chatByID(m.chatID); c != nil {
 				items = u.muteMenuItems(c)
@@ -499,8 +534,6 @@ func (u *UI) layoutCtxMenu(gtx C) {
 			if u.gallery.open {
 				items = u.gallerySortItems()
 			}
-		case ctxPin:
-			items = u.pinItems(m.msg)
 		case ctxReply:
 			items = u.replyItems()
 		case ctxCommunity:
@@ -523,6 +556,14 @@ func (u *UI) layoutCtxMenu(gtx C) {
 			items = u.statusMenuItems()
 		case ctxStatusRow:
 			items = u.statusRowItems(m.chatID)
+		case ctxStatusView:
+			items = u.statusViewerItems(m.chatID)
+		case ctxStatusMine:
+			items = u.myStatusItems()
+		case ctxCommunityHome:
+			items = u.communityHomeItems(m.chatID)
+		case ctxGalleryItem:
+			items = u.galleryItemMenu(m.chatID)
 		case ctxStatusList:
 			items = u.statusListItems()
 		case ctxZoom:
@@ -543,6 +584,22 @@ func (u *UI) layoutCtxMenu(gtx C) {
 			}
 		case ctxChips:
 			items = u.chipMenuItems()
+		case ctxStarred:
+			if u.newChat.step == ncStarred {
+				items = u.starredMenuItems()
+			}
+		case ctxMyPhoto:
+			if u.page == pageSettings {
+				items = u.myPhotoItems()
+			}
+		case ctxCommon:
+			if u.chatByID(u.ctx.chatID) != nil {
+				items = u.commonGroupMenuItems(u.ctx.chatID)
+			}
+		case ctxPinned:
+			if pm := u.conv.pins.shown(); pm != nil && u.selected != nil && pm.ChatID == u.selected.ID {
+				items = u.pinnedMenuItems(pm)
+			}
 		}
 		if items == nil {
 			u.ctx = ctxMenu{} // its chat went away
@@ -598,6 +655,15 @@ func (u *UI) layoutCtxMenu(gtx C) {
 	}
 	// Open below and to the right of the click, flipping to stay on screen.
 	pos := m.at
+	if m.chevron && m.msg != nil {
+		// Under the chevron (26dp, about centered on the click): leftwards
+		// from it for your own messages, rightwards for others'.
+		pos = image.Pt(m.at.X-gtx.Dp(13), m.at.Y+gtx.Dp(15))
+		if m.msg.FromMe {
+			pos.X = m.at.X + gtx.Dp(13) - menu.size.X
+		}
+		pos.X = max(gtx.Dp(8), min(pos.X, sz.X-gtx.Dp(8)-menu.size.X))
+	}
 	if pos.X+menu.size.X > sz.X-gtx.Dp(8) {
 		pos.X = max(gtx.Dp(8), pos.X-menu.size.X)
 	}
@@ -607,8 +673,10 @@ func (u *UI) layoutCtxMenu(gtx C) {
 	pos.Y = max(pos.Y, reactH+gtx.Dp(8))
 	switch m.kind {
 	case ctxAttach:
-		// It opens upwards from the attach button.
-		pos = image.Pt(max(gtx.Dp(8), m.at.X-gtx.Dp(24)), max(gtx.Dp(8), m.at.Y-gtx.Dp(30)-menu.size.Y))
+		// It opens upwards from the attach button, its right edge about
+		// 100dp past the button as on WhatsApp Web, over the chat list.
+		x := min(m.at.X+gtx.Dp(98), sz.X-gtx.Dp(8)) - menu.size.X
+		pos = image.Pt(max(gtx.Dp(8), x), max(gtx.Dp(8), m.at.Y-gtx.Dp(30)-menu.size.Y))
 	case ctxSend:
 		// It opens upwards from the send button, ending at its right.
 		x := min(m.at.X+gtx.Dp(24), sz.X-gtx.Dp(8)) - menu.size.X
@@ -622,7 +690,7 @@ func (u *UI) layoutCtxMenu(gtx C) {
 	origin := image.Pt(min(max(m.at.X, pos.X), pos.X+menu.size.X), min(max(m.at.Y, pos.Y), pos.Y+menu.size.Y))
 	defer pushPopup(gtx, v, origin).Pop()
 	menu.at(gtx, pos.X, pos.Y)
-	if reactH > 0 {
+	if reactH > 0 && !m.barMoved {
 		u.layoutReactionBar(gtx, u.reactTarget(m.msg), image.Pt(pos.X+menu.size.X/2, pos.Y-gtx.Dp(7)))
 	}
 	u.layoutSubmenu(gtx, image.Rectangle{Min: pos, Max: pos.Add(menu.size)})
@@ -637,18 +705,20 @@ func (u *UI) listItems(c *model.Chat) []menuItem {
 		for _, id := range l.Chats {
 			in = in || id == c.ID
 		}
-		check := -1
+		// WhatsApp ticks the lists it's in, at the left, with no boxes.
+		mi := menuItem{key: l.ID, label: l.Name, glyph: func(gtx C, col color.NRGBA) D { return D{} }, stay: true}
 		if in {
-			check = 1
+			mi.glyph, mi.ic = nil, icTick
 		}
-		items = append(items, menuItem{key: l.ID, label: l.Name, check: check, stay: true, run: func() {
+		mi.run = func() {
 			u.backend.SetInList(c.ID, l.ID, !in)
 			if in {
 				l.Chats = removeString(l.Chats, c.ID)
 			} else {
 				l.Chats = append(l.Chats, c.ID)
 			}
-		}})
+		}
+		items = append(items, mi)
 	}
 	id := c.ID
 	if len(items) > 0 {
@@ -693,6 +763,9 @@ func (u *UI) menuPanel(gtx C, prefix string, items []menuItem) D {
 		}
 		if it.tick {
 			extra += 36
+		}
+		if it.count != "" {
+			extra += 28
 		}
 		w = max(w, l.size.X+gtx.Dp(unit.Dp(extra)))
 	}
@@ -740,9 +813,9 @@ func (u *UI) menuRow(gtx C, prefix string, it menuItem) D {
 			u.label(13, it.label, p.PopupSub, labelOpts{}).Layout)
 	}
 	content := func(gtx C) D {
-		h := gtx.Dp(40)
+		h := gtx.Dp(36) // WhatsApp's rows
 		if it.sub != "" {
-			h = gtx.Dp(58)
+			h = gtx.Dp(54)
 		}
 		return vcenter(gtx, h, func(gtx C) D {
 			left := unit.Dp(49)
@@ -768,6 +841,8 @@ func (u *UI) menuRow(gtx C, prefix string, it menuItem) D {
 					}),
 					layout.Rigid(func(gtx C) D {
 						switch {
+						case it.count != "":
+							return layout.Inset{Left: 12}.Layout(gtx, u.label(13, it.count, p.PopupSub, labelOpts{maxLines: 1}).Layout)
 						case it.arrow:
 							return drawIcon(gtx, icSubmenu, 20, p.Text)
 						case it.tick:
@@ -829,34 +904,86 @@ func (u *UI) menuRow(gtx C, prefix string, it menuItem) D {
 // quickReactions are the reaction bar's emoji, as in WhatsApp.
 var quickReactions = []string{"👍", "❤️", "😂", "😮", "😢", "🙏"}
 
+// prefRecentReactions keeps the reactions you gave last, newest first.
+const prefRecentReactions = "recent_reactions"
+
 // barReactions are the reaction bar's emoji for a message: its group's own
-// (Chat.Reactions, set with WhatsApp Plus) or else WhatsApp's.
+// (Chat.Reactions, set with WhatsApp Plus), or else the ones you reacted
+// with lately and then WhatsApp's, six in all, as WhatsApp's bar follows
+// what you use.
 func (u *UI) barReactions(m *model.Message) []string {
 	if c := u.chatByID(m.ChatID); c != nil && len(c.Reactions) > 0 {
 		return c.Reactions
 	}
-	return quickReactions
+	n := len(quickReactions)
+	out := make([]string, 0, n)
+	for _, e := range strings.Fields(u.backend.Pref(prefRecentReactions)) {
+		if len(out) < n-1 && !slices.Contains(out, e) { // one of WhatsApp's stays
+			out = append(out, e)
+		}
+	}
+	for _, e := range quickReactions {
+		if len(out) < n && !slices.Contains(out, e) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// reacted remembers a reaction you gave from the picker, for the bar.
+func (u *UI) reacted(e string) {
+	if e == "" {
+		return
+	}
+	rec := []string{e}
+	for _, r := range strings.Fields(u.backend.Pref(prefRecentReactions)) {
+		if r != e && len(rec) < 12 {
+			rec = append(rec, r)
+		}
+	}
+	u.backend.SetPref(prefRecentReactions, strings.Join(rec, " "))
 }
 
 // layoutReactionBar draws the emoji pill above a message menu, centered on
 // top (its bottom-center point).
 func (u *UI) layoutReactionBar(gtx C, m *model.Message, top image.Point) {
+	u.reactionBar(gtx, m, top, false)
+}
+
+// reactionBar draws the emoji pill, in a menu or, once its "+" opened the
+// reaction picker, over that picker (inPicker): there its buttons react
+// and close the picker, and "+" closes it.
+func (u *UI) reactionBar(gtx C, m *model.Message, top image.Point, inPicker bool) {
 	defer u.emojiIn(emojiReactions)()
 	p := u.pal
 	reactions := u.barReactions(m)
+	pre := "react:"
+	if inPicker {
+		pre = "preact:" // the closing menu's bar may still be laid out
+	}
 	// The bar keeps drawing after a click: the menu fades out with it.
 	for i, e := range reactions {
-		if u.btn("react:" + itoa(i+1)).Clicked(gtx) {
+		if u.btn(pre + itoa(i+1)).Clicked(gtx) {
 			if m.MyReaction == e {
 				e = ""
 			}
 			u.backend.React(m, e)
 			u.closeMenu()
+			if inPicker {
+				u.closePicker()
+			}
 		}
 	}
-	if u.btn("react:more").Clicked(gtx) {
-		u.closeMenu()
-		u.openPicker(pickReaction, m)
+	if u.btn(pre + "more").Clicked(gtx) {
+		if inPicker {
+			u.closePicker()
+		} else {
+			// WhatsApp Web keeps the bar and opens the picker under it.
+			u.closeMenu()
+			u.ctx.barMoved = true
+			u.openPicker(pickReaction, m)
+			u.picker.fromBar, u.picker.barTop = true, top
+		}
 	}
 	bar := record(gtx, func(gtx C) D {
 		gtx.Constraints.Min = image.Point{}
@@ -879,10 +1006,10 @@ func (u *UI) layoutReactionBar(gtx C, m *model.Message, top image.Point) {
 				})
 			}
 			for i, e := range reactions {
-				children = append(children, cell("react:"+itoa(i+1), u.label(22, e, p.Text).Layout, m.MyReaction == e))
+				children = append(children, cell(pre+itoa(i+1), u.label(22, e, p.Text).Layout, m.MyReaction == e))
 				children = append(children, layout.Rigid(layout.Spacer{Width: 3}.Layout))
 			}
-			children = append(children, cell("react:more", iconW(icAdd, 24, p.Icon), false))
+			children = append(children, cell(pre+"more", iconW(icAdd, 24, p.Icon), false))
 			return layout.Flex{Alignment: layout.Middle}.Layout(gtx, children...)
 		})
 	})

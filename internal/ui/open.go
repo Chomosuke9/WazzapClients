@@ -4,6 +4,7 @@ import (
 	"net/url"
 	"os/exec"
 	"runtime"
+	"sync"
 	"time"
 
 	"gioui.org/layout"
@@ -21,8 +22,24 @@ func openURL(link string) bool {
 	return openTarget(p.String())
 }
 
+// lastOpen is the target openTarget opened last, and when.
+var lastOpen struct {
+	sync.Mutex
+	target string
+	at     time.Time
+}
+
 // openTarget hands a URL to the system, which opens it with its app.
 func openTarget(target string) bool {
+	// The same target again within a moment is a repeated click (the app
+	// it opens in can take a while to show): open it once.
+	lastOpen.Lock()
+	again := target == lastOpen.target && time.Since(lastOpen.at) < 2*time.Second
+	lastOpen.target, lastOpen.at = target, time.Now()
+	lastOpen.Unlock()
+	if again {
+		return true
+	}
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "windows":

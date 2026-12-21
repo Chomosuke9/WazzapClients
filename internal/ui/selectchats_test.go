@@ -44,7 +44,7 @@ func TestChatRowMenu(t *testing.T) {
 	for _, it := range u.chatMenuItems(u.chatByID("rina")) {
 		labels = append(labels, it.label)
 	}
-	want := []string{"Archive chat", "Unmute notifications", "Unpin chat", "Mark as unread", "Add to Favourites",
+	want := []string{"Archive chat", "Unmute notifications", "Unpin chat", "Mark as unread", "Add to favourites",
 		"Add to list", "Lock chat", "", "Block", "Clear chat", "Delete chat"}
 	// The demo's Rina may be muted or not, favourite or not, unread or not:
 	// compare the order of what's there.
@@ -57,8 +57,8 @@ func TestChatRowMenu(t *testing.T) {
 			l = "Unpin chat"
 		case "Mark as read":
 			l = "Mark as unread"
-		case "Remove from Favourites":
-			l = "Add to Favourites"
+		case "Remove from favourites":
+			l = "Add to favourites"
 		}
 		got = append(got, l)
 	}
@@ -172,13 +172,20 @@ func TestChipsMore(t *testing.T) {
 	}
 	u.openChipMenu()
 	frame()
-	if u.ctx.kind != ctxChips || len(u.ctx.items) != n-u.sidebar.chipHidden {
-		t.Fatalf("menu %v with %d items, want %d", u.ctx.kind, len(u.ctx.items), n-u.sidebar.chipHidden)
+	// The chips that didn't fit, a divider and New list.
+	if u.ctx.kind != ctxChips || len(u.ctx.items) != n-u.sidebar.chipHidden+1 {
+		t.Fatalf("menu %v with %d items, want %d", u.ctx.kind, len(u.ctx.items), n-u.sidebar.chipHidden+1)
 	}
-	list := u.ctx.items[len(u.ctx.items)-2] // the last list, before New list
+	list := u.ctx.items[len(u.ctx.items)-3] // the last list, before the divider and New list
 	list.run()
 	if u.sidebar.filter != filterList || u.sidebar.listID != u.lists[len(u.lists)-1].ID {
 		t.Errorf("%q from the menu didn't filter by it", list.label)
+	}
+	// With a chip that didn't fit on, the menu lists them all, it ticked.
+	u.openChipMenu()
+	frame()
+	if len(u.ctx.items) != n+1 || u.ctx.items[0].label != "All" {
+		t.Errorf("menu with a hidden chip on: %d items, first %q", len(u.ctx.items), u.ctx.items[0].label)
 	}
 }
 
@@ -246,5 +253,27 @@ func TestPinnedOrder(t *testing.T) {
 	u.upsertMessage(&model.Message{ID: "late", ChatID: "family", Text: "hi", Time: testNow().Add(time.Hour)})
 	if u.chats[0].ID != "design" || !u.chats[1].Pinned || !u.chats[2].Pinned {
 		t.Errorf("a message reordered the pinned chats: %s, %s, %s", u.chats[0].ID, u.chats[1].ID, u.chats[2].ID)
+	}
+}
+
+// TestSelectChatsRowClick checks that clicking a row in select mode picks it
+// (and a second click unpicks it) instead of opening the chat, as WhatsApp does.
+func TestSelectChatsRowClick(t *testing.T) {
+	u, _, frame := selectUI(t)
+	open := u.selected
+	u.startChatSelect()
+	frame()
+	u.rowClick(u.chatByID("budi")).Click()
+	frame()
+	if !u.sidebar.pick.picked["budi"] {
+		t.Fatalf("a row click didn't pick Budi: %v", u.sidebar.pick.picked)
+	}
+	if u.selected != open {
+		t.Errorf("a row click in select mode opened a chat")
+	}
+	u.rowClick(u.chatByID("budi")).Click()
+	frame()
+	if u.sidebar.pick.picked["budi"] {
+		t.Errorf("a second row click didn't unpick Budi")
 	}
 }

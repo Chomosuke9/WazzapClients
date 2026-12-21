@@ -7,6 +7,7 @@ import (
 	"math"
 	"strings"
 	"time"
+	"unicode"
 
 	"gioui.org/f32"
 	"gioui.org/font"
@@ -16,6 +17,7 @@ import (
 	"gioui.org/unit"
 
 	"github.com/chomosuke9/wazzapclients/internal/model"
+	"github.com/chomosuke9/wazzapclients/internal/ui/styledtext"
 )
 
 // contactRows builds the scrolling content of a person's or business's
@@ -45,13 +47,20 @@ func (u *UI) contactRows(gtx C, c *model.Chat, info *model.ChatInfo) []layout.Wi
 		rows = append(rows, func(gtx C) D { return layout.Spacer{Height: 8}.Layout(gtx) })
 	}
 	// A person's about, with when they set it, comes before their media.
-	if info.Business == nil && info.About != "" {
+	// An about of only spaces or invisible characters is none: WhatsApp
+	// leaves the section out, where it showed just the date it was set.
+	if info.Business == nil && strings.TrimFunc(info.About, invisibleRune) != "" && !isBotChat(u.chatByID(c.ID)) {
 		rows = append(rows, u.infoDivider(0, 0), u.infoSection("About", false),
 			u.infoText(info.About, p.Text, 17, 0, 0, infoPadX))
 		if !info.AboutSet.IsZero() {
 			rows = append(rows, u.infoText(dateChip(info.AboutSet.Local(), u.now()), p.TextSecondary, 14, 0, 0, infoPadX))
 		}
 		rows = append(rows, func(gtx C) D { return layout.Spacer{Height: 14}.Layout(gtx) })
+	}
+	bot := isBotChat(u.chatByID(c.ID)) || isAgentID(c.ID)
+	if bot {
+		// WhatsApp's note on an AI's answers, in place of an about.
+		rows = append(rows, u.infoDivider(0, 0), u.aiDisclaimer)
 	}
 	rows = append(rows, u.infoDivider(0, 8),
 		func(gtx C) D { return u.infoMedia(gtx, info) },
@@ -68,15 +77,20 @@ func (u *UI) contactRows(gtx C, c *model.Chat, info *model.ChatInfo) []layout.Wi
 	if chat != nil && !chat.Self {
 		rows = append(rows, u.infoMuteRow(chat))
 	}
-	rows = append(rows,
-		item("disappearing", listItem{glyph: disappearingIcon, title: "Disappearing messages", sub: disappearing}),
-		item("privacy", listItem{ic: icShield, title: "Restricted chat", sub: onOff(info.LimitSharing)}),
-		u.infoTranscriptRow(c.ID),
-		u.infoTranslateRow(c.ID),
-		item("theme", listItem{ic: icPalette, title: "Chat theme"}),
-		item("encryption", listItem{ic: icLockOutline, title: "Encryption", sub: "Messages are end-to-end encrypted. Click to verify."}),
-		u.infoDivider(12, 0),
-	)
+	if bot {
+		// An AI's chat has no timer, privacy or encryption rows in WhatsApp.
+		rows = append(rows, item("theme", listItem{ic: icPalette, title: "Chat theme"}), u.infoDivider(12, 0))
+	} else {
+		rows = append(rows,
+			item("disappearing", listItem{glyph: disappearingIcon, title: "Disappearing messages", sub: disappearing}),
+			item("privacy", listItem{ic: icShield, title: "Restricted chat", sub: onOff(info.LimitSharing)}),
+			u.infoTranscriptRow(c.ID),
+			u.infoTranslateRow(c.ID),
+			item("theme", listItem{ic: icPalette, title: "Chat theme"}),
+			item("encryption", listItem{ic: icLockOutline, title: "Encryption", sub: "Messages are end-to-end encrypted. Click to verify."}),
+			u.infoDivider(12, 0),
+		)
+	}
 	settings := len(rows)
 
 	// A person's phone number is under their name; a business's isn't.
@@ -107,7 +121,7 @@ func (u *UI) contactRows(gtx C, c *model.Chat, info *model.ChatInfo) []layout.Wi
 	if chat != nil {
 		rows = append(rows,
 			u.infoFavRow(chat),
-			action("list", listItem{ic: icAddToList, title: "Add to list"}, func() { u.openListsMenu(chat) }),
+			action("list", listItem{ic: icAddToList, title: u.listLabel(chat.ID)}, func() { u.openListsMenu(chat) }),
 			action("export", listItem{ic: icDownload, title: "Export chat"}, func() { u.exportChat(id) }),
 			action("clear", listItem{ic: icClear, title: "Clear chat", danger: true}, func() { u.confirmClearChat(id) }),
 		)
@@ -430,7 +444,42 @@ func (u *UI) infoCommonGroup(gtx C, g model.CommonGroup) D {
 	if g.Community != "" {
 		geom.subHeight = 96
 	}
-	return u.layoutListItem(gtx, c, it, geom)
+	more := u.btn("info:common:more:" + g.ID)
+	if more.Clicked(gtx) {
+		u.ctx = ctxMenu{kind: ctxCommon, chatID: g.ID, at: u.mouse}
+	}
+	d := u.layoutListItem(gtx, c, it, geom)
+	// A ⌄ at the end while the pointer is over the row, as WhatsApp Web
+	// shows it, for the group's menu.
+	v := max(u.hover(gtx, c), u.hover(gtx, more))
+	if u.ctx.kind == ctxCommon && u.ctx.chatID == g.ID {
+		v = 1
+	}
+	if v > 0 {
+		sz := gtx.Dp(32)
+		tr := op.Offset(image.Pt(d.Size.X-gtx.Dp(24)-sz, (d.Size.Y-sz)/2)).Push(gtx.Ops)
+		u.iconButton(gtx, more, icChevron, 32, 22, withAlpha(p.TextSecondary, uint8(255*v)))
+		tr.Pop()
+	}
+	return d
+}
+
+// commonGroupMenuItems is a group in common's ⌄ menu: open its chat or
+// its info.
+func (u *UI) commonGroupMenuItems(id string) []menuItem {
+	open := func() {
+		if chat := u.chatByID(id); chat != nil {
+			u.setPage(pageChats)
+			u.open(chat)
+		}
+	}
+	return []menuItem{
+		{key: "common:open", ic: icChats, label: "Message group", run: open},
+		{key: "common:info", ic: icInfo, label: "Group info", run: func() {
+			open()
+			u.openInfo(id)
+		}},
+	}
 }
 
 // commonGroupAvatar draws a shared group's picture. A community's group
@@ -456,4 +505,89 @@ func infoIcon(gtx C, col color.NRGBA) D {
 			int(w/2), col)
 		return D{Size: image.Pt(int(px), int(px))}
 	})
+}
+
+// invisibleRune reports space and characters that draw nothing: zero
+// width spaces and joiners, the BOM, variation selectors.
+func invisibleRune(r rune) bool {
+	switch {
+	case unicode.IsSpace(r), r == 0x200b, r == 0x200c, r == 0x200d, r == 0x2060, r == 0xfeff, r >= 0xfe00 && r <= 0xfe0f:
+		return true
+	}
+	return false
+}
+
+// metaAIHelp is the AI note's ⓘ and the chat banner's Try it.
+const (
+	metaAIHelp = "https://faq.whatsapp.com/203220822537614"
+	metaAIWeb  = "https://www.meta.ai"
+)
+
+// aiDisclaimer is WhatsApp's note in an AI's contact info.
+func (u *UI) aiDisclaimer(gtx C) D {
+	p := u.pal
+	c := u.btn("info:aihelp")
+	if c.Clicked(gtx) {
+		u.openLink(metaAIHelp)
+	}
+	return layout.Inset{Left: infoPadX + 3, Right: 18, Top: 14, Bottom: 16}.Layout(gtx, func(gtx C) D {
+		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+			layout.Flexed(1, func(gtx C) D {
+				l := u.label(15, "Responses are generated by AI. Some may be inaccurate or inappropriate, including for some teens.", p.Text)
+				l.MaxLines = 0
+				return l.Layout(gtx)
+			}),
+			layout.Rigid(layout.Spacer{Width: 12}.Layout),
+			layout.Rigid(func(gtx C) D { return u.iconButton(gtx, c, icInfo, 36, 22, p.Green) }),
+		)
+	})
+}
+
+// prefMetaAIBanner hides the Meta AI chat's banner once closed ("off").
+const prefMetaAIBanner = "metaai_banner"
+
+// metaAIBanner is the bar WhatsApp shows over the Meta AI chat, pointing
+// to Meta AI on the web, until it's closed.
+func (u *UI) metaAIBanner(gtx C) D {
+	p := u.pal
+	if u.backend.Pref(prefMetaAIBanner) == "off" {
+		return D{}
+	}
+	if u.btn("metaai:bannerx").Clicked(gtx) {
+		u.backend.SetPref(prefMetaAIBanner, "off")
+		return D{}
+	}
+	try := u.btn("metaai:try")
+	if try.Clicked(gtx) || u.btn("metaai:open").Clicked(gtx) {
+		u.openLink(metaAIWeb)
+	}
+	w := gtx.Constraints.Max.X
+	m := op.Record(gtx.Ops)
+	d := layout.Inset{Left: 14, Right: 14, Top: 8, Bottom: 8}.Layout(gtx, func(gtx C) D {
+		gtx.Constraints.Min.X = gtx.Constraints.Max.X
+		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+			layout.Rigid(func(gtx C) D { return u.iconButton(gtx, u.btn("metaai:open"), icOpenInNew, 40, 24, p.IconStrong) }),
+			layout.Rigid(layout.Spacer{Width: 14}.Layout),
+			layout.Flexed(1, func(gtx C) D {
+				f := font.Font{Typeface: typeface}
+				link := f
+				link.Weight = font.Medium
+				spans := []styledtext.SpanStyle{
+					{Font: f, Size: 14.5, Color: p.TextSecondary, Content: "On Meta AI web you can organise your Meta AI chats by topic, create AI-powered docs and more. "},
+					{Font: link, Size: 14.5, Color: p.Green, Content: "Try it"},
+				}
+				return u.layoutSpansAligned(gtx, spans, nil, 20, text.Start, func(gtx C, idx int, d D) {
+					if idx == 1 {
+						clickable(gtx, try, func(gtx C) D { return D{Size: d.Size} })
+					}
+				}, nil)
+			}),
+			layout.Rigid(layout.Spacer{Width: 10}.Layout),
+			layout.Rigid(func(gtx C) D { return u.iconButton(gtx, u.btn("metaai:bannerx"), icClose, 40, 24, p.IconStrong) }),
+		)
+	})
+	c := m.Stop()
+	fillRect(gtx, image.Rect(0, 0, w, d.Size.Y), p.Panel)
+	c.Add(gtx.Ops)
+	return D{Size: image.Pt(w, d.Size.Y)}
 }

@@ -99,7 +99,7 @@ func New() *Backend {
 		}
 		c := model.Chat{
 			ID: d.ID, Name: d.Name, IsGroup: d.IsGroup, Pinned: d.Pinned, Favorite: d.Favorite,
-			Muted: d.Muted, Archived: d.Archived, Self: d.Self, Unread: d.Unread, Mentioned: d.Mentioned, Disappearing: d.Disappearing, Presence: d.Presence, Typing: demoTypists(d.Typing),
+			Muted: d.Muted, Archived: d.Archived, Self: d.Self, Unread: d.Unread, Mentioned: d.Mentioned, Disappearing: d.Disappearing, Presence: d.Presence, Typing: demoTypists(d.Typing), Bot: d.Bot,
 		}
 		if n := len(d.Messages); n > 0 {
 			c.Last = d.Messages[n-1]
@@ -296,6 +296,10 @@ func (b *Backend) MessagesBefore(chatID, id string, limit int) []*model.Message 
 	return append([]*model.Message(nil), m[max(0, i-limit):i]...)
 }
 
+// PagesAsync implements model.Backend: the demo's messages are plain maps
+// the UI goroutine changes.
+func (b *Backend) PagesAsync() bool { return false }
+
 func (b *Backend) MessagesFrom(chatID, id string, limit int) []*model.Message {
 	m := b.msgs[chatID]
 	i := slices.IndexFunc(m, func(m *model.Message) bool { return m.ID == id })
@@ -303,6 +307,20 @@ func (b *Backend) MessagesFrom(chatID, id string, limit int) []*model.Message {
 		return nil
 	}
 	return append([]*model.Message(nil), m[i:min(len(m), i+limit)]...)
+}
+
+// MessageAt returns the first message at or after at, or the newest.
+func (b *Backend) MessageAt(chatID string, at time.Time) (string, time.Time) {
+	m := b.msgs[chatID]
+	if len(m) == 0 {
+		return "", time.Time{}
+	}
+	for _, x := range m {
+		if !x.Time.Before(at) {
+			return x.ID, m[0].Time
+		}
+	}
+	return m[len(m)-1].ID, m[0].Time
 }
 
 func (b *Backend) SearchMessages(chatID, query string, limit int) {
@@ -374,6 +392,18 @@ func (b *Backend) MarkRead(chatIDs []string) {
 	}
 }
 
+// WantHD implements model.Backend: the demo's pictures have no HD file
+// apart, so the offer just goes.
+func (b *Backend) WantHD(m *model.Message) {
+	b.mu.Lock()
+	for _, x := range b.msgs[m.ChatID] {
+		if x.ID == m.ID {
+			x.HD, x.HDOffered = true, false
+		}
+	}
+	b.mu.Unlock()
+}
+
 func (b *Backend) MediaData(chatID, msgID string) []byte {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -393,6 +423,7 @@ type demoChat struct {
 	ID, Name, Presence, Typing       string
 	IsGroup, Pinned, Favorite, Muted bool
 	Archived, Self                   bool
+	Bot                              bool // an AI's chat (Meta AI)
 	Unread                           int
 	Mentioned                        bool
 	Disappearing                     uint32 // seconds
@@ -522,6 +553,12 @@ func demo(now time.Time) []*demoChat {
 		m.SenderLabel = labels[m.SenderID]
 	}
 
+	// Meta AI, under its bot number, with an answer it streamed (edited).
+	metaAI := &demoChat{ID: "867051314767696@bot", Name: "Meta AI", Bot: true, Messages: []*model.Message{
+		txt(true, day(1, 19, 44), "What can I cook with rice, eggs and spinach?"),
+		{Text: "*Spinach fried rice* is quick and filling:\n\n- Fry garlic, add the spinach until it wilts\n- Push it aside, scramble two eggs\n- Add day-old rice and soy sauce, toss well\n\nWant a version without soy sauce?",
+			Time: day(1, 19, 45), Edited: day(1, 19, 45)},
+	}}
 	chats := []*demoChat{
 		rina, family, work,
 		{ID: "budi", Name: "Budi Santoso", Presence: "last seen today at 08:12", Messages: []*model.Message{
@@ -651,6 +688,7 @@ func demo(now time.Time) []*demoChat {
 		{ID: "me@lid", Name: "Me Myself", Self: true, Messages: []*model.Message{
 			txt(true, day(2, 22, 15), "Buy oat milk, call the dentist, renew the passport"),
 		}},
+		metaAI,
 	}
 	return chats
 }

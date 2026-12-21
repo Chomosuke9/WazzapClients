@@ -45,8 +45,11 @@ type transferView struct {
 const transferGrace = 300 * time.Millisecond
 
 // loadTransfers takes over the transfers going on as the window opens.
-func (u *UI) loadTransfers() {
-	for _, t := range u.backend.Transfers() {
+func (u *UI) loadTransfers() { u.setTransfers(u.backend.Transfers()) }
+
+// setTransfers takes in the transfers under way, read from the backend.
+func (u *UI) setTransfers(ts []model.Transfer) {
+	for _, t := range ts {
 		u.transferEvent(model.TransferEvent{Transfer: t})
 	}
 }
@@ -243,6 +246,14 @@ func (u *UI) layoutPicture(gtx C, r image.Rectangle, m *model.Message, img *imgE
 			u.downloadPicture(m)
 		}
 		pill = u.downloadPill(gtx, btn, m)
+	case m.HDOffered && m.Media == model.MediaImage:
+		// Auto-download quality Standard: the picture shows, and its HD
+		// file waits for a click.
+		if clicked {
+			u.backend.WantHD(m)
+			m.HD, m.HDOffered = true, false
+		}
+		pill = u.downloadPill(gtx, btn, m)
 	}
 	// The play button, unless a small tile has no room for it over the pill.
 	if rad := gtx.Dp(26); video && (pill.size.Y == 0 || r.Dy()/2-rad >= pill.size.Y+margin) {
@@ -309,7 +320,7 @@ func (u *UI) transferPill(gtx C, btn *widget.Clickable, t model.Transfer, room i
 // file's size.
 func (u *UI) downloadPill(gtx C, btn *widget.Clickable, m *model.Message) part {
 	s := formatSize(m.FileSize)
-	if m.HD {
+	if m.HD || m.HDOffered {
 		s = "HD"
 	}
 	h, isz := gtx.Dp(transferPillH), gtx.Dp(20)

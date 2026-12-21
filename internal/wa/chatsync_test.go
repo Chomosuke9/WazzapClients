@@ -21,7 +21,8 @@ func TestAppStateBeforeHistory(t *testing.T) {
 	b.handle(&events.Pin{JID: group, Timestamp: pinnedAt, FromFullSync: true,
 		Action: &waSyncAction.PinAction{Pinned: proto.Bool(true)}})
 	b.handle(&events.Mute{JID: group, FromFullSync: true,
-		Action: &waSyncAction.MuteAction{Muted: proto.Bool(true), MuteEndTimestamp: proto.Int64(-1)}})
+		Action: &waSyncAction.MuteAction{Muted: proto.Bool(true), MuteEndTimestamp: proto.Int64(-1),
+			MuteEveryoneMentionEndTimestamp: proto.Int64(-1)}})
 	if len(b.Chats()) != 0 {
 		t.Fatal("a chat without messages is listed")
 	}
@@ -37,8 +38,8 @@ func TestAppStateBeforeHistory(t *testing.T) {
 	if c == nil {
 		t.Fatal("chat missing after history")
 	}
-	if !c.Pinned || !c.Muted || c.Unread != 2 || c.Name != "Team" {
-		t.Fatalf("pinned %v, muted %v, unread %d, name %q", c.Pinned, c.Muted, c.Unread, c.Name)
+	if !c.Pinned || !c.Muted || c.Unread != 2 || c.Name != "Team" || !c.MuteAll {
+		t.Fatalf("pinned %v, muted %v, unread %d, name %q, mute @all %v", c.Pinned, c.Muted, c.Unread, c.Name, c.MuteAll)
 	}
 
 	// Unpinned on the phone, then a later history chunk with the old state.
