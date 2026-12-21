@@ -922,6 +922,10 @@ func (u *UI) layoutStatusViewer(gtx C) {
 			gtx.Constraints = layout.Constraints{Min: image.Pt(capW, 0), Max: image.Pt(capW, max(0, bottom-cy-gtx.Dp(72)))}
 			return u.statusText(gtx, up, moreText{size: 16, lineH: 20, weight: font.SemiBold, link: statusMoreGreen, lines: captionLines})
 		})
+		// A translucent black band across the frame under the caption, as
+		// WhatsApp's, so its text reads on any picture.
+		padY := gtx.Dp(12)
+		fillRect(gtx, image.Rect(frame.Min.X, bottom-cap.size.Y-padY, frame.Max.X, bottom+gtx.Dp(8)), argb(0x000000, 0x73))
 		cap.at(gtx, frame.Min.X+gtx.Dp(16), bottom-cap.size.Y)
 	}
 
