@@ -188,6 +188,9 @@ type ctxMenu struct {
 	anim    tween
 	items   []menuItem
 	chevron bool // opened from a message's chevron, which at is on
+	// barMoved is set once the reaction bar's "+" opened the picker,
+	// which draws the bar from then on: the closing menu leaves it out.
+	barMoved bool
 }
 
 // isOpen reports whether the menu is open and not fading out.
@@ -687,7 +690,7 @@ func (u *UI) layoutCtxMenu(gtx C) {
 	origin := image.Pt(min(max(m.at.X, pos.X), pos.X+menu.size.X), min(max(m.at.Y, pos.Y), pos.Y+menu.size.Y))
 	defer pushPopup(gtx, v, origin).Pop()
 	menu.at(gtx, pos.X, pos.Y)
-	if reactH > 0 {
+	if reactH > 0 && !m.barMoved {
 		u.layoutReactionBar(gtx, u.reactTarget(m.msg), image.Pt(pos.X+menu.size.X/2, pos.Y-gtx.Dp(7)))
 	}
 	u.layoutSubmenu(gtx, image.Rectangle{Min: pos, Max: pos.Add(menu.size)})
@@ -944,22 +947,43 @@ func (u *UI) reacted(e string) {
 // layoutReactionBar draws the emoji pill above a message menu, centered on
 // top (its bottom-center point).
 func (u *UI) layoutReactionBar(gtx C, m *model.Message, top image.Point) {
+	u.reactionBar(gtx, m, top, false)
+}
+
+// reactionBar draws the emoji pill, in a menu or, once its "+" opened the
+// reaction picker, over that picker (inPicker): there its buttons react
+// and close the picker, and "+" closes it.
+func (u *UI) reactionBar(gtx C, m *model.Message, top image.Point, inPicker bool) {
 	defer u.emojiIn(emojiReactions)()
 	p := u.pal
 	reactions := u.barReactions(m)
+	pre := "react:"
+	if inPicker {
+		pre = "preact:" // the closing menu's bar may still be laid out
+	}
 	// The bar keeps drawing after a click: the menu fades out with it.
 	for i, e := range reactions {
-		if u.btn("react:" + itoa(i+1)).Clicked(gtx) {
+		if u.btn(pre + itoa(i+1)).Clicked(gtx) {
 			if m.MyReaction == e {
 				e = ""
 			}
 			u.backend.React(m, e)
 			u.closeMenu()
+			if inPicker {
+				u.closePicker()
+			}
 		}
 	}
-	if u.btn("react:more").Clicked(gtx) {
-		u.closeMenu()
-		u.openPicker(pickReaction, m)
+	if u.btn(pre + "more").Clicked(gtx) {
+		if inPicker {
+			u.closePicker()
+		} else {
+			// WhatsApp Web keeps the bar and opens the picker under it.
+			u.closeMenu()
+			u.ctx.barMoved = true
+			u.openPicker(pickReaction, m)
+			u.picker.fromBar, u.picker.barTop = true, top
+		}
 	}
 	bar := record(gtx, func(gtx C) D {
 		gtx.Constraints.Min = image.Point{}
@@ -982,10 +1006,10 @@ func (u *UI) layoutReactionBar(gtx C, m *model.Message, top image.Point) {
 				})
 			}
 			for i, e := range reactions {
-				children = append(children, cell("react:"+itoa(i+1), u.label(22, e, p.Text).Layout, m.MyReaction == e))
+				children = append(children, cell(pre+itoa(i+1), u.label(22, e, p.Text).Layout, m.MyReaction == e))
 				children = append(children, layout.Rigid(layout.Spacer{Width: 3}.Layout))
 			}
-			children = append(children, cell("react:more", iconW(icAdd, 24, p.Icon), false))
+			children = append(children, cell(pre+"more", iconW(icAdd, 24, p.Icon), false))
 			return layout.Flex{Alignment: layout.Middle}.Layout(gtx, children...)
 		})
 	})

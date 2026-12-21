@@ -1831,7 +1831,7 @@ func (u *UI) applyReceipt(e model.ReceiptEvent) {
 // "keptmenu" (a message kept in the chat), "report" (Report's question for the last message received), "emoji", "sticker", "gifs" (the GIF tab with demo results), "viewer", "forward", "reply", "replyphoto" (a reply to a photo), "linkpreview" (a link's preview
 // over the composer) and "linkloading" (the card while it loads), "delete", "select", "edit" (your last message in the composer to edit), "recording" (a voice message
 // being recorded) and "recordingpaused" (paused, to play back), "edits" (an edited message's Edit history), "listpick" (a bot's list of choices: -ochat shop), "msginfo" (your last message's Message info), "votes" (the
-// first poll's or event's votes), "reactions" (who reacted to the first message with reactions), "stickerreact" (sticker reactions on the chat's last messages), "stickerring" (more of them, around the bubbles), "stickerreactors" (who gave them), "stickersound" (stickers with a sound) and "soundpicker" (the picker with some), "reactpicker" (the reaction picker), "transfers" (files uploading and downloading, at the end of the chat), "skintone" (the picker's tones under its tone button), "emojitones" (👍's tones, a right click at -at in the panel), "attach", "poll", "newevent" (the attach menu's Create event), "contacts", "invite" (a demo group's invite link), "tray", "search" (the search panel, with
+// first poll's or event's votes), "reactions" (who reacted to the first message with reactions), "stickerreact" (sticker reactions on the chat's last messages), "stickerring" (more of them, around the bubbles), "stickerreactors" (who gave them), "stickersound" (stickers with a sound) and "soundpicker" (the picker with some), "reactpicker" (the reaction picker, under the bar at -at), "reactstickers" (its Sticker tab), "transfers" (files uploading and downloading, at the end of the chat), "skintone" (the picker's tones under its tone button), "emojitones" (👍's tones, a right click at -at in the panel), "attach", "poll", "newevent" (the attach menu's Create event), "contacts", "invite" (a demo group's invite link), "tray", "search" (the search panel, with
 // $WAZZAP_DEMO_SEARCH typed in), "membersearch"; the chat list's search "listsearch" (also
 // $WAZZAP_DEMO_SEARCH), its first list's chip "listchip" and the New list dialog "newlist"; on the Status page "statusadd",
 // "statusmenu", "statusprivacy", "statustext" and "statussend"; the zoom's "zoombubble" and
@@ -2256,13 +2256,17 @@ func (u *UI) ShowOverlay(name string, x, y int) {
 			}
 		}
 	case "reactpicker":
-		// The picker a message's React opens, with its Sticker tab.
+		// The picker the reaction bar's "+" opens (the bar's bottom
+		// middle at the pointer), with its Sticker tab.
 		if lastIn != nil {
 			u.openPicker(pickReaction, lastIn)
+			u.picker.fromBar, u.picker.barTop = true, u.mouse
 			u.picker.anim.snap(true)
 		}
-	case "stickersound", "soundpicker":
-		// Stickers with a sound, at the chat's end, and in the picker.
+	case "stickersound", "soundpicker", "reactstickers":
+		// Stickers with a sound, at the chat's end, and in the picker
+		// (reactstickers: the reaction picker's Sticker tab, under the bar
+		// at the pointer).
 		raw := u.backend
 		if u.auto != nil {
 			raw = u.auto.Backend
@@ -2281,6 +2285,19 @@ func (u *UI) ShowOverlay(name string, x, y int) {
 			}
 			u.picker.composerTab = tabSticker
 			u.openPicker(pickComposer, nil)
+		}
+		if name == "reactstickers" && lastIn != nil {
+			var list []*model.Message
+			for range 3 {
+				for _, m := range u.msgs[max(0, len(u.msgs)-2):] {
+					list = append(list, m)
+				}
+			}
+			u.picker.stickers[model.StickersRecent], u.picker.stickersOK[model.StickersRecent] = list, true
+			u.openPicker(pickReaction, lastIn)
+			u.picker.fromBar, u.picker.barTop = true, u.mouse
+			u.picker.tab, u.picker.stickerSet = tabSticker, model.StickersRecent
+			u.picker.anim.snap(true)
 		}
 	case "transfers":
 		// Files uploading and downloading, at the end of the chat.

@@ -340,7 +340,7 @@ func (u *UI) stickerTabs(gtx C) D {
 	full := gtx.Constraints.Max.X
 	gtx.Constraints.Min.X = full
 	tabW := full / len(emojiCategories)
-	h := gtx.Dp(57)
+	h, cy, line := u.pickerHeadGeom(gtx)
 	w, fit := full, len(emojiCategories) // the tabs' room, and how many fit
 	// A sticker placed on a photo isn't sent as one.
 	premium := u.premiumStickers && e.mode != pickMedia
@@ -397,7 +397,7 @@ func (u *UI) stickerTabs(gtx C) D {
 					sel = e.stickerSel.of(i)
 				}
 				isz := gtx.Dp(26)
-				icT := op.Offset(image.Pt((tabW-isz)/2, gtx.Dp(29)-isz/2)).Push(gtx.Ops)
+				icT := op.Offset(image.Pt((tabW-isz)/2, cy-isz/2)).Push(gtx.Ops)
 				// Icon colors are cached per color: cross-fade two icons
 				// instead of animating the color.
 				drawIcon(gtx, ic, 26, p.Icon)
@@ -407,14 +407,14 @@ func (u *UI) stickerTabs(gtx C) D {
 			}
 			pk := packs[i-len(stickerSets)]
 			isz := gtx.Dp(32)
-			r := image.Rect((tabW-isz)/2, gtx.Dp(29)-isz/2, (tabW+isz)/2, gtx.Dp(29)+isz/2)
+			r := image.Rect((tabW-isz)/2, cy-isz/2, (tabW+isz)/2, cy+isz/2)
 			if hv := u.hover(gtx, cl); hv > 0 {
 				fillRRect(gtx, r.Inset(-gtx.Dp(4)), gtx.Dp(8), faded(p.PopupHover, hv))
 			}
 			if img := u.packTray(pk.ID, isz*2); img != nil {
 				paintStickerIn(gtx, img, r)
 			} else {
-				icT := op.Offset(image.Pt((tabW-gtx.Dp(26))/2, gtx.Dp(29)-gtx.Dp(13))).Push(gtx.Ops)
+				icT := op.Offset(image.Pt((tabW-gtx.Dp(26))/2, cy-gtx.Dp(13))).Push(gtx.Ops)
 				drawIcon(gtx, icSticker, 26, p.Icon)
 				icT.Pop()
 			}
@@ -424,7 +424,7 @@ func (u *UI) stickerTabs(gtx C) D {
 	}
 	x := int(e.stickerLine.step(gtx, float32(int(e.stickerSet)*tabW), durSlide)) - e.tabScroll
 	bw := gtx.Dp(27)
-	fillRRect(gtx, image.Rect(x+(tabW-bw)/2, gtx.Dp(49), x+(tabW+bw)/2, gtx.Dp(52)), gtx.Dp(2), p.Green)
+	fillRRect(gtx, image.Rect(x+(tabW-bw)/2, line, x+(tabW+bw)/2, line+gtx.Dp(3)), gtx.Dp(2), p.Green)
 	area.Pop()
 	return D{Size: image.Pt(full, h)}
 }
@@ -450,7 +450,8 @@ func (u *UI) premiumButton(gtx C, w, h int) {
 		semantic.CheckBox.Add(gtx.Ops)
 		semantic.SelectedOp(u.sendPremium).Add(gtx.Ops)
 		semantic.LabelOp("Send stickers as premium").Add(gtx.Ops)
-		isz, cy := gtx.Dp(26), gtx.Dp(29)
+		isz := gtx.Dp(26)
+		_, cy, _ := u.pickerHeadGeom(gtx)
 		r := image.Rect((w-isz)/2, cy-isz/2, (w+isz)/2, cy+isz/2)
 		hv := u.hover(gtx, cl)
 		ic, col := icDiamond, p.Icon
