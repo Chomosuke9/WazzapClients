@@ -262,8 +262,10 @@ func (h *host) openBg(bg *bgAccount, check bool) {
 	}()
 }
 
-// bgOpened takes a backend openBg opened.
+// bgOpened takes a backend openBg opened. A switch to its account that
+// waited for it goes on.
 func (h *host) bgOpened(o bgOpened) {
+	defer h.resumeSwitch(o.dir)
 	bg := h.bg[o.dir]
 	if bg == nil || !bg.opening {
 		// Stopped meanwhile.
@@ -352,8 +354,9 @@ func (h *host) closeBg(bg *bgAccount) {
 }
 
 // closeLater closes b, the backend of the account with dir, on a
-// goroutine. The next open of the account waits for it.
-func (h *host) closeLater(dir string, b model.Backend) {
+// goroutine. The next open of the account waits for it, and so does the
+// channel it returns.
+func (h *host) closeLater(dir string, b model.Backend) <-chan struct{} {
 	done := make(chan struct{})
 	prev := h.closing[dir]
 	h.closing[dir] = done
@@ -364,6 +367,7 @@ func (h *host) closeLater(dir string, b model.Backend) {
 		b.Close()
 		close(done)
 	}()
+	return done
 }
 
 // awaitClosed waits until the backends of the account with dir that are

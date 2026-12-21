@@ -74,9 +74,12 @@ func (u *UI) updateChips(gtx C) {
 
 // loadLists reads the custom lists again, once per frame however many
 // events asked for it.
-func (u *UI) loadLists() {
+func (u *UI) loadLists() { u.setLists(u.backend.Lists()) }
+
+// setLists sets the custom lists, read from the backend.
+func (u *UI) setLists(lists []*model.ChatList) {
 	u.listsStale = false
-	u.lists = u.backend.Lists()
+	u.lists = lists
 	u.sidebar.listSetFor = ""
 	if u.sidebar.filter != filterList {
 		return

@@ -47,6 +47,9 @@ var filterNames = [...]string{"All", "Unread", "Favourites", "Groups", "Communit
 // It is only touched from the window goroutine; backend updates arrive
 // through Backend.Poll.
 type UI struct {
+	// seed is what Start shows first, read already as the account opened
+	// (the host's openSwitch), or nil.
+	seed *uiSeed
 	// Rows reused while lists scroll (rowcache.go). rowGen counts the
 	// backend's events and notified the background work that finished.
 	convRows, listRows rowCache
@@ -519,19 +522,32 @@ func (u *UI) Start(notify func()) {
 	if translator != nil {
 		translator.SetNotify(notify)
 	}
-	u.setChats(u.backend.Chats())
-	u.loadLists()
-	u.loadPages()
-	u.loadTransfers()
+	if s := u.seed; s != nil {
+		// Read on a goroutine as the account opened (openSwitch).
+		u.seed = nil
+		u.setChats(s.chats)
+		u.setLists(s.lists)
+		u.setPages(s.statuses, s.channels, s.suggested, s.communities)
+		u.setTransfers(s.transfers)
+	} else {
+		u.setChats(u.backend.Chats())
+		u.loadLists()
+		u.loadPages()
+		u.loadTransfers()
+	}
 	u.backend.Start(notify)
 }
 
 // loadPages reads what the Status, Channels and Communities pages show.
 func (u *UI) loadPages() {
-	u.statuses = u.backend.Statuses()
-	u.channels = u.backend.Channels()
-	u.suggested = u.backend.SuggestedChannels()
-	u.setCommunities(u.backend.Communities())
+	b := u.backend
+	u.setPages(b.Statuses(), b.Channels(), b.SuggestedChannels(), b.Communities())
+}
+
+// setPages sets what the Status, Channels and Communities pages show.
+func (u *UI) setPages(st []*model.StatusThread, ch, sug []*model.Channel, com []*model.Community) {
+	u.statuses, u.channels, u.suggested = st, ch, sug
+	u.setCommunities(com)
 }
 
 func (u *UI) setCommunities(list []*model.Community) {

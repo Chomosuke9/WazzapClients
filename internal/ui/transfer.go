@@ -45,8 +45,11 @@ type transferView struct {
 const transferGrace = 300 * time.Millisecond
 
 // loadTransfers takes over the transfers going on as the window opens.
-func (u *UI) loadTransfers() {
-	for _, t := range u.backend.Transfers() {
+func (u *UI) loadTransfers() { u.setTransfers(u.backend.Transfers()) }
+
+// setTransfers takes in the transfers under way, read from the backend.
+func (u *UI) setTransfers(ts []model.Transfer) {
+	for _, t := range ts {
 		u.transferEvent(model.TransferEvent{Transfer: t})
 	}
 }
