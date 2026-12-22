@@ -4,6 +4,7 @@ import (
 	"net/url"
 	"os/exec"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -40,6 +41,12 @@ func openTarget(target string) bool {
 	if again {
 		return true
 	}
+	return startTarget(target)
+}
+
+// startTarget starts the system's opener for a URL. Tests replace it, so
+// what they click opens nothing.
+var startTarget = func(target string) bool {
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "windows":

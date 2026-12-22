@@ -1452,6 +1452,9 @@ from `gtx.Now`; a moving one asks for the next frame, and nothing asks at rest
   `u.rest.on`. A video note playing with sound goes on.
 - `tween` is an on/off progress (a popup opening, a panel sliding) that turns around
   midway without jumping. `follower` glides a number to a new target (tab underlines),
+- UI tests click real buttons, so `TestMain` replaces `startTarget` (`open.go`), which
+  opens links in the browser or email app. Open links through `openURL` or `openTarget`,
+  and give anything else that starts a program a variable tests can replace (`openFiles`).
   and `switcher` moves a highlight between items (the open chat, the active rail
   button). Hovers and other per-widget fades go through `u.hover` and `u.anims`.
 - A closing overlay keeps its state with a `closing` flag (or a "ghost" copy of what

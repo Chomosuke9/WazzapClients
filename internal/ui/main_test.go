@@ -31,6 +31,9 @@ func TestMain(m *testing.M) {
 	time.Local = time.UTC
 	timeNow, mock.Clock = testNow, testNow
 	systemDark = func() (bool, bool) { return true, true } // the theme tests were drawn in
+	// TestClickRedraws clicks "Invite a friend", which opened the email app
+	// of whoever ran the tests.
+	startTarget = func(string) bool { return true }
 	// The app downloads the emoji font; tests have a copy.
 	if err := LoadEmojiFont(testEmojiFont); err != nil {
 		panic(err)
