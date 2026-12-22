@@ -46,7 +46,7 @@ type ixState struct {
 	form, side      widget.List // the form, and the preview beside it
 	typ             model.IxType
 	cards           []*ixCardState // a carousel's
-	page            int            // the first of them the preview shows
+	at              cardScroll     // where the preview shows them
 	lat, lng        widget.Editor  // a location header's
 	list            *ixButtonState // a list message's button
 	// An offer's title, code and link, and how long it lasts (ixOfferFor).
@@ -344,12 +344,6 @@ func (u *UI) interactivePanel(gtx C) D {
 	list := []*ixButtonState{ix.list}
 	u.ixButtonClicks(gtx, "ix:l:", &list, nil)
 	u.ixCardClicks(gtx, ix)
-	if u.btn("ix:pprev").Clicked(gtx) {
-		ix.page = max(ix.page-1, 0)
-	}
-	if u.btn("ix:pnext").Clicked(gtx) {
-		ix.page = min(ix.page+1, max(len(ix.cards)-1, 0))
-	}
 	draft := ix.draft()
 	problems := draft.Problems()
 	ready := draft.Ready()
@@ -936,7 +930,7 @@ func (u *UI) ixPreviewBody(gtx C, ix *ixState, c *model.Chat, d *model.Interacti
 	bub.at(gtx, w-pad-bub.size.X, y)
 	y += bub.size.Y + gtx.Dp(16)
 	if len(cards) > 0 {
-		y = u.carouselRow(gtx, "ix:", &ix.page, c, cards, gtx.Dp(20), y, w, false, model.Read) + gtx.Dp(12)
+		y = u.carouselRow(gtx, "ix:", &ix.at, c, cards, gtx.Dp(20), y, w, false) + gtx.Dp(16)
 	}
 	var listRows []model.ListRow
 	for _, b := range m.Buttons {
@@ -1110,7 +1104,7 @@ func (u *UI) ixCardClicks(gtx C, ix *ixState) {
 			}
 		}
 		ix.cards = append(ix.cards, c)
-		ix.page = len(ix.cards) - 1
+		ix.at.show(len(ix.cards) - 1)
 	}
 	for i := 0; i < len(ix.cards); i++ {
 		c := ix.cards[i]
@@ -1122,7 +1116,7 @@ func (u *UI) ixCardClicks(gtx C, ix *ixState) {
 		}
 		if u.btn(key+"file").Clicked(gtx) && u.dialog.isOpen() {
 			u.pickHeaderFile(i, c.header)
-			ix.page = i
+			ix.at.show(i)
 		}
 		if u.btn(key+"left").Clicked(gtx) && i > 0 {
 			ix.cards[i-1], ix.cards[i] = ix.cards[i], ix.cards[i-1]
@@ -1140,7 +1134,6 @@ func (u *UI) ixCardClicks(gtx C, ix *ixState) {
 		}
 		u.ixButtonClicks(gtx, key+"b:", &c.buttons, ixCardKinds)
 	}
-	ix.page = min(max(ix.page, 0), max(len(ix.cards)-1, 0))
 }
 
 // ixCarouselRows are the form's rows for a carousel: its text, then a
@@ -1250,109 +1243,13 @@ func (u *UI) ixCardBlock(gtx C, ix *ixState, i int, problems []model.IxProblem) 
 		call := m.Stop()
 		r := image.Rectangle{Max: dims.Size}
 		fillRRect(gtx, r, gtx.Dp(12), mix(p.Dialog, p.Hover, 0.35))
-		if i == ix.page {
+		if i == ix.at.first {
 			// The card the preview starts at.
 			fillRect(gtx, image.Rect(0, gtx.Dp(12), gtx.Dp(3), dims.Size.Y-gtx.Dp(12)), p.Green)
 		}
 		call.Add(gtx.Ops)
 		return dims
 	})
-}
-
-// carouselRow draws a carousel's cards in a row from y, pad from the left,
-// the card at page first and the next one peeking in, with arrows (their
-// keys after prefix) to page through them. live cards take
-// clicks and show receipt, their message's. It returns where the row ends.
-func (u *UI) carouselRow(gtx C, prefix string, page *int, c *model.Chat, cards []*model.Message, pad, y, w int, live bool, receipt model.Receipt) int {
-	p := u.pal
-	*page = min(max(*page, 0), len(cards)-1)
-	cardW := min(gtx.Dp(250), w-pad)
-	gap := gtx.Dp(10)
-	var parts []part
-	rowH := 0
-	for i, cm := range cards {
-		bgtx := gtx
-		if live {
-			cm.Receipt = receipt
-		} else {
-			cm.ChatID, cm.Time, cm.FromMe, cm.Receipt = c.ID, u.now(), true, model.Read
-			if trimSpace(cm.Text) == "" && cm.Kind == model.KindText {
-				cm.Text = "Card " + itoa(i+1)
-			}
-			bgtx = gtx.Disabled()
-		}
-		bgtx.Constraints = layout.Constraints{Min: image.Pt(cardW, 0), Max: image.Pt(cardW, gtx.Dp(3000))}
-		pt := record(bgtx, func(gtx C) D { return u.layoutBubble(gtx, c, cm, false, cardW) })
-		parts = append(parts, pt)
-		rowH = max(rowH, pt.size.Y)
-	}
-	func() {
-		defer clip.Rect{Min: image.Pt(0, y), Max: image.Pt(w, y+rowH)}.Push(gtx.Ops).Pop()
-		x := pad
-		for i := *page; i < len(parts) && x < w; i++ {
-			parts[i].at(gtx, x, y)
-			x += parts[i].size.X + gap
-		}
-	}()
-	// The arrows, over the row's middle, while there is a card that way.
-	arrow := func(key string, x int, turn float32, show bool) {
-		if !show {
-			return
-		}
-		sz := gtx.Dp(36)
-		t := op.Offset(image.Pt(x, y+(rowH-sz)/2)).Push(gtx.Ops)
-		defer t.Pop()
-		bt := u.btn(key)
-		fillCircle(gtx, image.Pt(sz/2, sz/2), sz/2, mix(p.Dialog, p.Hover, 0.4+0.4*u.hover(gtx, bt)))
-		ctr := f32.Pt(float32(sz)/2, float32(sz)/2)
-		func() {
-			defer op.Affine(f32.Affine2D{}.Rotate(ctr, turn)).Push(gtx.Ops).Pop()
-			centerIn(gtx, sz, iconW(icChevron, 24, p.Text))
-		}()
-		bgtx := gtx
-		bgtx.Constraints = layout.Exact(image.Pt(sz, sz))
-		clickable(bgtx, bt, func(gtx C) D { return D{Size: gtx.Constraints.Max} })
-	}
-	arrow(prefix+"pprev", gtx.Dp(6), math.Pi/2, *page > 0)
-	arrow(prefix+"pnext", w-gtx.Dp(42), -math.Pi/2, *page+1 < len(cards))
-	// Dots under the row: which card the row starts at.
-	dot, dgap := gtx.Dp(6), gtx.Dp(6)
-	total := len(cards)*dot + (len(cards)-1)*dgap
-	x := (w - total) / 2
-	for i := range cards {
-		col := faded(p.Text, 0.3)
-		if i == *page {
-			col = p.Green
-		}
-		fillCircle(gtx, image.Pt(x+dot/2, y+rowH+gtx.Dp(10)), dot/2, col)
-		x += dot + dgap
-	}
-	return y + rowH + gtx.Dp(20)
-}
-
-// layoutCarousel draws a chat's message, msg, with its carousel's cards
-// under it.
-func (u *UI) layoutCarousel(gtx C, c *model.Chat, m *model.Message, msg part, maxW int) D {
-	prefix := "cards:" + m.ID + ":"
-	if u.conv.cardPage == nil {
-		u.conv.cardPage = map[string]int{}
-	}
-	page := u.conv.cardPage[m.ID]
-	if u.btn(prefix + "pprev").Clicked(gtx) {
-		page--
-	}
-	if u.btn(prefix + "pnext").Clicked(gtx) {
-		page++
-	}
-	w := max(msg.size.X, min(maxW, len(m.Cards)*gtx.Dp(260)-gtx.Dp(10)))
-	x := 0
-	if m.FromMe {
-		x = w - msg.size.X
-	}
-	msg.at(gtx, x, 0)
-	end := u.carouselRow(gtx, prefix, &page, c, m.Cards, 0, msg.size.Y+gtx.Dp(6), w, true, m.Receipt)
-	u.conv.cardPage[m.ID] = page
-	return D{Size: image.Pt(w, end)}
 }
 
 // ixDemoCarousel fills the builder with an example carousel, for

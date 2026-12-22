@@ -409,21 +409,21 @@ type UI struct {
 		mentionAnim  tween
 		mentionGhost *mentionState
 		selAnim      tween
-		selV         float32           // select mode's progress this frame
-		band         [2]int            // a selected row's band reaches this far above and below it (px)
-		sendAnim     tween             // the mic turning into the send button
-		glide        glide             // smooth scroll to a message
-		link         composerLink      // the preview of a link being typed
-		typingAnim   tween             // the typing bubble growing in and out
-		typingFor    string            // chat typingAnim belongs to
-		typists      []typistAnim      // whose avatars the bubble shows, kept while it fades out
-		typingSeen   time.Time         // last frame someone was typing, for typingGrace
-		typingH      int               // the typing row's height last frame, 0 if not drawn
-		takeover     string            // new message growing from the typing bubble's room
-		takeoverH    int               // and that room in px
-		heights      map[int]int       // row heights laid out last frame, by index
-		cardPage     map[string]int    // the first card shown of each carousel, by message
-		reactions    map[string]string // reaction shown per message, to pop new ones
+		selV         float32                // select mode's progress this frame
+		band         [2]int                 // a selected row's band reaches this far above and below it (px)
+		sendAnim     tween                  // the mic turning into the send button
+		glide        glide                  // smooth scroll to a message
+		link         composerLink           // the preview of a link being typed
+		typingAnim   tween                  // the typing bubble growing in and out
+		typingFor    string                 // chat typingAnim belongs to
+		typists      []typistAnim           // whose avatars the bubble shows, kept while it fades out
+		typingSeen   time.Time              // last frame someone was typing, for typingGrace
+		typingH      int                    // the typing row's height last frame, 0 if not drawn
+		takeover     string                 // new message growing from the typing bubble's room
+		takeoverH    int                    // and that room in px
+		heights      map[int]int            // row heights laid out last frame, by index
+		cards        map[string]*cardScroll // where each carousel is scrolled to, by message
+		reactions    map[string]string      // reaction shown per message, to pop new ones
 		// stickerSpots is where each sticker reaction was last drawn, by
 		// its ID (stickerreact.go).
 		stickerSpots map[string]*stickerSpot
@@ -2423,7 +2423,7 @@ func (u *UI) ShowOverlay(name string, x, y int) {
 		u.openInteractive()
 		u.ixDemoCarousel()
 		if name == "interactivecarousel2" {
-			u.dialog.ix.page = 1
+			u.dialog.ix.at.show(1)
 			u.dialog.ix.form.Position.First = 4
 		}
 	case "interactiveimage", "interactivevideo", "interactivedoc":

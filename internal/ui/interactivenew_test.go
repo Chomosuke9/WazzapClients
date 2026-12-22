@@ -94,13 +94,6 @@ func TestInteractiveSends(t *testing.T) {
 			if !ok || !m.FromMe {
 				t.Errorf("%s: sent %+v", typ.Label(), m)
 			}
-			if typ == model.IxTypeCarousel {
-				u.btn("cards:" + m.ID + ":pnext").Click()
-				frame()
-				if u.conv.cardPage[m.ID] != 1 {
-					t.Error("the arrow didn't page through the cards")
-				}
-			}
 		}
 	}
 }

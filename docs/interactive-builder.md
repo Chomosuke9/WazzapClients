@@ -17,7 +17,7 @@ Business, iPhone and Mac.
 |---|---|---|
 | Model | `internal/model/interactive.go` | `InteractiveDraft`, the limits, `Problems()` (blocking errors and warnings), `Preview()` and `CarouselPreview()`, which turn a draft into `model.Message`s |
 | Support | `internal/model/interactivereach.go` | `Reach(group)`: which apps show the draft and why some don't; `IxFlows`, the native flows WhatsApp Web knows |
-| UI | `internal/ui/interactivenew.go` | The form, the preview (the chat's own `layoutBubble`) and the disclosures (`ixLimits`, `ixReach`); a carousel's cards in the chat (`layoutCarousel`) |
+| UI | `internal/ui/interactivenew.go` | The form, the preview (the chat's own `layoutBubble`) and the disclosures (`ixLimits`, `ixReach`); a carousel's cards, there and in the chat, are in `carousel.go` |
 | Protocol | `internal/wa/interactivebuild.go` | `buildInteractive(draft, now, media, cardMedia...)` lays a draft out |
 | Per device | `internal/wa/interactivepatch.go` | `forDevice`: the form of a copy-code button or offer each device shows |
 | Sending | `internal/wa/interactivesend.go` | `Backend.SendInteractive`: reads and uploads the header's or cards' files, then sends |
@@ -95,7 +95,8 @@ an iPhone, an Android phone and WhatsApp Web. `TestReachMatchesResults` keeps
 - "Not sure" marks what that page hasn't checked either, and mixed buttons
   inside a carousel's card.
 - The length limits are the Cloud API's; warnings only.
-- A carousel's card with a video shows its still picture here and doesn't play.
+- A carousel's card with a video shows its still picture; clicking it plays the
+  video in the viewer, which hasn't been tried with a received one.
 
 ## Screenshots
 

@@ -815,7 +815,10 @@ Gotchas already found in the pinned version (v0.10.x):
   `internal/wa/interactivepatch.go`), which WhatsApp for Mac hides; `CopyForMac` sends the
   phones' form to all. A raw `buttonsMessage` is refused (400), so it isn't offered. A
   carousel's cards are messages under `model.CardID`; an offer is `Message.Offer`, a card between
-  the header and the text as phones draw it (`offercard.go`). How it's built: `docs/interactive-builder.md`.
+  the header and the text as phones draw it (`offercard.go`). The cards'
+  row (`carousel.go`) has WhatsApp Web's sizes: every picture is cropped to one height and every
+  card is as tall as the tallest (`recordBubble` lays out once and draws at any height). What the
+  viewer does to a card goes to its message (`actedOn`): a card's ID isn't one WhatsApp knows. How it's built: `docs/interactive-builder.md`.
 - The server refuses native flow button answers (`InteractiveResponseMessage`) in groups
   with error 479. `PressButton` falls back to the older answer (`TemplateButtonReplyMessage`
   or `ListResponseMessage`), which still carries the button's or row's ID that bots read,
