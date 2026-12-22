@@ -803,7 +803,8 @@ Gotchas already found in the pinned version (v0.10.x):
   extension): `TrayStart` fails, and closing the window quits. Started at login the
   app can be there before the panel, so `Tray.Wait` waits for it. A window can't be
   kept out of screenshots there (`BlockCapture`), so that setting stays Windows'.
-- The attach menu's Interactive message sends every kind Baileys documents
+- The attach menu's Interactive message (an extra feature, off until turned on:
+  `prefInteractive`) sends every kind Baileys documents
   (https://baileys.wiki/messaging/interactive-messages): native flow buttons, a list, a
   carousel, an offer, a location request, a template. WhatsApp's apps each show other ones,
   and say nothing about those they don't, so `InteractiveDraft.Reach`
@@ -1055,7 +1056,7 @@ internal/ui/       Gio UI: login/QR, nav rail, pages (chats, status, channels, c
                    the Extra features settings page in extras.go (the app's own features,
                    such as slash commands, Extended mentions (one switch for @admin, custom mentions, @Tim frontend: people you
                    pick in a group, named and mentioned like @admin, in custommention.go, and mentions in private chats and your own chat, of the other person and yourself), the Privacy mode toggle, Block screen
-                   recording and Raw photos: each off until turned on), and
+                   recording, the Interactive message builder and Raw photos: each off until turned on), and
                    its Ethically gray features page (Edit history, Keep deleted messages, Replay view
                    once, and commands marked Gray, like /ghost, each with a switch of its own);
                    rows of the open chat and the chat list reused while they scroll in rowcache.go;

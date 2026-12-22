@@ -1,7 +1,8 @@
 # Interactive message builder
 
-The attach menu's **Interactive message** writes and sends the messages bots
-and businesses send. It covers every kind in Baileys'
+An [extra feature](extra-features.md): turn on *Settings > Extra features >
+Interactive message builder*. The attach menu's **Interactive message** then
+writes and sends the messages bots and businesses send. It covers every kind in Baileys'
 [Interactive messages](https://baileys.wiki/messaging/interactive-messages),
 which is also where the table of what each app shows comes from.
 

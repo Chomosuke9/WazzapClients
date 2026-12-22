@@ -184,10 +184,12 @@ func (u *UI) attachMenuItems(c *model.Chat) []menuItem {
 	items = append(items,
 		menuItem{key: "contact", ic: icPerson, col: attachContact, label: "Contact", run: func() { u.openContactPicker() }},
 		menuItem{key: "poll", ic: pollIcon, col: attachPoll, label: "Poll", run: func() { u.openPoll() }},
-		menuItem{key: "event", ic: icEventFill, col: attachEvent, label: "Event", run: func() { u.openNewEvent() }},
-		menuItem{key: "interactive", ic: icList, col: attachInteractive, label: "Interactive message", run: func() { u.openInteractive() }},
+		menuItem{key: "event", ic: icEventFill, col: attachEvent, label: "Event", run: func() { u.openNewEvent() }})
+	if u.interactive { // an extra feature
+		items = append(items, menuItem{key: "interactive", ic: icList, col: attachInteractive, label: "Interactive message", run: func() { u.openInteractive() }})
+	}
+	return append(items,
 		menuItem{key: "newsticker", ic: icStickerFill, col: attachSticker, label: "New sticker", run: func() { u.makeSticker(c) }})
-	return items
 }
 
 // openFiles is the system's file dialog (tests replace it).

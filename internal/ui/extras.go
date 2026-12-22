@@ -18,11 +18,12 @@ import (
 
 // Preferences of the extra features (Backend.Pref keys), on when "on".
 const (
-	prefSlash            = "slash_commands" // slash.go
-	prefExtendedMentions = "admin_mention"  // "@admin" and custom mentions (custommention.go), and mentioning the other person, or yourself, in a private chat (compose.go)
-	prefRawPhotos        = "raw_photos"     // Raw quality for photos
-	prefEditHistory      = "edit_history"   // the earlier texts of edited messages (edit.go)
-	prefHideMetaAI       = "hide_meta_ai"   // no Meta AI button on the rail or the home page (rail.go, conversation.go)
+	prefSlash            = "slash_commands"      // slash.go
+	prefExtendedMentions = "admin_mention"       // "@admin" and custom mentions (custommention.go), and mentioning the other person, or yourself, in a private chat (compose.go)
+	prefRawPhotos        = "raw_photos"          // Raw quality for photos
+	prefEditHistory      = "edit_history"        // the earlier texts of edited messages (edit.go)
+	prefInteractive      = "interactive_builder" // the attach menu's Interactive message (interactivenew.go)
+	prefHideMetaAI       = "hide_meta_ai"        // no Meta AI button on the rail or the home page (rail.go, conversation.go)
 )
 
 // grayCmdPref is the preference that turns on a gray command.
@@ -53,6 +54,7 @@ func (u *UI) loadExtras() {
 	u.slash.on = extraOn(b, prefSlash)
 	u.extendedMentions = extraOn(b, prefExtendedMentions)
 	u.rawPhotos = extraOn(b, prefRawPhotos)
+	u.interactive = extraOn(b, prefInteractive)
 	u.setFPS(os.Getenv("WAZZAP_FPS") == "1")
 	u.editHistory = extraOn(b, prefEditHistory)
 	if b != nil {
@@ -165,6 +167,11 @@ func (u *UI) extrasSettings() []settingsSection {
 				"Type @admin in a group to mention its admins, or a custom mention, like @Tim frontend, for people you pick. In a private chat, type @ to mention the person you're talking to, or yourself",
 				&u.extendedMentions, nil),
 		}, note: "Make custom mentions from a group's ⋮ menu or its info. They're kept on this computer, for this account."},
+		{title: "Interactive messages", rows: []settingRow{
+			u.extraToggle(prefInteractive, "Interactive message builder",
+				"Add Interactive message to the attach menu, to send the messages bots do: buttons, lists, carousels, offers and more",
+				&u.interactive, nil),
+		}, note: "WhatsApp's apps don't show every kind. The builder says which ones do before you send."},
 		u.privacyExtras(),
 		{title: "Photos", rows: []settingRow{
 			u.extraToggle(prefRawPhotos, "Raw quality", "Offer Raw when sending photos: JPEG and PNG files go as they are, not scaled or compressed",

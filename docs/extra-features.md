@@ -85,6 +85,9 @@ Replay view once.
   them. Toggle it with Ctrl+Shift+P or the eye in the title bar.
 - **Block screen recording** keeps the window out of screen captures (Windows).
 - **Raw quality** sends JPEG and PNG photos exactly as they are.
+- **Interactive message builder** adds *Interactive message* to the attach menu, to send the
+  messages bots do: buttons, lists, carousels, offers and more. It says which WhatsApp apps
+  show each kind. See [Interactive message builder](interactive-builder.md).
 - **Premium stickers** adds a diamond to the sticker picker. While it's on, the stickers you
   send are marked premium, which people without premium can't save. They don't get a premium
   sticker's effect, which is part of its file.

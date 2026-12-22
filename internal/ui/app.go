@@ -280,7 +280,7 @@ type UI struct {
 	sched   schedState   // scheduled messages and the send button's menu (scheduled.go)
 	codes   shortcodes   // :emoji: names typed in the composer (shortcode.go)
 	// Extra features turned on (extras.go); slash commands are slash.on.
-	extendedMentions, rawPhotos, editHistory, keepDeleted, viewOnceReplay, premiumStickers, sendPremium bool
+	extendedMentions, rawPhotos, interactive, editHistory, keepDeleted, viewOnceReplay, premiumStickers, sendPremium bool
 	// hideMetaAI hides the rail's Meta AI button and the home page's
 	// Ask Meta AI (prefHideMetaAI). Its chat stays in the list.
 	hideMetaAI bool

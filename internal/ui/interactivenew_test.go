@@ -2,6 +2,7 @@ package ui
 
 import (
 	"image"
+	"slices"
 	"testing"
 	"time"
 
@@ -143,5 +144,28 @@ func TestInteractiveEmoji(t *testing.T) {
 	u.escape()
 	if u.picker.open || !u.dialog.isOpen() {
 		t.Error("Esc didn't close the picker alone")
+	}
+}
+
+// TestInteractiveExtra turns the builder on in Settings: only then does the
+// attach menu offer it, and it stays on.
+func TestInteractiveExtra(t *testing.T) {
+	b := mock.New()
+	offers := func(u *UI) bool {
+		return slices.ContainsFunc(u.attachMenuItems(&model.Chat{ID: "rina"}), func(m menuItem) bool { return m.key == "interactive" })
+	}
+	u := New(b)
+	if offers(u) {
+		t.Error("the attach menu offers it though it's off")
+	}
+	u.ShowPage("extras")
+	settingRowByKey(t, u, prefInteractive).run()
+	if !offers(u) || !offers(New(b)) {
+		t.Error("turned on, the attach menu doesn't offer it")
+	}
+	u.settings.stale = true // as a click on the row does
+	settingRowByKey(t, u, prefInteractive).run()
+	if offers(u) || offers(New(b)) {
+		t.Error("turned off, the attach menu still offers it")
 	}
 }
