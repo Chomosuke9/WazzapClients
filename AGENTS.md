@@ -146,6 +146,9 @@ Gotchas already found in the pinned version (v0.10.x):
 - A page of the open chat took up to 22 ms to read. Backends that allow it
   (`PagesAsync`, `wa`'s) load the next page on a goroutine, `asyncAhead` rows ahead
   (`pageMessages`, `paging.go`); the demo's mock loads in place.
+  A page drops messages from the other end only as far as that end won't load them
+  again at once (`spare`): with 200 kept, or 400 in few rows (albums), a jump to an old
+  message had both ends loading in turn without end, and the scrollbar wiggled.
 - `material.List`'s scrollbar turns thumb drags into "scroll by N items" against a length
   re-estimated from the visible rows, so the thumb drifts from the pointer. Use
   `u.scrollList` (`internal/ui/scrollbar.go`) for every list. The open chat has a bar of

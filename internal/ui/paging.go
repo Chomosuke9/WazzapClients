@@ -10,8 +10,8 @@ import (
 
 // The open chat's messages load a page at a time as the list nears an end
 // of the loaded ones. At most perf.loadedMsgs (maxLoaded by default) stay
-// loaded: a page loaded at one end drops messages from the other, far off
-// screen.
+// loaded: a page loaded at one end drops messages from the other, but none
+// so near the screen that the other end would load them again (spare).
 const (
 	messagePage = 100
 	maxLoaded   = 400
@@ -71,10 +71,7 @@ func (u *UI) pageMessages(c *model.Chat) {
 			return // still loading
 		}
 	}
-	ahead := loadAhead
-	if async {
-		ahead = asyncAhead
-	}
+	ahead := u.pageAhead()
 	pos := u.conv.list.Position
 	var p *pageLoad
 	switch {
@@ -104,6 +101,42 @@ func (u *UI) pageMessages(c *model.Chat) {
 // enough from the end that the page is here before a quick scroll gets
 // there.
 const asyncAhead = 80
+
+// pageAhead is how many rows from an end of the list the next page loads.
+func (u *UI) pageAhead() int {
+	if u.backend.PagesAsync() && u.wake != nil {
+		return asyncAhead
+	}
+	return loadAhead
+}
+
+// spare is how many messages can go from the end of the loaded ones (or
+// from their start) without that end's next page loading at once. Dropping
+// more, the two ends loaded what the other had dropped over and over, and
+// the scrollbar kept moving: after a jump into a chat with 200 messages
+// kept, or with 400 in few rows (albums).
+func (u *UI) spare(c *model.Chat, end bool) int {
+	rows := u.rows(c)
+	pos := u.conv.list.Position
+	i, step := pos.First-u.pageAhead(), -1
+	if end {
+		i, step = pos.First+pos.Count+u.pageAhead(), 1
+	}
+	for ; i >= 0 && i < len(rows); i += step {
+		if rows[i].msg == nil {
+			continue
+		}
+		k := slices.IndexFunc(u.msgs, func(m *model.Message) bool { return m.ID == rows[i].msg.ID })
+		switch {
+		case k < 0:
+			return 0
+		case end:
+			return len(u.msgs) - 1 - k
+		}
+		return k
+	}
+	return 0
+}
 
 // pageLoad is a page of the open chat being loaded: the messages before
 // (older) or after the loaded message edge.
@@ -135,7 +168,7 @@ func (u *UI) addPage(c *model.Chat, p *pageLoad) {
 		var older []*model.Message
 		older, u.conv.olderMore = more(p.msgs, messagePage, true)
 		msgs := append(older, u.msgs...)
-		if drop := len(msgs) - perf.loadedMsgs; drop > 0 {
+		if drop := min(len(msgs)-perf.loadedMsgs, u.spare(c, true)); drop > 0 {
 			msgs = slices.Clone(msgs[:len(msgs)-drop]) // let the dropped ones go
 			u.conv.newerMore = true
 		}
@@ -153,7 +186,7 @@ func (u *UI) addPage(c *model.Chat, p *pageLoad) {
 	}
 	newer, u.conv.newerMore = more(newer[1:], messagePage, false)
 	msgs := append(u.msgs[:len(u.msgs):len(u.msgs)], newer...)
-	if drop := len(msgs) - perf.loadedMsgs; drop > 0 {
+	if drop := min(len(msgs)-perf.loadedMsgs, u.spare(c, false)); drop > 0 {
 		msgs = slices.Clone(msgs[drop:])
 		u.conv.olderMore = true
 	}
