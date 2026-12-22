@@ -828,6 +828,13 @@ func (s *msgStore) mediaBlob(ctx context.Context, chat, id string) (media model.
 		err = s.db.QueryRowContext(ctx, `SELECT raw_payload FROM wz_messages WHERE chat = ? AND id = ?`, chat, msgID).Scan(&raw)
 		return model.MediaImage, richMediaBlob(raw, name), err
 	}
+	if msgID, n, ok := model.SplitCard(id); ok {
+		// A carousel's card (interactive.go).
+		var raw []byte
+		err = s.db.QueryRowContext(ctx, `SELECT raw_payload FROM wz_messages WHERE chat = ? AND id = ?`, chat, msgID).Scan(&raw)
+		media, blob = cardBlob(raw, n)
+		return
+	}
 	var raw, cp []byte
 	var fromMe, hdWanted bool
 	err = s.db.QueryRowContext(ctx, `SELECT media, raw_payload, copy_payload, from_me, hd_wanted FROM wz_messages WHERE chat = ? AND id = ?`, chat, id).
@@ -854,6 +861,7 @@ type rawMsg struct {
 	whisper               string // /whisper recipient JIDs, newline-joined; resolve makes them Whisper
 	revokedBy             string // the admin who deleted it; resolve makes it DeletedBy
 	buttons               *buttonsInfo
+	cards                 []content // a carousel's
 	quote                 *rawQuote // made Quote by resolve
 	hasBlob               bool      // its payload holds what downloading its media takes
 	hdWanted              bool      // you asked for its HD file (WantHD)

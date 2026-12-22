@@ -93,6 +93,8 @@ type Palette struct {
 	PickerTabBorder                color.NRGBA
 	Viewer, ViewerDivider          color.NRGBA // media viewer
 	ViewerThumb, ViewerArrow       color.NRGBA
+	CardArrow, CardArrowHover      color.NRGBA // the arrows over a carousel's cards
+	CardArrowIcon                  color.NRGBA
 	Scrim                          color.NRGBA // behind dialogs
 	Dialog                         color.NRGBA
 	Toast, ToastText               color.NRGBA
@@ -172,6 +174,7 @@ var darkPalette = Palette{
 	Picker: rgb(0x1d1f1f), PickerTab: rgb(0x242626), PickerTabBorder: rgb(0x343636),
 	Viewer: rgb(0x171717), ViewerDivider: rgb(0x1f1f1f),
 	ViewerThumb: rgb(0x242625), ViewerArrow: rgb(0x0e0e0e),
+	CardArrow: argb(0x000000, 0x90), CardArrowHover: argb(0x000000, 0xc0), CardArrowIcon: rgb(0xffffff),
 	Scrim: argb(0x000000, 0x93), Dialog: rgb(0x1d1f1f),
 	Toast: rgb(0xeeeeee), ToastText: rgb(0x0a0a0a),
 	BubbleLine: argb(0xffffff, 0x14), BubbleButton: rgb(0x53bdeb),
@@ -231,6 +234,7 @@ var lightPalette = Palette{
 	Picker: rgb(0xffffff), PickerTab: rgb(0xf0f2f5), PickerTabBorder: rgb(0xe3e0dc),
 	Viewer: rgb(0xffffff), ViewerDivider: rgb(0xe9edef),
 	ViewerThumb: rgb(0xf0f2f5), ViewerArrow: rgb(0xf0f2f5),
+	CardArrow: argb(0x000000, 0x90), CardArrowHover: argb(0x000000, 0xc0), CardArrowIcon: rgb(0xffffff),
 	Scrim: argb(0x000000, 0x93), Dialog: rgb(0xffffff),
 	Toast: rgb(0x242626), ToastText: rgb(0xffffff),
 	BubbleLine: argb(0x000000, 0x14), BubbleButton: rgb(0x027eb5),

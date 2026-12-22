@@ -756,9 +756,16 @@ func (u *UI) layoutMessageRow(gtx C, c *model.Chat, r convRow, maxW, margin int)
 	cgtx.Constraints = layout.Constraints{Max: image.Pt(w, gtx.Constraints.Max.Y)}
 	// Privacy mode shows the message under the pointer, or being used.
 	reveal := u.hovered[m.ID] || u.btn("chev:"+m.ID).Hovered() || (u.ctx.isOpen() && u.ctx.msg == m) || u.textSel.id == m.ID
+	reveal = reveal || u.hovered["cards:"+m.ID]
 	unhide := u.hiding(gtx, "msg:"+m.ID, reveal)
 	bubble := record(cgtx, func(gtx C) D { return u.layoutMessage(gtx, c, r, maxW) })
 	cardH := u.conv.cardH
+	// A carousel's cards go under the message, across the whole row and
+	// into the margin beside it, as in WhatsApp Web.
+	var cards part
+	if len(m.Cards) > 0 && m.Kind != model.KindDeleted {
+		cards = record(gtx, func(gtx C) D { return u.layoutCarousel(gtx, c, m, w, w+max(0, margin-gtx.Dp(14))) })
+	}
 	x := 0
 	switch {
 	case ann, channel:
@@ -767,6 +774,12 @@ func (u *UI) layoutMessageRow(gtx C, c *model.Chat, r convRow, maxW, margin int)
 		x = w - bubble.size.X
 	}
 	h := bubble.size.Y
+	focus := image.Rectangle{Min: image.Pt(x, 0), Max: image.Pt(x+bubble.size.X, h)}
+	cardsY := h + gtx.Dp(cardGap)
+	if cards.size.Y > 0 {
+		h = cardsY + cards.size.Y
+		focus = image.Rect(0, 0, w, h)
+	}
 	band := image.Rect(-margin, -gtx.Dp(2), w+margin, h+gtx.Dp(2))
 	if u.conv.flash != "" && r.has(u.conv.flash) {
 		u.drawFlash(gtx, band)
@@ -775,7 +788,20 @@ func (u *UI) layoutMessageRow(gtx C, c *model.Chat, r convRow, maxW, margin int)
 		fillRect(gtx, u.selBand(margin, w, h), u.selColor())
 	}
 	bubble.at(gtx, x, 0)
-	u.focusMessage(gtx, m.ID, image.Rectangle{Min: image.Pt(x, 0), Max: image.Pt(x+bubble.size.X, h)})
+	if cards.size.Y > 0 {
+		cards.at(gtx, 0, cardsY)
+		if !sel {
+			// Not in the area below: two quick clicks on an arrow would
+			// count as a double click, which replies.
+			t := op.Offset(image.Pt(0, cardsY)).Push(gtx.Ops)
+			u.hoverArea(gtx, "cards:"+m.ID, cards.size)
+			if u.rightClick(gtx, "cards:"+m.ID, cards.size) {
+				u.openMessageMenu(m)
+			}
+			t.Pop()
+		}
+	}
+	u.focusMessage(gtx, m.ID, focus)
 	if c.IsGroup && r.first && !m.FromMe && !ann {
 		// The sender's avatar sits in the left margin, level with the bubble.
 		sz := gtx.Dp(29)
@@ -792,7 +818,7 @@ func (u *UI) layoutMessageRow(gtx C, c *model.Chat, r convRow, maxW, margin int)
 		hovered, side := u.sideHover(gtx, c, m, bubble.size, x, w, margin, !ann)
 		// A double click beside the bubble replies too, as in WhatsApp; a
 		// right click only on it opens its menu.
-		right, at, double := u.pressArea(gtx, m.ID, image.Rect(-margin-x, 0, w+margin-x, h))
+		right, at, double := u.pressArea(gtx, m.ID, image.Rect(-margin-x, 0, w+margin-x, bubble.size.Y))
 		if right && !at.In(image.Rectangle{Max: bubble.size}) {
 			right = false
 		}
@@ -1071,6 +1097,7 @@ func (p part) at(gtx C, x, y int) {
 
 // layoutMessage draws a bubble (or a sticker) plus its reaction pill, and
 // an announcement's replies beside that.
+// A carousel's cards aren't part of it (layoutMessageRow).
 func (u *UI) layoutMessage(gtx C, c *model.Chat, r convRow, maxW int) D {
 	m := r.msg
 	// A reaction that changes while the chat is open pops in.
@@ -1116,6 +1143,16 @@ func (u *UI) layoutMessage(gtx C, c *model.Chat, r convRow, maxW int) D {
 
 // layoutBubble draws one message bubble, sized to its content.
 func (u *UI) layoutBubble(gtx C, c *model.Chat, m *model.Message, tail bool, maxW int) D {
+	size, draw := u.recordBubble(gtx, c, m, tail, maxW, false)
+	draw(gtx, size.Y)
+	return D{Size: size}
+}
+
+// recordBubble lays a bubble out, and returns its size and what draws it at
+// that height or a greater one, its buttons staying at the bottom. A
+// carousel's card is as wide as it may be, its picture of one height
+// whatever its shape, and has no time or ticks: the message over it does.
+func (u *UI) recordBubble(gtx C, c *model.Chat, m *model.Message, tail bool, maxW int, card bool) (image.Point, func(gtx C, h int)) {
 	p := u.pal
 	out := m.FromMe
 	bg, quoteBg, textCol, metaCol, secondary := p.BubbleIn, p.QuoteIn, p.Text, p.MetaIn, p.TextSecondary
@@ -1178,7 +1215,12 @@ func (u *UI) layoutBubble(gtx C, c *model.Chat, m *model.Message, tail bool, max
 		white := rgb(0xffffff)
 		metaCol, tickCol = white, &white
 	}
-	meta := record(cgtx, func(gtx C) D { return u.layoutMeta(gtx, m, metaCol, tickCol) })
+	meta := record(cgtx, func(gtx C) D {
+		if card {
+			return D{}
+		}
+		return u.layoutMeta(gtx, m, metaCol, tickCol)
+	})
 
 	// Measure natural widths first; the quote and image stretch to the widest part.
 	contentW := 0
@@ -1209,8 +1251,10 @@ func (u *UI) layoutBubble(gtx C, c *model.Chat, m *model.Message, tail bool, max
 		hgtx.Constraints.Min.X = hgtx.Constraints.Max.X
 		head = record(hgtx, func(gtx C) D { return u.layoutAnnHeader(gtx, m) })
 	}
-	if ann {
+	if ann || card {
 		contentW = inner
+	} else if len(m.Cards) > 0 {
+		contentW = min(inner, gtx.Dp(cardWidth)-padL-padR) // as wide as its cards
 	}
 
 	imgW, imgH := 0, 0
@@ -1229,6 +1273,10 @@ func (u *UI) layoutBubble(gtx C, c *model.Chat, m *model.Message, tail bool, max
 		if pic := u.clearImage(m, maxPx); pic != nil && pic.state == imgReady {
 			ratio := float32(pic.size.Y) / float32(pic.size.X)
 			imgH = int(float32(imgW) * min(max(ratio, 0.4), 1.4))
+		}
+		if card {
+			imgW = inner
+			imgH = imgW * cardPicH / (cardWidth - 6)
 		}
 		contentW = max(contentW, imgW)
 		textInset = gtx.Dp(6)
@@ -1294,6 +1342,21 @@ func (u *UI) layoutBubble(gtx C, c *model.Chat, m *model.Message, tail bool, max
 	if lead == nil && !voCard && !callCard {
 		text = u.shownText(m, text) // its translation, when it shows one
 	}
+	offer := m.Offer
+	if m.Kind != model.KindText && !isImg {
+		offer = nil // deleted, or not shown
+	}
+	var offHead, offCard part // an offer's card, under the message's header
+	if offer != nil {
+		u.offerClicked(gtx, m)
+		if rest, ok := strings.CutPrefix(text, "*"+offer.Header+"*"); ok && offer.Header != "" {
+			text = strings.TrimPrefix(rest, "\n")
+			offHead = record(cgtx, u.label(textSize, offer.Header, textCol, labelOpts{weight: font.Medium, maxLines: 4}).Layout)
+			contentW = max(contentW, offHead.size.X+2*textInset)
+		}
+		offCard = record(cgtx, func(gtx C) D { return u.layoutOffer(gtx, offer, 0, bg, textCol, secondary) })
+		contentW = max(contentW, min(inner, max(offCard.size.X-gtx.Dp(offerOut)*2, gtx.Dp(240))))
+	}
 	var att part // document card or audio player
 	if hasAttachment(m) {
 		cols := bubbleColors{bg: bg, card: quoteBg, text: textCol, secondary: secondary}
@@ -1333,7 +1396,7 @@ func (u *UI) layoutBubble(gtx C, c *model.Chat, m *model.Message, tail bool, max
 		plainBody := displayText(plainText(text))
 		bodyLastRTL = textdirection.LastParagraphDirection(plainBody, gtx.Locale.Direction) == system.RTL
 		bodyHasRTL = bodyLastRTL || hasRTLParagraph(plainBody, gtx.Locale.Direction)
-		if footerText == "" && !bodyLastRTL {
+		if footerText == "" && !bodyLastRTL && !card {
 			// The meta sits at the end of the last line, or of the footer.
 			o.suffix = u.metaSpacer(gtx, textSize, meta.size.X)
 		}
@@ -1341,7 +1404,7 @@ func (u *UI) layoutBubble(gtx C, c *model.Chat, m *model.Message, tail bool, max
 		// When the bubble has RTL text and elements below that may widen
 		// contentW, probe width without consuming pointer/selection events
 		// so the final right-aligned pass registers them at the true position.
-		bodyDeferred = bodyHasRTL && (m.Quote != nil || hasLinkCard(m) || m.StatusMention != nil || len(buttons) > 0 || footerText != "" || isImg || contentW > 2*textInset)
+		bodyDeferred = bodyHasRTL && (m.Quote != nil || hasLinkCard(m) || m.StatusMention != nil || offer != nil || len(buttons) > 0 || footerText != "" || isImg || contentW > 2*textInset)
 		if bodyDeferred {
 			probe := o
 			probe.sel, probe.links, probe.more = "", "", nil
@@ -1478,7 +1541,7 @@ func (u *UI) layoutBubble(gtx C, c *model.Chat, m *model.Message, tail bool, max
 				})
 			}
 		} else {
-			if bodyLastRTL && footerText == "" {
+			if bodyLastRTL && footerText == "" && !card {
 				metaBelow = true
 			}
 			minBodyW := max(0, contentW-2*textInset)
@@ -1493,7 +1556,11 @@ func (u *UI) layoutBubble(gtx C, c *model.Chat, m *model.Message, tail bool, max
 	}
 	u.quoteClicked(gtx, m)
 	if cl := u.btn("img:" + m.ID); cl.Clicked(gtx) {
-		u.openViewer(m)
+		if parent := u.cardParent(m); parent != nil {
+			u.openViewerOn(cardPictures(parent), m)
+		} else {
+			u.openViewer(m)
+		}
 		u.viewer.origin = u.viewerOrigin(gtx, cl, image.Pt(imgW, imgH))
 	}
 
@@ -1601,6 +1668,26 @@ func (u *UI) layoutBubble(gtx C, c *model.Chat, m *model.Message, tail bool, max
 			y += gtx.Dp(5)
 		}
 	}
+	if offer != nil {
+		if offHead.size.Y > 0 {
+			offHead.at(gtx, textInset, y)
+			y += offHead.size.Y + gtx.Dp(6)
+		}
+		// The card runs closer to the bubble's edges than its text.
+		out := gtx.Dp(offerOut)
+		if framed {
+			out = 0
+		}
+		offCard = record(cgtx, func(gtx C) D { return u.layoutOffer(gtx, offer, contentW+2*out, bg, textCol, secondary) })
+		offCard.at(gtx, -out, y)
+		func() {
+			defer op.Offset(image.Pt(-out, y)).Push(gtx.Ops).Pop()
+			og := gtx
+			og.Constraints = layout.Exact(offCard.size)
+			clickable(og, u.btn("offer:"+m.ID), func(gtx C) D { return D{Size: offCard.size} })
+		}()
+		y += offCard.size.Y + gtx.Dp(8)
+	}
 	if text != "" {
 		body.at(gtx, textInset, y)
 		if lead != nil {
@@ -1639,12 +1726,14 @@ func (u *UI) layoutBubble(gtx C, c *model.Chat, m *model.Message, tail bool, max
 		meta.at(gtx, contentW-meta.size.X, y)
 		y += meta.size.Y
 	}
+	content := macro.Stop()
 	w := contentW + padL + padR
+	btnsY := y + padB
+	macro = op.Record(gtx.Ops)
 	if len(buttons) > 0 {
-		y += padB
 		line := max(1, gtx.Dp(1))
 		for i, lb := range btnLabels {
-			top := y + i*btnH
+			top := i * btnH
 			fillRect(gtx, image.Rect(-padL, top, w-padL, top+line), p.BubbleLine)
 			ic := icReply
 			switch buttons[i].Kind {
@@ -1654,6 +1743,13 @@ func (u *UI) layoutBubble(gtx C, c *model.Chat, m *model.Message, tail bool, max
 				ic = icCopy
 			case model.ButtonList:
 				ic = icList
+			case model.ButtonCall:
+				ic = icCall
+			case model.ButtonPhone:
+				ic = icInfo
+				if buttons[i].Value == "send_location" {
+					ic = icLocation
+				}
 			case model.ButtonReply:
 			default:
 				ic = nil // the card buttons are words alone
@@ -1685,16 +1781,18 @@ func (u *UI) layoutBubble(gtx C, c *model.Chat, m *model.Message, tail bool, max
 				clickable(bg, u.btn("mbtn:"+m.ID+":"+itoa(i)), func(gtx C) D { return D{Size: gtx.Constraints.Max} })
 			}()
 		}
-		y += len(buttons)*btnH - padB
+		y += len(buttons) * btnH
 	}
-	content := macro.Stop()
+	btns := macro.Stop()
 
-	h := y + padT + padB
-	u.paintBubble(gtx, w, h, bg, out, tail)
-	t := op.Offset(image.Pt(padL, padT)).Push(gtx.Ops)
-	content.Add(gtx.Ops)
-	t.Pop()
-	return D{Size: image.Pt(w, h)}
+	size := image.Pt(w, y+padT+padB)
+	return size, func(gtx C, h int) {
+		u.paintBubble(gtx, w, h, bg, out, tail)
+		defer op.Offset(image.Pt(padL, padT)).Push(gtx.Ops).Pop()
+		content.Add(gtx.Ops)
+		defer op.Offset(image.Pt(0, btnsY+h-size.Y)).Push(gtx.Ops).Pop()
+		btns.Add(gtx.Ops)
+	}
 }
 
 // textOpts sets in o how text, what message m of chat c says (or a part

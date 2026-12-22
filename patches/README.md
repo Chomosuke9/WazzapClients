@@ -212,6 +212,17 @@ What `hypermeow.patch` does (marked `WazzapClients patch`):
   asks again while two batches or less are left, so at most 600 are under way.
   The handler queue holds 2048 for that (256 upstream): a full one resets the
   connection. `offline_patch_test.go` checks it.
+- `send.go`: the `<biz>` node of a message with buttons names its native flow
+  `mixed` whatever they are, and leaves out `actual_actors`, `host_storage`,
+  `privacy_mode_ts` and `<quality_control>`, which made recipients' apps say
+  that a business hosted by Meta sent it. A list goes as `product_list`: the
+  server doesn't deliver a `single_select` one. `messaging_test.go`,
+  `business_test.go` and `business_carousel_test.go` expect that now.
+- `device_patch.go`, `send.go`, `retry.go`, `client.go`:
+  `Client.PatchMessageForDevice` gives each device of a private chat a form of
+  the message of its own, under one stanza, resends included. Phones and
+  WhatsApp Web show a copy-code button in different forms
+  (`internal/wa/interactivepatch.go`). `device_patch_test.go` checks it.
 
 After `go get github.com/polymorfa/hypermeow@main` run `apply.sh` again; if
 the hunk no longer applies, regenerate the patch as below.

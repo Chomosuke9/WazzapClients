@@ -135,6 +135,16 @@ func (b *Backend) copyTo(src *model.Message, chatID string, forwarded bool, quot
 		}
 	}
 	b.add(&m)
+	m.Cards = nil
+	for i, c := range src.Cards {
+		// A carousel's cards go by their message.
+		card := *c
+		card.ID, card.ChatID, card.FromMe, card.Time = model.CardID(m.ID, i), m.ChatID, true, m.Time
+		if data := b.media[c.ChatID+"/"+c.ID]; data != nil {
+			b.media[card.ChatID+"/"+card.ID] = data
+		}
+		m.Cards = append(m.Cards, &card)
+	}
 	cp := m
 	b.emit(model.MessageEvent{Msg: &cp})
 }
@@ -365,6 +375,28 @@ func (b *Backend) SendContacts(chatID string, ids []string) *model.Message {
 		for _, n := range names {
 			x.Contacts = append(x.Contacts, model.ContactCard{Name: n,
 				Phones: []model.ContactPhone{{Number: "+62 812-5550-1234", WAID: "6281255501234"}}})
+		}
+	})
+	return b.copyOf(m)
+}
+
+// SendInteractive implements model.Backend.
+func (b *Backend) SendInteractive(chatID string, d model.InteractiveDraft) *model.Message {
+	m := b.Send(chatID, model.Draft{Text: d.Body})
+	b.update(m, func(x *model.Message) {
+		var p *model.Message
+		if d.Type == model.IxTypeCarousel {
+			p, x.Cards = d.CarouselPreview(x.ID)
+			for _, c := range x.Cards {
+				c.ChatID, c.FromMe, c.Time = x.ChatID, true, x.Time
+			}
+		} else {
+			p = d.Preview(x.ID, x.Time)
+		}
+		x.Kind, x.Media, x.Thumb, x.Text, x.Footer, x.Buttons = p.Kind, p.Media, p.Thumb, p.Text, p.Footer, p.Buttons
+		x.FileName, x.LocationRequest, x.Offer = p.FileName, p.LocationRequest, p.Offer
+		if p.Media == model.MediaDocument {
+			x.FileType = "application/octet-stream"
 		}
 	})
 	return b.copyOf(m)

@@ -4,6 +4,7 @@ import (
 	"net/url"
 	"os/exec"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -40,6 +41,12 @@ func openTarget(target string) bool {
 	if again {
 		return true
 	}
+	return startTarget(target)
+}
+
+// startTarget starts the system's opener for a URL. Tests replace it, so
+// what they click opens nothing.
+var startTarget = func(target string) bool {
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "windows":
@@ -66,6 +73,10 @@ func (u *UI) pressButton(m *model.Message, i int) {
 	u.lastButton.key, u.lastButton.at = key, u.now()
 	b := m.Buttons[i]
 	switch b.Kind {
+	case model.ButtonCall:
+		// A computer has nothing to call with: the number is copied.
+		u.pendingCopy = strings.TrimPrefix(b.Value, "tel:")
+		u.toast("Number copied")
 	case model.ButtonURL:
 		if !openURL(b.Value) {
 			u.toast("Couldn't open the link.")
@@ -75,6 +86,8 @@ func (u *UI) pressButton(m *model.Message, i int) {
 		u.toast("Code copied")
 	case model.ButtonList:
 		u.openListPick(m, i)
+	case model.ButtonPhone:
+		u.toast("This button only works in WhatsApp on your phone.")
 	default:
 		if r := u.backend.PressButton(m, i, ""); r != nil {
 			u.upsertMessage(r)

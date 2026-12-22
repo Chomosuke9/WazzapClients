@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/chomosuke9/wazzapclients/internal/model"
 )
@@ -102,18 +103,21 @@ func TestReadFileRefuses(t *testing.T) {
 // A file that changes after it's picked is no longer the one the user chose.
 func TestReadFileChanged(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "cover.jpg")
-	if err := os.WriteFile(path, []byte("hi"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	other := filepath.Join(dir, "other.jpg")
-	if err := os.WriteFile(other, []byte("hi"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	path, other := filepath.Join(dir, "cover.jpg"), filepath.Join(dir, "other.jpg")
+	at := time.Now().Add(-time.Hour)
 	for name, change := range map[string]func() error{
 		"written":    func() error { return os.WriteFile(path, []byte("secret"), 0o600) },
 		"moved over": func() error { return os.Rename(other, path) },
 	} {
+		// As long and as old as each other: only which file it is differs.
+		for _, p := range []string{path, other} {
+			if err := os.WriteFile(p, []byte("hi"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(p, at, at); err != nil {
+				t.Fatal(err)
+			}
+		}
 		r := newPicker(t, "const f = await ctx.sock.pickFile('x'); await ctx.readFile(f)", path)
 		r.c.Host.(*pickHost).picked = func() {
 			if err := change(); err != nil {

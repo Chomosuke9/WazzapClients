@@ -150,8 +150,13 @@ func (u *UI) viewerMenuItems() []menuItem {
 	if m == nil {
 		return nil
 	}
+	pic := m // a carousel's card is saved by itself
+	save := menuItem{key: "save", ic: icDownload, label: "Save as…", run: func() { u.backend.SaveMedia(pic) }}
+	if m = u.actedOn(m); m == nil {
+		return []menuItem{save}
+	}
 	return []menuItem{
-		{key: "save", ic: icDownload, label: "Save as…", run: func() { u.backend.SaveMedia(m) }},
+		save,
 		{key: "goto", ic: icChats, label: "Go to message", run: func() { u.closeViewer(); u.showMessage(m) }},
 		{key: "delete", ic: icDelete, label: "Delete", run: func() { u.closeViewer(); u.confirmDelete([]*model.Message{m}) }},
 	}
@@ -213,16 +218,21 @@ func (u *UI) layoutViewer(gtx C) {
 		run func()
 	}
 	b := u.backend
+	// A carousel's card is acted on as its message; only saving is its own.
+	pic, lost := m, false
+	if m = u.actedOn(m); m == nil {
+		m, lost = pic, true
+	}
 	tools := []tool{
 		{"zoomout", icZoomOut, !v.zp.zoomed(), func() { v.zp.zoomCenter(v.zp.zoom / 1.5) }},
 		{"zoomin", icZoomIn, v.zp.zoom >= maxZoom, func() { v.zp.zoomCenter(max(1, v.zp.zoom) * 1.5) }},
-		{"goto", icChats, false, func() { u.closeViewer(); u.showMessage(m) }},
-		{"reply", icReply, isChannelID(m.ChatID), func() { u.closeViewer(); u.showMessage(m); u.startReply(m) }},
-		{"star", starIcon(m.Starred), false, func() { b.Star(m, !m.Starred) }},
-		{"pin", pinIcon(m.Pinned), isChannelID(m.ChatID), func() { u.togglePin(m) }},
-		{"react", icEmoji, isChannelID(m.ChatID), func() { u.openPicker(pickReaction, m) }},
-		{"forward", icForward, false, func() { u.openForward([]*model.Message{m}) }},
-		{"save", icDownload, false, func() { b.SaveMedia(m) }},
+		{"goto", icChats, lost, func() { u.closeViewer(); u.showMessage(m) }},
+		{"reply", icReply, lost || isChannelID(m.ChatID), func() { u.closeViewer(); u.showMessage(m); u.startReply(m) }},
+		{"star", starIcon(m.Starred), lost, func() { b.Star(m, !m.Starred) }},
+		{"pin", pinIcon(m.Pinned), lost || isChannelID(m.ChatID), func() { u.togglePin(m) }},
+		{"react", icEmoji, lost || isChannelID(m.ChatID), func() { u.openPicker(pickReaction, m) }},
+		{"forward", icForward, lost, func() { u.openForward([]*model.Message{m}) }},
+		{"save", icDownload, false, func() { b.SaveMedia(pic) }},
 		{"menu", icMenu, false, func() { u.ctx = ctxMenu{kind: ctxViewer, at: u.mouse} }},
 		{"close", icClose, false, func() { u.closeViewer() }},
 	}
@@ -234,8 +244,8 @@ func (u *UI) layoutViewer(gtx C) {
 			t.run()
 		}
 	}
-	if u.btn("vw:play").Clicked(gtx) && v.open && isVideo(m) {
-		u.toggleVideo(gtx, m)
+	if u.btn("vw:play").Clicked(gtx) && v.open && isVideo(pic) {
+		u.toggleVideo(gtx, pic)
 	}
 	if u.btn("vw:prev").Clicked(gtx) {
 		u.showViewerAt(items, idx-1)
@@ -275,7 +285,11 @@ func (u *UI) layoutViewer(gtx C) {
 	}
 
 	// Header: who sent it and when.
-	name, avatarID, group := u.senderLabel(m)
+	from := m
+	if a := u.actedOn(m); a != nil {
+		from = a
+	}
+	name, avatarID, group := u.senderLabel(from)
 	top := pushFx(gtx, e, moveBy(0, -float32(gtx.Dp(12))*(1-e)))
 	func() {
 		t := op.Offset(image.Pt(gtx.Dp(29), 0)).Push(gtx.Ops)

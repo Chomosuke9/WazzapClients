@@ -23,6 +23,41 @@ index 0000000..f200f59
 +		t.Errorf("mediatype %q, want sticker", got)
 +	}
 +}
+diff --git a/business_carousel_test.go b/business_carousel_test.go
+index 0c4882a..828c6ec 100644
+--- a/business_carousel_test.go
++++ b/business_carousel_test.go
+@@ -64,7 +64,7 @@ func TestBusinessCarouselRoundTripAndRelayMetadata(t *testing.T) {
+ 			if getButtonTypeFromMessage(&decoded) != "native_flow" {
+ 				t.Fatal("carousel must request native business metadata")
+ 			}
+-			biz := buildNativeFlowBizNode(&decoded, 1)
++			biz := buildNativeFlowBizNode()
+ 			if biz.GetChildren()[0].GetChildren()[0].Attrs["name"] != "mixed" {
+ 				t.Fatal("carousel requires mixed metadata for card controls")
+ 			}
+diff --git a/business_test.go b/business_test.go
+index 4eabaad..0e1f916 100644
+--- a/business_test.go
++++ b/business_test.go
+@@ -1890,7 +1890,7 @@ func TestNativeButtonsWebConstraintsAndBusinessMetadata(t *testing.T) {
+ 		valid    bool
+ 		flowName string
+ 	}{
+-		{"ten replies", []BusinessNativeFlowButton{reply, reply, reply, reply, reply, reply, reply, reply, reply, reply}, true, "quick_reply"},
++		{"ten replies", []BusinessNativeFlowButton{reply, reply, reply, reply, reply, reply, reply, reply, reply, reply}, true, "mixed"},
+ 		{"eleven replies", []BusinessNativeFlowButton{reply, reply, reply, reply, reply, reply, reply, reply, reply, reply, reply}, false, ""},
+ 		{"three CTA", []BusinessNativeFlowButton{url, copyButton, url}, true, "mixed"},
+ 		{"four CTA", []BusinessNativeFlowButton{url, url, url, url}, false, ""},
+@@ -1908,7 +1908,7 @@ func TestNativeButtonsWebConstraintsAndBusinessMetadata(t *testing.T) {
+ 			if got := getButtonTypeFromMessage(msg); got != "native_flow" {
+ 				t.Fatalf("transport kind=%s", got)
+ 			}
+-			biz := buildNativeFlowBizNode(msg, 1)
++			biz := buildNativeFlowBizNode()
+ 			interactive := biz.GetChildren()[0]
+ 			if interactive.Attrs["type"] != "native_flow" || interactive.GetChildren()[0].Attrs["name"] != tc.flowName {
+ 				t.Fatalf("wrong business metadata: %#v", biz)
 diff --git a/chattheme_patch_test.go b/chattheme_patch_test.go
 new file mode 100644
 index 0000000..494125f
@@ -56,7 +91,7 @@ index 0000000..494125f
 +	}
 +}
 diff --git a/client.go b/client.go
-index 7630e47..31dcb89 100644
+index 7630e47..4b497a0 100644
 --- a/client.go
 +++ b/client.go
 @@ -103,6 +103,8 @@ type Client struct {
@@ -68,7 +103,18 @@ index 7630e47..31dcb89 100644
  
  	isLoggedIn            atomic.Bool
  	paired                atomic.Bool
-@@ -353,7 +355,9 @@ type SocketConfig struct {
+@@ -222,6 +224,10 @@ type Client struct {
+ 	// On a client from NewRemoteSignalClient, msg is always nil: the remote
+ 	// Signal store keeps sent messages and this client never has their content.
+ 	PreRetryCallback func(receipt *events.Receipt, id types.MessageID, retryCount int, msg *waE2E.Message) bool
++	// WazzapClients patch: PatchMessageForDevice, when set, returns what one
++	// device gets of a message sent to a person, or msg itself for no
++	// change. The stanza is msg's. See device_patch.go.
++	PatchMessageForDevice func(id types.MessageID, device types.JID, msg *waE2E.Message) *waE2E.Message
+ 	// Should whatsmeow store recently sent messages in the database so that retry receipts can be accepted
+ 	// even if the process is restarted? If false, only the in-memory cache and GetMessageForRetry will be used.
+ 	UseRetryMessageStore bool
+@@ -353,7 +359,9 @@ type SocketConfig struct {
  	RaceURLs []string
  }
  
@@ -79,7 +125,7 @@ index 7630e47..31dcb89 100644
  
  var sharedHTTPTransport = func() *http.Transport {
  	transport := http.DefaultTransport.(*http.Transport).Clone()
-@@ -1089,6 +1093,11 @@ func (cli *Client) enqueueNode(ctx context.Context, queue chan *waBinary.Node, n
+@@ -1089,6 +1097,11 @@ func (cli *Client) enqueueNode(ctx context.Context, queue chan *waBinary.Node, n
  func (cli *Client) handlerQueueLoop(evtCtx, connCtx context.Context, queue chan *waBinary.Node, closeWait chan struct{}) {
  	ticker := time.NewTicker(30 * time.Second)
  	ticker.Stop()
@@ -91,7 +137,7 @@ index 7630e47..31dcb89 100644
  	cli.Log.Debugf("Starting handler queue loop")
  	defer func() {
  	Loop:
-@@ -1133,6 +1142,7 @@ Loop:
+@@ -1133,6 +1146,7 @@ Loop:
  				select {
  				case <-doneChan:
  					ticker.Stop()
@@ -99,7 +145,7 @@ index 7630e47..31dcb89 100644
  					continue Loop
  				case <-connCtx.Done():
  					ticker.Stop()
-@@ -1145,6 +1155,14 @@ Loop:
+@@ -1145,6 +1159,14 @@ Loop:
  			}
  			cli.Log.Warnf("Continuing handling of %s in background as it's taking too long", node)
  			ticker.Stop()
@@ -114,6 +160,150 @@ index 7630e47..31dcb89 100644
  		case <-connCtx.Done():
  			cli.Log.Debugf("Closing handler queue loop")
  			return
+diff --git a/device_patch.go b/device_patch.go
+new file mode 100644
+index 0000000..5274cd5
+--- /dev/null
++++ b/device_patch.go
+@@ -0,0 +1,32 @@
++package whatsmeow
++
++import (
++	"github.com/polymorfa/hypermeow/proto/waE2E"
++	"github.com/polymorfa/hypermeow/types"
++)
++
++// WazzapClients patch: devicePlaintexts returns what each device of a
++// message to a person gets when PatchMessageForDevice changes it: the
++// plaintext, and the one for your own devices. Phones and linked devices
++// show a copy-code button in different messages, so each kind gets its own
++// under one stanza. Nil when nothing can change, and nils for a device
++// that gets the message as it is.
++func (cli *Client) devicePlaintexts(to types.JID, id types.MessageID, message *waE2E.Message) func(types.JID) ([]byte, []byte) {
++	patch := cli.PatchMessageForDevice
++	if patch == nil || message == nil || to == types.MuseJID ||
++		(to.Server != types.DefaultUserServer && to.Server != types.HiddenUserServer) {
++		return nil
++	}
++	return func(device types.JID) ([]byte, []byte) {
++		patched := patch(id, device, message)
++		if patched == nil || patched == message {
++			return nil, nil
++		}
++		plaintext, dsm, err := marshalMessage(to, patched)
++		if err != nil {
++			cli.Log.Warnf("Failed to marshal %s for %s, sending it as it is: %v", id, device, err)
++			return nil, nil
++		}
++		return plaintext, dsm
++	}
++}
+diff --git a/device_patch_test.go b/device_patch_test.go
+new file mode 100644
+index 0000000..a8e1458
+--- /dev/null
++++ b/device_patch_test.go
+@@ -0,0 +1,45 @@
++package whatsmeow
++
++import (
++	"testing"
++
++	"google.golang.org/protobuf/proto"
++
++	"github.com/polymorfa/hypermeow/proto/waE2E"
++	"github.com/polymorfa/hypermeow/types"
++)
++
++// WazzapClients patch: each device gets its own form of a message to a
++// person, yours in a device sent message; groups and unchanged ones none.
++func TestDevicePlaintexts(t *testing.T) {
++	msg := &waE2E.Message{Conversation: proto.String("linked")}
++	cli := &Client{}
++	to := types.NewJID("1", types.HiddenUserServer)
++	if cli.devicePlaintexts(to, "A", msg) != nil {
++		t.Fatal("no hook, but plaintexts of its own")
++	}
++	cli.PatchMessageForDevice = func(_ types.MessageID, d types.JID, m *waE2E.Message) *waE2E.Message {
++		if d.Device == 0 {
++			return &waE2E.Message{Conversation: proto.String("phone")}
++		}
++		return m
++	}
++	if cli.devicePlaintexts(types.NewJID("1", types.GroupServer), "A", msg) != nil {
++		t.Fatal("a group's message was patched")
++	}
++	get := cli.devicePlaintexts(to, "A", msg)
++	linked := to
++	linked.Device = 3
++	if p, d := get(linked); p != nil || d != nil {
++		t.Fatal("an unchanged message has a plaintext of its own")
++	}
++	p, d := get(to)
++	var a, b waE2E.Message
++	if proto.Unmarshal(p, &a) != nil || a.GetConversation() != "phone" {
++		t.Fatalf("phone got %q", a.GetConversation())
++	}
++	if proto.Unmarshal(d, &b) != nil || b.GetDeviceSentMessage().GetMessage().GetConversation() != "phone" ||
++		b.GetDeviceSentMessage().GetDestinationJID() != to.String() {
++		t.Fatalf("own phone got %v", &b)
++	}
++}
+diff --git a/disappearing_patch.go b/disappearing_patch.go
+new file mode 100644
+index 0000000..6365168
+--- /dev/null
++++ b/disappearing_patch.go
+@@ -0,0 +1,49 @@
++// WazzapClients patch: read a user's default disappearing-messages timer.
++
++package whatsmeow
++
++import (
++	"context"
++	"time"
++
++	waBinary "github.com/polymorfa/hypermeow/binary"
++	"github.com/polymorfa/hypermeow/types"
++)
++
++// DisappearingMode is a user's default disappearing-messages timer as
++// usync's disappearing_mode reports it.
++type DisappearingMode struct {
++	// Duration is the timer; zero means off.
++	Duration time.Duration
++	// Set is when it was last changed, zero when not given.
++	Set time.Time
++}
++
++// GetDisappearingModes asks the server for the users' default
++// disappearing-messages timers (WhatsApp Web reads your own this way, for
++// Settings > Privacy > Default message timer). A user the answer doesn't
++// cover is left out of the map.
++func (cli *Client) GetDisappearingModes(ctx context.Context, jids []types.JID) (map[types.JID]DisappearingMode, error) {
++	list, err := cli.usync(ctx, jids, "query", "interactive", []waBinary.Node{{Tag: "disappearing_mode"}})
++	if err != nil {
++		return nil, err
++	}
++	out := make(map[types.JID]DisappearingMode, len(jids))
++	for _, child := range list.GetChildren() {
++		jid, ok := child.Attrs["jid"].(types.JID)
++		if child.Tag != "user" || !ok {
++			continue
++		}
++		dm, ok := child.GetOptionalChildByTag("disappearing_mode")
++		if !ok {
++			continue
++		}
++		ag := dm.AttrGetter()
++		mode := DisappearingMode{Duration: time.Duration(ag.OptionalInt("duration")) * time.Second}
++		if t := ag.OptionalUnixTime("t"); !t.IsZero() {
++			mode.Set = t
++		}
++		out[jid.ToNonAD()] = mode
++	}
++	return out, nil
++}
 diff --git a/download.go b/download.go
 index 3a78292..487ad0c 100644
 --- a/download.go
@@ -250,6 +440,71 @@ index 971974d..d17fef8 100644
  	info, err := cli.parseMessageInfo(node)
  	if err != nil {
  		cli.Log.Warnf("Failed to parse message: %v", err)
+diff --git a/messaging_test.go b/messaging_test.go
+index 8a0fe82..f0da110 100644
+--- a/messaging_test.go
++++ b/messaging_test.go
+@@ -292,16 +292,16 @@ func TestInteractiveNativeFlowsRequestNamedBusinessMetadata(t *testing.T) {
+ 			if got := getButtonTypeFromMessage(msg); got != "native_flow" {
+ 				t.Fatalf("button type = %q", got)
+ 			}
+-			biz := buildNativeFlowBizNode(msg, 1_700_000_000)
+-			if biz.Tag != "biz" || biz.Attrs["actual_actors"] != "2" || biz.Attrs["host_storage"] != "2" || biz.Attrs["privacy_mode_ts"] != "1700000000" {
++			biz := buildNativeFlowBizNode()
++			if biz.Tag != "biz" || len(biz.Attrs) != 0 {
+ 				t.Fatalf("unexpected biz attrs: %#v", biz)
+ 			}
+ 			children, ok := biz.Content.([]waBinary.Node)
+-			if !ok || len(children) != 2 || children[0].Tag != "interactive" {
++			if !ok || len(children) != 1 || children[0].Tag != "interactive" {
+ 				t.Fatalf("unexpected biz children: %#v", biz.Content)
+ 			}
+ 			flowChildren := children[0].Content.([]waBinary.Node)
+-			if flowChildren[0].Tag != "native_flow" || flowChildren[0].Attrs["name"] != name || flowChildren[0].Attrs["v"] != "9" {
++			if flowChildren[0].Tag != "native_flow" || flowChildren[0].Attrs["name"] != "mixed" || flowChildren[0].Attrs["v"] != "9" {
+ 				t.Fatalf("unexpected native-flow metadata: %#v", flowChildren[0])
+ 			}
+ 		})
+@@ -317,7 +317,10 @@ func TestHeterogeneousNativeFlowsRequestMixedBusinessMetadata(t *testing.T) {
+ 			},
+ 		}},
+ 	}}
+-	biz := buildNativeFlowBizNode(msg, 1_700_000_000)
++	if got := getButtonTypeFromMessage(msg); got != "native_flow" {
++		t.Fatalf("button type = %q", got)
++	}
++	biz := buildNativeFlowBizNode()
+ 	flow := biz.Content.([]waBinary.Node)[0].Content.([]waBinary.Node)[0]
+ 	if flow.Attrs["name"] != "mixed" {
+ 		t.Fatalf("native-flow name = %q", flow.Attrs["name"])
+@@ -335,15 +338,16 @@ func TestNativeFlowBusinessMetadataUnwrapsMessages(t *testing.T) {
+ 		"view once v2":           {ViewOnceMessageV2: &waE2E.FutureProofMessage{Message: inner}},
+ 		"view once v2 extension": {ViewOnceMessageV2Extension: &waE2E.FutureProofMessage{Message: inner}},
+ 		"ephemeral":              {EphemeralMessage: &waE2E.FutureProofMessage{Message: inner}},
++		"document with caption":  {DocumentWithCaptionMessage: &waE2E.FutureProofMessage{Message: inner}},
+ 	}
+ 	for name, message := range wrappers {
+ 		t.Run(name, func(t *testing.T) {
+ 			if got := getButtonTypeFromMessage(message); got != "native_flow" {
+ 				t.Fatalf("button type = %q", got)
+ 			}
+-			biz := buildNativeFlowBizNode(message, 1_700_000_000)
++			biz := buildNativeFlowBizNode()
+ 			flow := biz.Content.([]waBinary.Node)[0].Content.([]waBinary.Node)[0]
+-			if flow.Attrs["name"] != "galaxy_message" {
++			if flow.Attrs["name"] != "mixed" {
+ 				t.Fatalf("native-flow name = %q", flow.Attrs["name"])
+ 			}
+ 		})
+@@ -355,7 +359,7 @@ func TestListBusinessMetadataUnwrapsViewOnceV2Extension(t *testing.T) {
+ 		ListMessage: &waE2E.ListMessage{ListType: waE2E.ListMessage_SINGLE_SELECT.Enum()},
+ 	}}}
+ 	attrs := getButtonAttributes(msg)
+-	if attrs["v"] != "2" || attrs["type"] != "single_select" {
++	if attrs["v"] != "2" || attrs["type"] != "product_list" {
+ 		t.Fatalf("unexpected list metadata: %#v", attrs)
+ 	}
+ }
 diff --git a/msgsecret.go b/msgsecret.go
 index 131e7f3..eece45a 100644
 --- a/msgsecret.go
@@ -616,8 +871,40 @@ index 0000000..2081444
 +		t.Errorf("asked for %d more", <-asked)
 +	}
 +}
+diff --git a/retry.go b/retry.go
+index f4838ea..e6aaf0e 100644
+--- a/retry.go
++++ b/retry.go
+@@ -296,6 +296,13 @@ func (cli *Client) handleRetryReceipt(ctx context.Context, receipt *events.Recei
+ 		return nil
+ 	}
+ 
++	// WazzapClients patch: the device gets again what it got at first
++	// (device_patch.go), beside the stanza of the message itself.
++	sentMsg := msg.wa
++	if msg.wa != nil && !receipt.IsGroup && cli.PatchMessageForDevice != nil {
++		msg.wa = cli.PatchMessageForDevice(messageID, receipt.Sender, msg.wa)
++	}
++
+ 	var fbSKDM *waMsgTransport.MessageTransport_Protocol_Ancillary_SenderKeyDistributionMessage
+ 	var fbDSM *waMsgTransport.MessageTransport_Protocol_Integral_DeviceSentMessage
+ 	if receipt.IsGroup {
+@@ -446,8 +453,12 @@ func (cli *Client) handleRetryReceipt(ctx context.Context, receipt *events.Recei
+ 	}
+ 	var content []waBinary.Node
+ 	if msg.wa != nil {
++		stanzaMsg := msg.wa
++		if getButtonTypeFromMessage(sentMsg) != "" {
++			stanzaMsg = sentMsg
++		}
+ 		content = cli.getMessageContent(
+-			*encrypted, msg.wa, attrs, includeDeviceIdentity, nodeExtraParams{},
++			*encrypted, stanzaMsg, attrs, includeDeviceIdentity, nodeExtraParams{},
+ 		)
+ 	} else {
+ 		content = []waBinary.Node{
 diff --git a/send.go b/send.go
-index 5fb006b..99febc7 100644
+index 5fb006b..1f730ec 100644
 --- a/send.go
 +++ b/send.go
 @@ -174,6 +174,21 @@ type SendRequestExtra struct {
@@ -790,7 +1077,88 @@ index 5fb006b..99febc7 100644
  	default:
  		return ""
  	}
-@@ -1156,6 +1247,12 @@ const RemoveReactionText = ""
+@@ -1072,6 +1163,9 @@ func getButtonTypeFromMessage(msg *waE2E.Message) string {
+ 		return getButtonTypeFromMessage(msg.ViewOnceMessageV2Extension.Message)
+ 	case msg.EphemeralMessage != nil:
+ 		return getButtonTypeFromMessage(msg.EphemeralMessage.Message)
++	// WazzapClients patch: a copy button's message can come in this envelope.
++	case msg.GetDocumentWithCaptionMessage().GetMessage() != nil:
++		return getButtonTypeFromMessage(msg.DocumentWithCaptionMessage.Message)
+ 	case msg.TemplateMessage != nil && msg.TemplateMessage.GetHydratedTemplate() != nil:
+ 		return "template"
+ 	case msg.ButtonsMessage != nil:
+@@ -1087,46 +1181,19 @@ func getButtonTypeFromMessage(msg *waE2E.Message) string {
+ 	}
+ }
+ 
+-func buildNativeFlowBizNode(msg *waE2E.Message, nowUnix int64) waBinary.Node {
+-	name := "mixed"
+-	for msg != nil {
+-		switch {
+-		case msg.ViewOnceMessage != nil:
+-			msg = msg.ViewOnceMessage.Message
+-		case msg.ViewOnceMessageV2 != nil:
+-			msg = msg.ViewOnceMessageV2.Message
+-		case msg.ViewOnceMessageV2Extension != nil:
+-			msg = msg.ViewOnceMessageV2Extension.Message
+-		case msg.EphemeralMessage != nil:
+-			msg = msg.EphemeralMessage.Message
+-		default:
+-			goto unwrapped
+-		}
+-	}
+-unwrapped:
+-	if interactive := msg.GetInteractiveMessage(); interactive != nil {
+-		if buttons := interactive.GetNativeFlowMessage().GetButtons(); len(buttons) > 0 && buttons[0].GetName() != "" {
+-			candidate := buttons[0].GetName()
+-			name = candidate
+-			for _, button := range buttons[1:] {
+-				if button.GetName() != candidate {
+-					name = "mixed"
+-					break
+-				}
+-			}
+-		}
+-	}
++// WazzapClients patch: buildNativeFlowBizNode names every set of buttons
++// "mixed", which WhatsApp Web and the server take for any, and leaves out
++// the hosting attributes (actual_actors, host_storage, privacy_mode_ts) and
++// quality_control: with them recipients are told that a business hosted by
++// Meta sent it. As Baileys does (getBizNodeForMessage).
++func buildNativeFlowBizNode() waBinary.Node {
+ 	return waBinary.Node{
+ 		Tag: "biz",
+-		Attrs: waBinary.Attrs{
+-			"actual_actors":   "2",
+-			"host_storage":    "2",
+-			"privacy_mode_ts": strconv.FormatInt(nowUnix, 10),
+-		},
+-		Content: []waBinary.Node{
+-			{Tag: "interactive", Attrs: waBinary.Attrs{"type": "native_flow", "v": "1"}, Content: []waBinary.Node{{Tag: "native_flow", Attrs: waBinary.Attrs{"name": name, "v": "9"}}}},
+-			{Tag: "quality_control", Attrs: waBinary.Attrs{"source_type": "third_party"}},
+-		},
++		Content: []waBinary.Node{{
++			Tag:     "interactive",
++			Attrs:   waBinary.Attrs{"type": "native_flow", "v": "1"},
++			Content: []waBinary.Node{{Tag: "native_flow", Attrs: waBinary.Attrs{"name": "mixed", "v": "9"}}},
++		}},
+ 	}
+ }
+ 
+@@ -1144,8 +1211,10 @@ func getButtonAttributes(msg *waE2E.Message) waBinary.Attrs {
+ 		return waBinary.Attrs{}
+ 	case msg.ListMessage != nil:
+ 		return waBinary.Attrs{
+-			"v":    "2",
+-			"type": strings.ToLower(waE2E.ListMessage_ListType_name[int32(msg.ListMessage.GetListType())]),
++			"v": "2",
++			// WazzapClients patch: every list is a product_list here. The
++			// server doesn't deliver one marked single_select.
++			"type": "product_list",
+ 		}
+ 	default:
+ 		return waBinary.Attrs{}
+@@ -1156,6 +1225,12 @@ const RemoveReactionText = ""
  
  func getEditAttribute(msg *waE2E.Message) types.EditAttribute {
  	switch {
@@ -803,7 +1171,7 @@ index 5fb006b..99febc7 100644
  	case msg.EditedMessage != nil && msg.EditedMessage.Message != nil:
  		return getEditAttribute(msg.EditedMessage.Message)
  	case msg.ProtocolMessage != nil && msg.ProtocolMessage.GetKey() != nil:
-@@ -1170,6 +1267,10 @@ func getEditAttribute(msg *waE2E.Message) types.EditAttribute {
+@@ -1170,6 +1245,10 @@ func getEditAttribute(msg *waE2E.Message) types.EditAttribute {
  			if msg.ProtocolMessage.EditedMessage != nil {
  				return types.EditAttributeMessageEdit
  			}
@@ -814,7 +1182,7 @@ index 5fb006b..99febc7 100644
  		}
  	case msg.ReactionMessage != nil && msg.ReactionMessage.GetText() == RemoveReactionText:
  		return types.EditAttributeSenderRevoke
-@@ -1254,12 +1355,16 @@ func (cli *Client) getMessageContent(
+@@ -1254,12 +1333,16 @@ func (cli *Client) getMessageContent(
  		if message.PollUpdateMessage != nil {
  			pollType = "vote"
  		}
@@ -837,6 +1205,62 @@ index 5fb006b..99febc7 100644
  	}
  
  	if extraParams.botNode != nil {
+@@ -1279,7 +1362,7 @@ func (cli *Client) getMessageContent(
+ 			// and WhatsApp Web never sends one from a Linked Device.
+ 			content = append(content, waBinary.Node{Tag: "biz"})
+ 		} else if buttonType == "native_flow" {
+-			content = append(content, buildNativeFlowBizNode(message, time.Now().Unix()))
++			content = append(content, buildNativeFlowBizNode())
+ 		} else {
+ 			content = append(content, waBinary.Node{
+ 				Tag: "biz",
+@@ -1343,8 +1426,8 @@ func (cli *Client) prepareMessageNode(
+ 	}
+ 
+ 	start = time.Now()
+-	participantNodes, includeIdentity, err := cli.encryptMessageForDevices(
+-		ctx, allDevices, id, plaintext, dsmPlaintext, encAttrs,
++	participantNodes, includeIdentity, err := cli.encryptMessageForDevicesOr(
++		ctx, allDevices, id, plaintext, dsmPlaintext, encAttrs, cli.devicePlaintexts(to, id, message),
+ 	)
+ 	timings.PeerEncrypt = time.Since(start)
+ 	if err != nil {
+@@ -1407,6 +1490,20 @@ func (cli *Client) encryptMessageForDevices(
+ 	id string,
+ 	msgPlaintext, dsmPlaintext []byte,
+ 	encAttrs waBinary.Attrs,
++) ([]waBinary.Node, bool, error) {
++	return cli.encryptMessageForDevicesOr(ctx, allDevices, id, msgPlaintext, dsmPlaintext, encAttrs, nil)
++}
++
++// WazzapClients patch: encryptMessageForDevicesOr is encryptMessageForDevices
++// that encrypts perDevice's plaintexts instead for the devices it has one
++// for (see device_patch.go).
++func (cli *Client) encryptMessageForDevicesOr(
++	ctx context.Context,
++	allDevices []types.JID,
++	id string,
++	msgPlaintext, dsmPlaintext []byte,
++	encAttrs waBinary.Attrs,
++	perDevice func(device types.JID) (plaintext, dsmPlaintext []byte),
+ ) ([]waBinary.Node, bool, error) {
+ 	ownJID := cli.getOwnID()
+ 	ownLID := cli.getOwnLID()
+@@ -1467,6 +1564,14 @@ func (cli *Client) encryptMessageForDevices(
+ 		if (jid.User == ownJID.User || jid.User == ownLID.User) && dsmPlaintext != nil {
+ 			plaintext = dsmPlaintext
+ 		}
++		if perDevice != nil {
++			if other, otherDSM := perDevice(jid); other != nil {
++				plaintext = other
++				if (jid.User == ownJID.User || jid.User == ownLID.User) && otherDSM != nil {
++					plaintext = otherDSM
++				}
++			}
++		}
+ 		encrypted, isPreKey, err := cli.encryptMessageForDeviceAndWrap(
+ 			ctx, plaintext, jid, encryptionIdentities[jid], bundles[jid], encAttrs, existingSessions,
+ 		)
 diff --git a/status_patch.go b/status_patch.go
 new file mode 100644
 index 0000000..025ea64
@@ -1052,57 +1476,3 @@ index adf3aa9..9bbf3df 100644
  func (cli *Client) UploadSticker(ctx context.Context, plaintext []byte) (UploadResponse, error) {
  	return cli.upload(ctx, plaintext, MediaImage, "sticker", nil)
  }
-diff --git a/disappearing_patch.go b/disappearing_patch.go
-new file mode 100644
---- /dev/null
-+++ b/disappearing_patch.go
-@@ -0,0 +1,49 @@
-+// WazzapClients patch: read a user's default disappearing-messages timer.
-+
-+package whatsmeow
-+
-+import (
-+	"context"
-+	"time"
-+
-+	waBinary "github.com/polymorfa/hypermeow/binary"
-+	"github.com/polymorfa/hypermeow/types"
-+)
-+
-+// DisappearingMode is a user's default disappearing-messages timer as
-+// usync's disappearing_mode reports it.
-+type DisappearingMode struct {
-+	// Duration is the timer; zero means off.
-+	Duration time.Duration
-+	// Set is when it was last changed, zero when not given.
-+	Set time.Time
-+}
-+
-+// GetDisappearingModes asks the server for the users' default
-+// disappearing-messages timers (WhatsApp Web reads your own this way, for
-+// Settings > Privacy > Default message timer). A user the answer doesn't
-+// cover is left out of the map.
-+func (cli *Client) GetDisappearingModes(ctx context.Context, jids []types.JID) (map[types.JID]DisappearingMode, error) {
-+	list, err := cli.usync(ctx, jids, "query", "interactive", []waBinary.Node{{Tag: "disappearing_mode"}})
-+	if err != nil {
-+		return nil, err
-+	}
-+	out := make(map[types.JID]DisappearingMode, len(jids))
-+	for _, child := range list.GetChildren() {
-+		jid, ok := child.Attrs["jid"].(types.JID)
-+		if child.Tag != "user" || !ok {
-+			continue
-+		}
-+		dm, ok := child.GetOptionalChildByTag("disappearing_mode")
-+		if !ok {
-+			continue
-+		}
-+		ag := dm.AttrGetter()
-+		mode := DisappearingMode{Duration: time.Duration(ag.OptionalInt("duration")) * time.Second}
-+		if t := ag.OptionalUnixTime("t"); !t.IsZero() {
-+			mode.Set = t
-+		}
-+		out[jid.ToNonAD()] = mode
-+	}
-+	return out, nil
-+}

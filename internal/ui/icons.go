@@ -111,6 +111,7 @@ var (
 	icReply         = icon.Reply
 	icReplyPrivate  = icon.ThreeP
 	icCopy          = icon.ContentCopy
+	icOffer         = icon.Sell // an offer's card
 	icOpenInNew     = icon.OpenInNew
 	icUnsupported   = icon.DisabledByDefaultFill
 	icForward       = icon.Forward

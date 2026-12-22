@@ -231,3 +231,90 @@ func testMessagePaging(t *testing.T, async bool) {
 		t.Fatalf("after sending: last %s, newerMore %v", last.ID, u.conv.newerMore)
 	}
 }
+
+// TestJumpSettles jumps to the middle of a long chat and checks that the
+// pages around it load and then stop. With few messages kept loaded, or
+// many of them in one row, each page used to drop what the other end was
+// about to load, over and over, and the scrollbar kept moving up and down.
+func TestJumpSettles(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		loaded int
+		album  int // pictures in a row of the chat, 0 for text
+		gap    int // messages between the breaks that end a run of photos, 0 for none
+	}{{"200 kept", 200, 0, 0}, {"400 kept", 400, 0, 0}, {"albums", 400, 10, 0}, {"photos", 400, 0, 50}} {
+		t.Run(tc.name, func(t *testing.T) {
+			const n = 3000
+			b := &longChat{Backend: mock.New(), id: "rina"}
+			start := testNow().Add(-n * time.Minute)
+			for i := range n {
+				m := &model.Message{ID: fmt.Sprintf("long-%d", i), ChatID: b.id, FromMe: i%3 == 0,
+					Text: fmt.Sprintf("message %d", i), Time: start.Add(time.Duration(i) * time.Minute)}
+				if tc.album > 0 {
+					m.FromMe, m.Text, m.Kind, m.Media, m.Album = false, "", model.KindImage, model.MediaImage, fmt.Sprintf("album-%d", i/tc.album)
+				}
+				if tc.gap > 0 { // photos in a row show as one grid (autoAlbums)
+					m.FromMe, m.Text, m.Kind, m.Media = false, "", model.KindImage, model.MediaImage
+					m.Time = start.Add(time.Duration(i)*time.Minute - time.Duration((n-i)/tc.gap)*10*time.Minute)
+				}
+				b.msgs = append(b.msgs, m)
+			}
+			u := New(asyncChat{b})
+			u.Start(func() {})
+			u.SelectID(b.id)
+			old := perf.loadedMsgs
+			perf.loadedMsgs = tc.loaded
+			defer func() { perf.loadedMsgs = old }()
+			now := testNow()
+			var ops op.Ops
+			var r input.Router
+			frame := func() {
+				ops.Reset()
+				u.Layout(layout.Context{Ops: &ops, Now: now, Source: r.Source(), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1},
+					Constraints: layout.Exact(image.Pt(1100, 700))})
+				r.Frame(&ops)
+				now = now.Add(16 * time.Millisecond)
+				if p := u.conv.page; p != nil {
+					<-p.done
+				}
+			}
+			for range 10 {
+				frame()
+			}
+			u.jumpTo("long-1500")
+			for range 100 {
+				frame()
+			}
+			ver, top := u.msgsVer, u.bar(&u.conv.list).top
+			for range 60 {
+				frame()
+				if got := u.bar(&u.conv.list).top; got != top {
+					t.Fatalf("the thumb still moves: %d, then %d", top, got)
+				}
+			}
+			if u.msgsVer != ver {
+				t.Fatalf("%d more pages loaded with nothing scrolling", u.msgsVer-ver)
+			}
+			if u.conv.flash != "long-1500" {
+				t.Fatalf("jumped to %q", u.conv.flash)
+			}
+			// Few rows hold them all, but memory goes by the messages.
+			if most := tc.loaded + messagePage; len(u.msgs) > most {
+				t.Fatalf("%d messages stay loaded, want at most %d", len(u.msgs), most)
+			}
+			// Nor on the way to the start of the chat, which can be reached.
+			for i := 0; u.conv.olderMore; i++ {
+				if i == 1000 {
+					t.Fatalf("stuck at %s", u.msgs[0].ID)
+				}
+				pos := &u.conv.list.Position
+				pos.First, pos.Offset, pos.BeforeEnd = 0, 0, true
+				frame()
+				if len(u.msgs) > tc.loaded+2*messagePage {
+					t.Fatalf("%d messages loaded on the way up", len(u.msgs))
+				}
+			}
+			t.Logf("%d messages, %d rows loaded", len(u.msgs), len(u.rows(u.selected)))
+		})
+	}
+}
