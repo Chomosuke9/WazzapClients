@@ -9,8 +9,9 @@ import (
 // WhatsApp made interactive messages for businesses, and each of its apps
 // shows other ones: what a draft's recipients see depends on the app they
 // read it on. Reach says which, as Baileys' documentation found by trying
-// them (https://baileys.wiki/messaging/interactive-messages); the builder
-// shows it before anything is sent. A message its app doesn't show is
+// them (https://baileys.wiki/messaging/interactive-messages) and as
+// messages sent to an iPhone, an Android phone and WhatsApp Web showed
+// (docs/interactive-builder.md, Tried on the apps); the builder shows it before anything is sent. A message its app doesn't show is
 // still delivered, so nothing says so afterwards.
 
 // IxApp is one of WhatsApp's apps.
@@ -156,6 +157,9 @@ func TypeReach(t IxType) IxReach {
 	switch t {
 	case IxTypeCarousel:
 		r.limit(IxHidden, "WhatsApp for Mac shows “This message can't be displayed here” instead of a carousel.", IxMac)
+	case IxTypeLocation:
+		r.limit(IxHidden, "WhatsApp Web doesn't show a location request. Phones do.", IxWeb)
+		r.limit(IxUnsure, "", IxBusiness, IxMac)
 	case IxTypeTemplate:
 		r.limit(IxHidden, "No app shows a template from this account: WhatsApp's server takes them only from the official Business API. "+
 			"It's sent, but recipients see nothing. Use Buttons instead.", ixAllApps...)
@@ -170,21 +174,22 @@ func (d *InteractiveDraft) ButtonReach(b IxButton, group bool) IxReach {
 	case IxCopy:
 		switch {
 		case d.Type == IxTypeCarousel, d.Type == IxTypeTemplate:
+		case d.CopyForMac && (d.Header.media() || d.Header.Kind == IxHeaderLocation):
+			// It goes in an envelope (wa's forPhone).
+			r.limit(IxHidden, "In the form WhatsApp for Mac shows, WhatsApp Web can't load a message with a header like this one's.", IxWeb)
 		case d.CopyForMac:
-			r.limit(IxHidden, "In the form WhatsApp for Mac shows, WhatsApp Web shows no copy button.", IxWeb)
+			r.limit(IxDegraded, "In the form WhatsApp for Mac shows, WhatsApp Web shows the message without its copy button. Put the code in the text too.", IxWeb)
 		case group:
-			r.limit(IxHidden, "In a group, iPhones and WhatsApp for Mac hide the copy button. Put the code in the text too, or choose “Phones & Mac”.", IxIPhone, IxMac)
-			r.limit(IxUnsure, "", IxAndroid)
+			r.limit(IxHidden, "In a group, iPhones hide the whole message, whatever else is in it, and WhatsApp for Mac hides the copy button. Choose “Phones & Mac” to reach them.", IxIPhone, IxMac)
 		default:
 			r.limit(IxHidden, "WhatsApp for Mac hides the copy button. Put the code in the text too, or choose “Phones & Mac”.", IxMac)
 		}
 	case IxSingleSelect:
-		r.limit(IxDegraded, "WhatsApp Web says to open the phone for a list button, and iPhones hide it. The List type shows everywhere.", IxWeb)
-		r.limit(IxHidden, "", IxIPhone)
-		r.limit(IxUnsure, "", IxAndroid, IxBusiness, IxMac)
+		r.limit(IxHidden, "WhatsApp Web and iPhones don't show a message with a list button, whatever else is in it. The List type shows everywhere.", IxWeb, IxIPhone)
+		r.limit(IxUnsure, "", IxBusiness, IxMac)
 	case IxSendLocation:
-		r.limit(IxDegraded, "Phones hide a location button, and WhatsApp Web says to open the phone. Use the Ask location type instead.", IxWeb)
-		r.limit(IxHidden, "", IxAndroid, IxIPhone)
+		r.limit(IxHidden, "Phones and WhatsApp Web don't show a message with a location button, whatever else is in it. Use the Ask location type, which phones show.",
+			IxWeb, IxAndroid, IxIPhone)
 		r.limit(IxUnsure, "", IxBusiness, IxMac)
 	case IxNative:
 		r = flowReach(b.Name())
