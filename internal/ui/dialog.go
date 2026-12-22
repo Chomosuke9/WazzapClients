@@ -27,24 +27,25 @@ const (
 	dialogConfirm
 	dialogForward
 	dialogPoll
-	dialogInvite     // a group's invite link (invite.go)
-	dialogTheme      // every chat's theme (chattheme.go); title is lookAll
-	dialogEdits      // an edited message's earlier texts (edit.go)
-	dialogPayload    // a message's payload (/catch, snippets.go)
-	dialogList       // a bot's list of choices (listpick.go)
-	dialogEvent      // the attach menu's Create event (eventnew.go)
-	dialogAppLock    // App lock's password and auto-lock (applock.go)
-	dialogPack       // a sticker pack (stickerpack.go)
-	dialogMyPacks    // Your stickers: the packs added to the picker (stickermanage.go)
-	dialogSchedule   // Schedule message (scheduled.go)
-	dialogTranscript // why a voice message has no transcript (transcripts.go)
-	dialogShortcuts  // Keyboard shortcuts (settingsdetail.go)
-	dialogSync       // the history sync's progress (syncprogress.go)
-	dialogLockCode   // Chat lock's secret code (chatlock.go)
-	dialogPollOption // adding an option to a poll (polladd.go)
-	dialogTranslate  // a chat's translations: its language, automatically (translations.go)
-	dialogMemberTag  // your member tag in a group (membertag.go)
-	dialogEditMsg    // Edit message, over the chat (editmodal.go)
+	dialogInvite      // a group's invite link (invite.go)
+	dialogTheme       // every chat's theme (chattheme.go); title is lookAll
+	dialogEdits       // an edited message's earlier texts (edit.go)
+	dialogPayload     // a message's payload (/catch, snippets.go)
+	dialogList        // a bot's list of choices (listpick.go)
+	dialogEvent       // the attach menu's Create event (eventnew.go)
+	dialogAppLock     // App lock's password and auto-lock (applock.go)
+	dialogPack        // a sticker pack (stickerpack.go)
+	dialogMyPacks     // Your stickers: the packs added to the picker (stickermanage.go)
+	dialogSchedule    // Schedule message (scheduled.go)
+	dialogTranscript  // why a voice message has no transcript (transcripts.go)
+	dialogShortcuts   // Keyboard shortcuts (settingsdetail.go)
+	dialogSync        // the history sync's progress (syncprogress.go)
+	dialogLockCode    // Chat lock's secret code (chatlock.go)
+	dialogPollOption  // adding an option to a poll (polladd.go)
+	dialogTranslate   // a chat's translations: its language, automatically (translations.go)
+	dialogMemberTag   // your member tag in a group (membertag.go)
+	dialogEditMsg     // Edit message, over the chat (editmodal.go)
+	dialogInteractive // the attach menu's Interactive message (interactivenew.go)
 )
 
 type dialogButton struct {
@@ -150,6 +151,7 @@ type dialogState struct {
 	pack     packView
 	myPacks  myPacks
 	event    newEventState
+	ix       ixState
 	invite   inviteState
 
 	// viewOnce marks a confirm dialog that shows a view once text
@@ -313,6 +315,8 @@ func (u *UI) layoutDialog(gtx C) {
 		panel = record(gtx, u.memberTagPanel)
 	case dialogEditMsg:
 		panel = record(gtx, u.editMsgPanel)
+	case dialogInteractive:
+		panel = record(gtx, u.interactivePanel)
 	}
 	x, y := (sz.X-panel.size.X)/2, (sz.Y-panel.size.Y)/2
 	if d.kind == dialogMemberTag && u.conv.paneW > 0 && u.conv.paneW <= sz.X {

@@ -3,6 +3,7 @@ package wa
 import (
 	"encoding/json"
 	"strings"
+	"time"
 
 	"github.com/polymorfa/hypermeow/proto/waE2E"
 	"github.com/polymorfa/hypermeow/types"
@@ -13,7 +14,8 @@ import (
 )
 
 // Business and bot messages come with buttons. Only quick replies, lists,
-// links and copy-code buttons are supported; other buttons are left out.
+// links, calls and copy-code buttons work here; the native flows that only a
+// phone runs show, and say so when they're pressed.
 
 // Where a button came from decides how pressing it is answered.
 const (
@@ -27,6 +29,7 @@ const (
 type buttonsInfo struct {
 	Footer  string
 	Buttons []storedButton
+	Offer   *model.Offer
 }
 
 // storedButton is a button and where it came from, to answer it.
@@ -36,7 +39,9 @@ type storedButton struct {
 	Index  int
 }
 
-func (bi *buttonsInfo) empty() bool { return bi == nil || (bi.Footer == "" && len(bi.Buttons) == 0) }
+func (bi *buttonsInfo) empty() bool {
+	return bi == nil || bi.Footer == "" && len(bi.Buttons) == 0 && bi.Offer == nil
+}
 
 func (bi *buttonsInfo) add(src string, i int, b model.Button) {
 	if b.Label == "" && b.Kind == model.ButtonCopy {
@@ -60,7 +65,7 @@ func (bi *buttonsInfo) apply(m *model.Message) {
 	if bi == nil {
 		return
 	}
-	m.Footer = bi.Footer
+	m.Footer, m.Offer = bi.Footer, bi.Offer
 	m.Buttons = nil
 	for _, b := range bi.Buttons {
 		m.Buttons = append(m.Buttons, b.Button)
@@ -142,6 +147,9 @@ func describeTemplate(e *waE2E.TemplateMessage) content {
 		case hb.GetUrlButton() != nil:
 			u := hb.GetUrlButton()
 			bi.add(srcTemplate, idx, model.Button{Kind: model.ButtonURL, Label: u.GetDisplayText(), Value: u.GetURL()})
+		case hb.GetCallButton() != nil:
+			cb := hb.GetCallButton()
+			bi.add(srcTemplate, idx, model.Button{Kind: model.ButtonCall, Label: cb.GetDisplayText(), Value: "tel:" + cb.GetPhoneNumber()})
 		}
 	}
 	c.buttons = bi
@@ -155,15 +163,49 @@ func describeInteractive(e *waE2E.InteractiveMessage) content {
 		c.thumb = h.GetJPEGThumbnail()
 	}
 	c.text = titled(h.GetTitle(), e.GetBody().GetText())
+	if loc := h.GetLocationMessage(); loc != nil {
+		c.text = strings.TrimSpace(model.PlaceLine(first(loc.GetName(), loc.GetAddress())) + "\n" + c.text)
+	}
 	c.ctx = e.GetContextInfo()
+	for _, card := range e.GetCarouselMessage().GetCards() {
+		c.cards = append(c.cards, describeInteractive(card))
+	}
 	bi := &buttonsInfo{Footer: e.GetFooter().GetText()}
 	for i, nb := range e.GetNativeFlowMessage().GetButtons() {
 		if b, ok := nativeButton(nb.GetName(), nb.GetButtonParamsJSON()); ok {
 			bi.add(srcNative, i, b)
 		}
 	}
+	if o := readOffer(e.GetNativeFlowMessage().GetMessageParamsJSON()); o != nil {
+		bi.Offer = &model.Offer{Header: strings.TrimSpace(h.GetTitle()), Text: o.Text, Code: o.Code, URL: o.URL}
+		if o.Expires > 0 {
+			bi.Offer.Ends = time.UnixMilli(o.Expires)
+		}
+	}
 	c.buttons = bi
 	return c
+}
+
+// cardMessages are a carousel's cards as messages of their own, m's.
+func cardMessages(m *model.Message, cards []content) []*model.Message {
+	var out []*model.Message
+	for i, c := range cards {
+		cm := &model.Message{ID: model.CardID(m.ID, i), ChatID: m.ChatID, FromMe: m.FromMe, Time: m.Time,
+			Kind: c.kind, Media: c.media, Text: c.text, Thumb: c.thumb, Duration: c.duration}
+		c.file.apply(cm)
+		c.buttons.apply(cm)
+		out = append(out, cm)
+	}
+	return out
+}
+
+// cardBlob is the media of a stored carousel's card n.
+func cardBlob(raw []byte, n int) (model.Media, []byte) {
+	c, m := describeRaw(raw)
+	if m == nil || n >= len(c.cards) || c.cards[n].inner == nil {
+		return model.MediaNone, nil
+	}
+	return c.cards[n].media, marshal(c.cards[n].inner)
 }
 
 func describeList(e *waE2E.ListMessage) content {
@@ -204,6 +246,7 @@ func nativeButton(name, params string) (model.Button, bool) {
 		ID          string `json:"id"`
 		URL         string `json:"url"`
 		CopyCode    string `json:"copy_code"`
+		PhoneNumber string `json:"phone_number"`
 		// single_select's
 		Title    string `json:"title"`
 		Sections []struct {
@@ -225,6 +268,8 @@ func nativeButton(name, params string) (model.Button, bool) {
 		return model.Button{Kind: model.ButtonURL, Label: p.DisplayText, Value: p.URL}, true
 	case "cta_copy":
 		return model.Button{Kind: model.ButtonCopy, Label: p.DisplayText, Value: p.CopyCode}, true
+	case "cta_call":
+		return model.Button{Kind: model.ButtonCall, Label: p.DisplayText, Value: "tel:" + p.PhoneNumber}, true
 	case "single_select":
 		b := model.Button{Kind: model.ButtonList, Label: p.Title}
 		for _, sec := range p.Sections {
@@ -237,8 +282,12 @@ func nativeButton(name, params string) (model.Button, bool) {
 		}
 		b.Label = first(b.Label, "Select")
 		return b, true
+	case "":
+		return model.Button{}, false
+	case "send_location":
+		return model.Button{Kind: model.ButtonPhone, Label: first(p.DisplayText, "Send location"), Value: name}, true
 	}
-	return model.Button{}, false
+	return model.Button{Kind: model.ButtonPhone, Label: model.FlowLabel(name, params), Value: name}, true
 }
 
 // Message fields that carry nothing to show in a chat. A message with any
@@ -303,7 +352,16 @@ func (b *Backend) PressButton(m *model.Message, i int, row string) *model.Messag
 		return nil
 	}
 	ctx := b.ctx
-	raw, ok := b.store.message(ctx, m.ChatID, m.ID)
+	msgID, card, isCard := model.SplitCard(m.ID)
+	raw, ok := b.store.message(ctx, m.ChatID, msgID)
+	if ok && isCard {
+		// A carousel's card: its button answers the carousel.
+		if card >= len(raw.cards) {
+			return nil
+		}
+		raw.buttons = raw.cards[card].buttons
+		m = b.resolve(ctx, raw, jid.Server == types.GroupServer)
+	}
 	if !ok || raw.buttons == nil || i < 0 || i >= len(raw.buttons.Buttons) {
 		return nil
 	}

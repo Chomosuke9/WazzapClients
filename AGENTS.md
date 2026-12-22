@@ -803,6 +803,19 @@ Gotchas already found in the pinned version (v0.10.x):
   extension): `TrayStart` fails, and closing the window quits. Started at login the
   app can be there before the panel, so `Tray.Wait` waits for it. A window can't be
   kept out of screenshots there (`BlockCapture`), so that setting stays Windows'.
+- The attach menu's Interactive message sends every kind Baileys documents
+  (https://baileys.wiki/messaging/interactive-messages): native flow buttons, a list, a
+  carousel, an offer, a location request, a template. WhatsApp's apps each show other ones,
+  and say nothing about those they don't, so `InteractiveDraft.Reach`
+  (`internal/model/interactivereach.go`) holds that page's table and the builder shows it:
+  a new kind needs its entry. WhatsApp Web refuses a message that mixes quick replies with
+  other buttons, or has more than 3 of those. A copy-code button has no form every app
+  shows: in a private chat phones get it as a `limited_time_offer` (with a picture, inside a
+  `documentWithCaptionMessage`) and linked devices as a plain `cta_copy` (`forDevice`,
+  `internal/wa/interactivepatch.go`), which WhatsApp for Mac hides; `CopyForMac` sends the
+  phones' form to all. A raw `buttonsMessage` is refused (400), so it isn't offered. A
+  carousel's cards are messages under `model.CardID`; an offer is `Message.Offer`, a card between
+  the header and the text as phones draw it (`offercard.go`). How it's built: `docs/interactive-builder.md`.
 - The server refuses native flow button answers (`InteractiveResponseMessage`) in groups
   with error 479. `PressButton` falls back to the older answer (`TemplateButtonReplyMessage`
   or `ListResponseMessage`), which still carries the button's or row's ID that bots read,
@@ -1024,7 +1037,8 @@ internal/ui/       Gio UI: login/QR, nav rail, pages (chats, status, channels, c
                    formatting toolbar in formatbar.go; the attach
                    menu (Camera through internal/camera, New sticker as /sticker), file tray (its photo
                    quality, Standard, HD or Raw, is the one picked last: `prefPhotoQuality`) and poll
-                   dialog in attach.go, and its Create event dialog in eventnew.go; slash commands (their
+                   dialog in attach.go, its Create event dialog in eventnew.go, and its Interactive message builder (each
+                   type's form, the preview, and which WhatsApp apps show it) in interactivenew.go; slash commands (their
                    picker over the composer and the notes only you see) in slash.go; emoji
                    shortcodes (":mo" offers matching emojis over the composer, a typed
                    ":moai:" becomes 🗿, Discord style) in shortcode.go; scheduled
@@ -1438,6 +1452,9 @@ while the window is minimized and Gio draws no frames.
   are dated "today at 09:02" by it, so on the real clock tests passed in one time zone or
   hour and failed on CI, which runs in UTC. Use `testNow()` in tests, never `time.Now()`,
   and backend code should read its clock (`b.now()`), not `time.Now()`.
+- UI tests click real buttons, so `TestMain` replaces `startTarget` (`open.go`), which
+  opens links in the browser or email app. Open links through `openURL` or `openTarget`,
+  and give anything else that starts a program a variable tests can replace (`openFiles`).
 
 ## Animations
 
@@ -1455,9 +1472,6 @@ from `gtx.Now`; a moving one asks for the next frame, and nothing asks at rest
   `u.rest.on`. A video note playing with sound goes on.
 - `tween` is an on/off progress (a popup opening, a panel sliding) that turns around
   midway without jumping. `follower` glides a number to a new target (tab underlines),
-- UI tests click real buttons, so `TestMain` replaces `startTarget` (`open.go`), which
-  opens links in the browser or email app. Open links through `openURL` or `openTarget`,
-  and give anything else that starts a program a variable tests can replace (`openFiles`).
   and `switcher` moves a highlight between items (the open chat, the active rail
   button). Hovers and other per-widget fades go through `u.hover` and `u.anims`.
 - A closing overlay keeps its state with a `closing` flag (or a "ghost" copy of what
@@ -1522,7 +1536,7 @@ go run ./cmd/screenshot -compare shot.webp -crop 0,0,2000,1250 -scale 1.22 -view
 # A crop of the right edge of a 2560x1600 window, with the info panel scrolled:
 go run ./cmd/screenshot -compare info.png -crop 0,0,795,1597 -win 2560,1600 -right \
     -scale 1.5616 -view info -infoscroll 7 -infooffset 40
-# Render one overlay with demo data (menu, albummenu (-ochat family), accounts, loginaccounts, acctmode (an account's background modes, over the switcher: -at 1170,455), slash, slashkick, slashcalc, slashrun, scheduled (scheduled messages' notes and the AFK bar), schedpanel (the Scheduled messages panel), formatting (the composer drawing formatting), catchup (missed messages being counted), syncbar (the history sync's banner), syncing, syncwaiting, syncdone and syncstopped (its dialog), sendmenu (the send button's menu: -at 1858,1078 with -ochat work), schedule (Schedule message), ghost (/ghost; open a
+# Render one overlay with demo data (menu, albummenu (-ochat family), accounts, loginaccounts, acctmode (an account's background modes, over the switcher: -at 1170,455), slash, slashkick, slashcalc, slashrun, scheduled (scheduled messages' notes and the AFK bar), schedpanel (the Scheduled messages panel), formatting (the composer drawing formatting), catchup (missed messages being counted), syncbar (the history sync's banner), syncing, syncwaiting, syncdone and syncstopped (its dialog), sendmenu (the send button's menu: -at 1858,1078 with -ochat work), schedule (Schedule message), interactive and interactivedemo, interactivelist, interactiveoffer, interactiveflow, interactivelocation, interactivetemplate, interactivecarousel (the Interactive message builder, for each type), interactivesent (a carousel in the chat), interactiveemoji (the emoji picker over it), ghost (/ghost; open a
 # group: -ochat work), membertag, membertagtyped and membertaginfo (your member tag's dialog, empty
 # and with one typed, and the member list with tags: -ochat work), statusviews (your status's Viewed by sheet), statusshared and statussharedphoto (a channel's post shared to your status: its card), statusmention and statusmentioned (a status mention's card, and the status it opens: -ochat work), chatmenu, mute, lists, msgmenu, stickermenu, emoji, sticker, gifs (the GIF tab with demo results), viewer, forward, forwardpick (two chats picked), reply, replyphoto, linkpreview, linkloading (its card while it loads), invite,
 # delete, select, edit, edits, recording, recordingpaused (a voice message being recorded, paused), reactions (who reacted: -ochat work), replies (an announcement's: -ochat work-ann), stickerreact (sticker reactions on the chat's last messages), stickerring (20 of them around a bubble), stickerreactors (who gave them), stickersound (stickers with a sound, and reactions: -ochat work), soundpicker (the picker with some), reactpicker (the reaction picker under the reaction bar, with its Sticker tab), reactstickers (its Sticker tab), transfers (files uploading and downloading: -ochat mom -h 2400), mention, mentioned, shortcode (the :emoji: picker), votes (a poll's or event's votes: -ochat design or family), search (WAZZAP_DEMO_SEARCH=<query>), membersearch, listsearch (the chat list's search, the same variable), listchip, newlist, selectchats, applock, applockon, lockscreen, linkbar (the bar asking to open WhatsApp links here), pack and packtab (a sticker pack's dialog, and the picker with the chat's packs added: -ochat clara), mypacks and mypacksdrag (Your stickers with them, and its first pack dragged), channellink (a channel's link, to follow), sharelink (a share link's chat picker), zoombubble, zoommenu, privacy (also

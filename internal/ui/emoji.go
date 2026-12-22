@@ -350,6 +350,9 @@ func (u *UI) layoutPicker(gtx C, anchor image.Point, maxW int) {
 	if e.open {
 		sgtx := gtx
 		sgtx.Constraints = layout.Exact(sz)
+		if e.mode == pickField {
+			focusTrap(gtx)
+		}
 		noFocus(&e.scrim).Layout(sgtx, func(gtx C) D { return D{Size: gtx.Constraints.Max} })
 	} else {
 		var done func()

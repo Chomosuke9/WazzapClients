@@ -60,6 +60,7 @@ type content struct {
 	bg       uint32        // ARGB background of a text status
 	ctx      *waE2E.ContextInfo
 	buttons  *buttonsInfo // footer and buttons of business messages
+	cards    []content    // a carousel's
 	file     fileInfo     // documents and audio
 	link     *model.LinkPreview
 	linkPic  []byte // the link preview's JPEG
@@ -544,7 +545,7 @@ func (b *Backend) parse(ctx context.Context, evt *events.Message) (p parsed, ok 
 		if c.media != model.MediaImage && c.media != model.MediaVideo && c.media != model.MediaVoice {
 			c.media = model.MediaNone
 		}
-	} else if c.text == "" && c.media == model.MediaNone && c.buttons.empty() && c.mention == nil && !c.locReq && c.call == nil {
+	} else if c.text == "" && c.media == model.MediaNone && c.buttons.empty() && len(c.cards) == 0 && c.mention == nil && !c.locReq && c.call == nil {
 		if !hasContent(m) {
 			return p, false
 		}
@@ -577,6 +578,7 @@ func (b *Backend) parse(ctx context.Context, evt *events.Message) (p parsed, ok 
 	c.file.apply(msg)
 	c.extra.apply(msg)
 	c.buttons.apply(msg)
+	msg.Cards = cardMessages(msg, c.cards)
 	msg.Forwarded = c.ctx.GetIsForwarded()
 	msg.ForwardedMany = forwardedMany(c.ctx)
 	msg.FromChannel = channelOrigin(c.ctx)

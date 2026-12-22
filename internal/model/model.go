@@ -78,7 +78,18 @@ const (
 	ButtonURL                     // opens a link
 	ButtonCopy                    // copies a code
 	ButtonList                    // opens a list to pick a reply from
+	ButtonCall                    // calls a number (Value is a tel: link)
+	ButtonPhone                   // only a phone runs it (Value is its native flow's name)
 )
+
+// Offer is a limited time offer: clicking its card copies its code, or
+// opens its link when it has none.
+type Offer struct {
+	Header    string // the message's header, which goes over the card; Text starts with it
+	Text      string // its title
+	Code, URL string
+	Ends      time.Time // zero for no end
+}
 
 // ChannelOrigin names the channel post a message was forwarded from.
 type ChannelOrigin struct {
@@ -316,6 +327,13 @@ type Message struct {
 	// it: WhatsApp sends view once media only to the phone, so it shows
 	// once someone replies to it, which carries it along.
 	Opened, OnPhone bool
+	// Offer is a business message's offer, a card between its header and
+	// its text.
+	Offer *Offer
+	// Cards are a carousel's, side by side under the message: each a
+	// message of its own, with its picture, text and buttons, whose ID is
+	// CardID's.
+	Cards []*Message
 	// Zap is set on a Zap (WhatsApp's Instants): a photo or video from the
 	// camera that opens once, like a view once message (KindViewOnce), but
 	// comes to linked devices too and can't be opened after ZapLifetime.
@@ -2274,6 +2292,9 @@ type Backend interface {
 	NewAlbum(chatID string, photos, videos int) string
 	// SendContacts shares contacts (one-to-one chat IDs) as contact cards.
 	SendContacts(chatID string, contactIDs []string) *Message
+	// SendInteractive sends what the Interactive message builder wrote,
+	// which must be Ready.
+	SendInteractive(chatID string, d InteractiveDraft) *Message
 	// SendPoll sends a poll.
 	SendPoll(chatID string, p Poll) *Message
 	// SendEvent sends an event. Answers to it come in, but can't be sent.

@@ -96,6 +96,7 @@ type Backend struct {
 	// the client (unzipPack).
 	packFetch  func(context.Context, *waE2E.StickerPackMessage) ([]byte, error)
 	reactLocks sync.Map  // chat and message → *sync.Mutex, one send at a time (ReactSticker)
+	sameForAll sync.Map  // IDs of messages every device gets alike (interactivepatch.go)
 	transfers  transfers // files uploading and downloading (transfer.go)
 	playing    sync.Map  // files being downloaded for OpenMedia and MediaFile, by path
 	albums     sync.Map  // album ID → chan closed once the album message is sent (album.go)
@@ -344,6 +345,7 @@ func (b *Backend) useDevice(device *store.Device) {
 	cli.EmitAppStateEventsOnFullSync = true
 	cli.AddEventHandler(b.handle)
 	cli.RawNodeHandler = b.rawNodes
+	cli.PatchMessageForDevice = b.forDevice
 	b.cliMu.Lock()
 	b.cli = cli
 	b.cliMu.Unlock()

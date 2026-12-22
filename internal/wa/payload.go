@@ -66,6 +66,7 @@ func (r *rawMsg) fill(raw, edit []byte) {
 		r.buttons = c.buttons
 		c.buttons.apply(m)
 	}
+	r.cards, m.Cards = c.cards, cardMessages(m, c.cards)
 	r.quote = quoteOf(c.ctx)
 	// The text shown is the edit's (the text column), and so are its
 	// mentions; an event's edit changes the event.

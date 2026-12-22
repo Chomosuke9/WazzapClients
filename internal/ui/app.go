@@ -422,6 +422,7 @@ type UI struct {
 		takeover     string            // new message growing from the typing bubble's room
 		takeoverH    int               // and that room in px
 		heights      map[int]int       // row heights laid out last frame, by index
+		cardPage     map[string]int    // the first card shown of each carousel, by message
 		reactions    map[string]string // reaction shown per message, to pop new ones
 		// stickerSpots is where each sticker reaction was last drawn, by
 		// its ID (stickerreact.go).
@@ -943,13 +944,17 @@ func (u *UI) layoutWindow(gtx C) D {
 	u.layoutGallery(gtx)
 	u.layoutViewer(gtx)
 	u.layoutPicView(gtx)
-	if u.picker.shown() && (u.picker.mode == pickReaction || u.picker.mode == pickMedia || u.picker.mode == pickAudience || u.picker.mode == pickStatus || u.picker.mode == pickGroupReaction || u.picker.mode == pickField) {
+	if u.picker.shown() && (u.picker.mode == pickReaction || u.picker.mode == pickMedia || u.picker.mode == pickAudience || u.picker.mode == pickStatus || u.picker.mode == pickGroupReaction) {
 		u.layoutPicker(gtx, image.Point{}, gtx.Constraints.Max.X)
 	}
 	u.layoutReplies(gtx)
 	u.layoutCtxMenu(gtx)
 	u.layoutReactions(gtx)
 	u.layoutDialog(gtx)
+	if u.picker.shown() && u.picker.mode == pickField {
+		// For a text field, which is often a dialog's: over it.
+		u.layoutPicker(gtx, image.Point{}, gtx.Constraints.Max.X)
+	}
 	u.layoutToast(gtx)
 	u.trackMouse(gtx)
 	u.flushClipboard(gtx) // copies requested during this frame's layout
@@ -1381,6 +1386,8 @@ func (u *UI) escape() {
 		}
 	case u.reacts.isOpen():
 		u.closeReactions()
+	case u.picker.open && u.picker.mode == pickField:
+		u.closePicker() // over the dialog its field is in
 	case u.dialog.isOpen():
 		u.closeDialog()
 	case u.replies.isOpen():
@@ -2410,6 +2417,39 @@ func (u *UI) ShowOverlay(name string, x, y int) {
 		u.openPoll()
 	case "newevent":
 		u.openNewEvent()
+	case "interactive":
+		u.openInteractive()
+	case "interactivecarousel", "interactivecarousel2":
+		u.openInteractive()
+		u.ixDemoCarousel()
+		if name == "interactivecarousel2" {
+			u.dialog.ix.page = 1
+			u.dialog.ix.form.Position.First = 4
+		}
+	case "interactiveimage", "interactivevideo", "interactivedoc":
+		u.openInteractive()
+		u.ixDemo()
+		u.ixDemoMedia(name)
+	case "interactivedemo":
+		u.openInteractive()
+		u.ixDemo()
+	case "interactivelist", "interactiveoffer", "interactivelocation", "interactivetemplate", "interactiveflow":
+		u.openInteractive()
+		u.ixDemoType(name)
+	case "interactiveemoji":
+		// The emoji picker over the builder.
+		u.openInteractive()
+		u.openPicker(pickField, nil)
+		u.picker.field = &u.dialog.ix.body
+		u.picker.anim.snap(true)
+	case "interactivesent":
+		// A carousel in the chat, as it shows once sent.
+		u.openInteractive()
+		u.ixDemoCarousel()
+		if m := u.backend.SendInteractive(u.selected.ID, *u.dialog.ix.draft()); m != nil {
+			u.upsertMessage(m)
+		}
+		u.dialog = dialogState{}
 	case "sendmenu", "schedule":
 		// The send button's menu (at -at, the send button), or the
 		// Schedule message dialog, for a message typed.

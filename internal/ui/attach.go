@@ -130,14 +130,15 @@ func hasExt(path string, exts []string) bool {
 
 // Colors of the attach menu's icons, from WhatsApp.
 var (
-	attachDocument = rgb(0x7f66ff)
-	attachPhotos   = rgb(0x007bfc)
-	attachAudio    = rgb(0xfa6533)
-	attachContact  = rgb(0x009de2)
-	attachPoll     = rgb(0xffbc38)
-	attachCamera   = rgb(0xff2e74)
-	attachEvent    = rgb(0xff2e74)
-	attachSticker  = rgb(0x02a698)
+	attachDocument    = rgb(0x7f66ff)
+	attachPhotos      = rgb(0x007bfc)
+	attachAudio       = rgb(0xfa6533)
+	attachContact     = rgb(0x009de2)
+	attachPoll        = rgb(0xffbc38)
+	attachCamera      = rgb(0xff2e74)
+	attachEvent       = rgb(0xff2e74)
+	attachInteractive = rgb(0x53bdeb)
+	attachSticker     = rgb(0x02a698)
 )
 
 // openAttachMenu opens the attach menu above the pointer (the attach
@@ -184,6 +185,7 @@ func (u *UI) attachMenuItems(c *model.Chat) []menuItem {
 		menuItem{key: "contact", ic: icPerson, col: attachContact, label: "Contact", run: func() { u.openContactPicker() }},
 		menuItem{key: "poll", ic: pollIcon, col: attachPoll, label: "Poll", run: func() { u.openPoll() }},
 		menuItem{key: "event", ic: icEventFill, col: attachEvent, label: "Event", run: func() { u.openNewEvent() }},
+		menuItem{key: "interactive", ic: icList, col: attachInteractive, label: "Interactive message", run: func() { u.openInteractive() }},
 		menuItem{key: "newsticker", ic: icStickerFill, col: attachSticker, label: "New sticker", run: func() { u.makeSticker(c) }})
 	return items
 }

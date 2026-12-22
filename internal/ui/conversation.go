@@ -1072,6 +1072,15 @@ func (p part) at(gtx C, x, y int) {
 // layoutMessage draws a bubble (or a sticker) plus its reaction pill, and
 // an announcement's replies beside that.
 func (u *UI) layoutMessage(gtx C, c *model.Chat, r convRow, maxW int) D {
+	if m := r.msg; len(m.Cards) > 0 && m.Kind != model.KindDeleted {
+		msg := record(gtx, func(gtx C) D { return u.layoutMessageAlone(gtx, c, r, maxW) })
+		return u.layoutCarousel(gtx, c, m, msg, maxW)
+	}
+	return u.layoutMessageAlone(gtx, c, r, maxW)
+}
+
+// layoutMessageAlone is layoutMessage without a carousel's cards.
+func (u *UI) layoutMessageAlone(gtx C, c *model.Chat, r convRow, maxW int) D {
 	m := r.msg
 	// A reaction that changes while the chat is open pops in.
 	pop := animKey{id: m.ID, tag: tagPop}
@@ -1112,6 +1121,13 @@ func (u *UI) layoutMessage(gtx C, c *model.Chat, r convRow, maxW int) D {
 	}
 	dims = u.reactionPill(gtx, dims, []*model.Message{m}, out, ann && sticker, replies, pop)
 	return u.stickerReactions(gtx, []*model.Message{m}, bubble, dims, m.FromMe)
+}
+
+// isCard reports whether m is a carousel's card, which isn't in the chat
+// by itself.
+func isCard(m *model.Message) bool {
+	_, _, ok := model.SplitCard(m.ID)
+	return ok
 }
 
 // layoutBubble draws one message bubble, sized to its content.
@@ -1294,6 +1310,21 @@ func (u *UI) layoutBubble(gtx C, c *model.Chat, m *model.Message, tail bool, max
 	if lead == nil && !voCard && !callCard {
 		text = u.shownText(m, text) // its translation, when it shows one
 	}
+	offer := m.Offer
+	if m.Kind != model.KindText && !isImg {
+		offer = nil // deleted, or not shown
+	}
+	var offHead, offCard part // an offer's card, under the message's header
+	if offer != nil {
+		u.offerClicked(gtx, m)
+		if rest, ok := strings.CutPrefix(text, "*"+offer.Header+"*"); ok && offer.Header != "" {
+			text = strings.TrimPrefix(rest, "\n")
+			offHead = record(cgtx, u.label(textSize, offer.Header, textCol, labelOpts{weight: font.Medium, maxLines: 4}).Layout)
+			contentW = max(contentW, offHead.size.X+2*textInset)
+		}
+		offCard = record(cgtx, func(gtx C) D { return u.layoutOffer(gtx, offer, 0, bg, textCol, secondary) })
+		contentW = max(contentW, min(inner, max(offCard.size.X-gtx.Dp(offerOut)*2, gtx.Dp(240))))
+	}
 	var att part // document card or audio player
 	if hasAttachment(m) {
 		cols := bubbleColors{bg: bg, card: quoteBg, text: textCol, secondary: secondary}
@@ -1341,7 +1372,7 @@ func (u *UI) layoutBubble(gtx C, c *model.Chat, m *model.Message, tail bool, max
 		// When the bubble has RTL text and elements below that may widen
 		// contentW, probe width without consuming pointer/selection events
 		// so the final right-aligned pass registers them at the true position.
-		bodyDeferred = bodyHasRTL && (m.Quote != nil || hasLinkCard(m) || m.StatusMention != nil || len(buttons) > 0 || footerText != "" || isImg || contentW > 2*textInset)
+		bodyDeferred = bodyHasRTL && (m.Quote != nil || hasLinkCard(m) || m.StatusMention != nil || offer != nil || len(buttons) > 0 || footerText != "" || isImg || contentW > 2*textInset)
 		if bodyDeferred {
 			probe := o
 			probe.sel, probe.links, probe.more = "", "", nil
@@ -1492,7 +1523,7 @@ func (u *UI) layoutBubble(gtx C, c *model.Chat, m *model.Message, tail bool, max
 		}
 	}
 	u.quoteClicked(gtx, m)
-	if cl := u.btn("img:" + m.ID); cl.Clicked(gtx) {
+	if cl := u.btn("img:" + m.ID); cl.Clicked(gtx) && !isCard(m) {
 		u.openViewer(m)
 		u.viewer.origin = u.viewerOrigin(gtx, cl, image.Pt(imgW, imgH))
 	}
@@ -1601,6 +1632,26 @@ func (u *UI) layoutBubble(gtx C, c *model.Chat, m *model.Message, tail bool, max
 			y += gtx.Dp(5)
 		}
 	}
+	if offer != nil {
+		if offHead.size.Y > 0 {
+			offHead.at(gtx, textInset, y)
+			y += offHead.size.Y + gtx.Dp(6)
+		}
+		// The card runs closer to the bubble's edges than its text.
+		out := gtx.Dp(offerOut)
+		if framed {
+			out = 0
+		}
+		offCard = record(cgtx, func(gtx C) D { return u.layoutOffer(gtx, offer, contentW+2*out, bg, textCol, secondary) })
+		offCard.at(gtx, -out, y)
+		func() {
+			defer op.Offset(image.Pt(-out, y)).Push(gtx.Ops).Pop()
+			og := gtx
+			og.Constraints = layout.Exact(offCard.size)
+			clickable(og, u.btn("offer:"+m.ID), func(gtx C) D { return D{Size: offCard.size} })
+		}()
+		y += offCard.size.Y + gtx.Dp(8)
+	}
 	if text != "" {
 		body.at(gtx, textInset, y)
 		if lead != nil {
@@ -1654,6 +1705,13 @@ func (u *UI) layoutBubble(gtx C, c *model.Chat, m *model.Message, tail bool, max
 				ic = icCopy
 			case model.ButtonList:
 				ic = icList
+			case model.ButtonCall:
+				ic = icCall
+			case model.ButtonPhone:
+				ic = icInfo
+				if buttons[i].Value == "send_location" {
+					ic = icLocation
+				}
 			case model.ButtonReply:
 			default:
 				ic = nil // the card buttons are words alone

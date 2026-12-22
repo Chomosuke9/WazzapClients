@@ -575,6 +575,14 @@ func (a *Backend) SendContacts(chatID string, contactIDs []string) *model.Messag
 	return a.Backend.SendContacts(chatID, contactIDs)
 }
 
+func (a *Backend) SendInteractive(chatID string, d model.InteractiveDraft) *model.Message {
+	if a.refused() {
+		return nil
+	}
+	a.sent()
+	return a.Backend.SendInteractive(chatID, d)
+}
+
 func (a *Backend) SendPoll(chatID string, p model.Poll) *model.Message {
 	if a.refused() {
 		return nil
