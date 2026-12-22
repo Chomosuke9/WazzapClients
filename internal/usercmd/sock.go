@@ -742,7 +742,12 @@ func (r *run) sockPickFile(args []goja.Value) (task, error) {
 			}
 			// Off the UI goroutine: a network drive can be slow to answer.
 			r.c.Do(func() func() {
-				fi, _ := os.Stat(a.Path)
+				fi, err := os.Stat(a.Path)
+				if err == nil {
+					// Windows looks up which file it is only when it's first
+					// compared: a file moved over it since would pass for it.
+					os.SameFile(fi, fi)
+				}
 				return func() {
 					answer(&file{Name: a.Path[strings.LastIndexAny(a.Path, `/\`)+1:], a: a, picked: fi}, nil)
 				}
