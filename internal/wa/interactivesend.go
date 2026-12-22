@@ -6,6 +6,7 @@ import (
 	"os"
 	"time"
 
+	whatsmeow "github.com/polymorfa/hypermeow"
 	"github.com/polymorfa/hypermeow/proto/waE2E"
 	"github.com/polymorfa/hypermeow/types"
 	"google.golang.org/protobuf/proto"
@@ -123,7 +124,7 @@ func (b *Backend) SendInteractive(chatID string, d model.InteractiveDraft) *mode
 		b.log.Errorf("store outgoing interactive message: %v", err)
 	}
 	b.emitChat(chatID)
-	go b.uploadInteractive(jid, m, files, msg)
+	go b.uploadInteractive(cli, jid, m, files, msg)
 	if r, ok := b.store.message(ctx, chatID, id); ok {
 		return b.resolve(ctx, r, group)
 	}
@@ -145,13 +146,9 @@ func headerFile(h *waE2E.InteractiveMessage_Header) proto.Message {
 }
 
 // uploadInteractive uploads a stored message's files, one after the other,
-// then sends it.
-func (b *Backend) uploadInteractive(jid types.JID, m *model.Message, files []*ixFile, msg *waE2E.Message) {
-	cli := b.client()
-	if cli == nil {
-		b.sendFailed(m.ChatID, m.ID, "Couldn't send the message.")
-		return
-	}
+// then sends it, all through cli: another account may be linked by the
+// time they're up.
+func (b *Backend) uploadInteractive(cli *whatsmeow.Client, jid types.JID, m *model.Message, files []*ixFile, msg *waE2E.Message) {
 	stills := false
 	for _, f := range files {
 		if v, ok := f.inner.(*waE2E.VideoMessage); ok && videoStill(f.m, &f.up) {
@@ -188,5 +185,5 @@ func (b *Backend) uploadInteractive(jid types.JID, m *model.Message, files []*ix
 		b.sendFailed(m.ChatID, m.ID, "Couldn't upload the message's files.")
 		return
 	}
-	b.sendAsyncExtra(m.ChatID, jid, m.ID, msg, nil, nil, "") // stores it as it goes
+	b.sendAsyncThen(cli, m.ChatID, jid, m.ID, msg, nil, nil, "", nil) // stores it as it goes
 }

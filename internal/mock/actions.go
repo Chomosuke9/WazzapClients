@@ -135,6 +135,16 @@ func (b *Backend) copyTo(src *model.Message, chatID string, forwarded bool, quot
 		}
 	}
 	b.add(&m)
+	m.Cards = nil
+	for i, c := range src.Cards {
+		// A carousel's cards go by their message.
+		card := *c
+		card.ID, card.ChatID, card.FromMe, card.Time = model.CardID(m.ID, i), m.ChatID, true, m.Time
+		if data := b.media[c.ChatID+"/"+c.ID]; data != nil {
+			b.media[card.ChatID+"/"+card.ID] = data
+		}
+		m.Cards = append(m.Cards, &card)
+	}
 	cp := m
 	b.emit(model.MessageEvent{Msg: &cp})
 }

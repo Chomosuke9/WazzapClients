@@ -241,7 +241,8 @@ func TestJumpSettles(t *testing.T) {
 		name   string
 		loaded int
 		album  int // pictures in a row of the chat, 0 for text
-	}{{"200 kept", 200, 0}, {"400 kept", 400, 0}, {"albums", 400, 10}} {
+		gap    int // messages between the breaks that end a run of photos, 0 for none
+	}{{"200 kept", 200, 0, 0}, {"400 kept", 400, 0, 0}, {"albums", 400, 10, 0}, {"photos", 400, 0, 50}} {
 		t.Run(tc.name, func(t *testing.T) {
 			const n = 3000
 			b := &longChat{Backend: mock.New(), id: "rina"}
@@ -251,6 +252,10 @@ func TestJumpSettles(t *testing.T) {
 					Text: fmt.Sprintf("message %d", i), Time: start.Add(time.Duration(i) * time.Minute)}
 				if tc.album > 0 {
 					m.FromMe, m.Text, m.Kind, m.Media, m.Album = false, "", model.KindImage, model.MediaImage, fmt.Sprintf("album-%d", i/tc.album)
+				}
+				if tc.gap > 0 { // photos in a row show as one grid (autoAlbums)
+					m.FromMe, m.Text, m.Kind, m.Media = false, "", model.KindImage, model.MediaImage
+					m.Time = start.Add(time.Duration(i)*time.Minute - time.Duration((n-i)/tc.gap)*10*time.Minute)
 				}
 				b.msgs = append(b.msgs, m)
 			}
@@ -292,6 +297,22 @@ func TestJumpSettles(t *testing.T) {
 			}
 			if u.conv.flash != "long-1500" {
 				t.Fatalf("jumped to %q", u.conv.flash)
+			}
+			// Few rows hold them all, but memory goes by the messages.
+			if most := tc.loaded + messagePage; len(u.msgs) > most {
+				t.Fatalf("%d messages stay loaded, want at most %d", len(u.msgs), most)
+			}
+			// Nor on the way to the start of the chat, which can be reached.
+			for i := 0; u.conv.olderMore; i++ {
+				if i == 1000 {
+					t.Fatalf("stuck at %s", u.msgs[0].ID)
+				}
+				pos := &u.conv.list.Position
+				pos.First, pos.Offset, pos.BeforeEnd = 0, 0, true
+				frame()
+				if len(u.msgs) > tc.loaded+2*messagePage {
+					t.Fatalf("%d messages loaded on the way up", len(u.msgs))
+				}
 			}
 			t.Logf("%d messages, %d rows loaded", len(u.msgs), len(u.rows(u.selected)))
 		})

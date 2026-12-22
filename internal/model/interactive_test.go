@@ -57,3 +57,21 @@ func TestInteractivePreview(t *testing.T) {
 		t.Errorf("document header: %v %q", m.Media, m.FileName)
 	}
 }
+
+// TestPreviewForMac shows a copy button in the form chosen for WhatsApp for
+// Mac as the offer it's sent as.
+func TestPreviewForMac(t *testing.T) {
+	d := &InteractiveDraft{Header: IxHeader{Kind: IxHeaderText, Title: "Sale"}, Body: "Hello", CopyForMac: true,
+		Buttons: []IxButton{{Kind: IxQuickReply, Label: "Yes", ID: "y"}, {Kind: IxCopy, Label: "Copy", Code: "HEMAT"}}}
+	m := d.Preview("x", time.Time{})
+	if m.Offer == nil || m.Offer.Text != "Sale" || m.Offer.Code != "HEMAT" || m.Text != "Hello" || len(m.Buttons) != 1 {
+		t.Fatalf("offer %+v, text %q, %d buttons", m.Offer, m.Text, len(m.Buttons))
+	}
+	if len(d.Buttons) != 2 || d.Buttons[1].Kind != IxCopy {
+		t.Fatalf("the draft changed: %+v", d.Buttons)
+	}
+	d.Header = IxHeader{Kind: IxHeaderImage, File: "a.jpg"}
+	if m := d.Preview("x", time.Time{}); m.Offer != nil || len(m.Buttons) != 2 {
+		t.Fatalf("with a picture: offer %+v, %d buttons", m.Offer, len(m.Buttons))
+	}
+}

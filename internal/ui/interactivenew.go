@@ -39,6 +39,7 @@ type ixState struct {
 	title, subtitle widget.Editor
 	file            string // a media header's file
 	thumb           []byte // its picture, for the preview
+	pic             int    // which picture that is (UI.ixPics)
 	picking         bool
 	picked          chan ixPicked
 	body, footer    widget.Editor
@@ -82,6 +83,7 @@ type ixCardState struct {
 	header       model.IxHeaderKind
 	file         string
 	thumb        []byte
+	pic          int // as ixState.pic
 	body, footer widget.Editor
 	buttons      []*ixButtonState
 }
@@ -97,7 +99,8 @@ var ixCardKinds = []model.IxButtonKind{model.IxQuickReply, model.IxURL, model.Ix
 
 // ixPicked is a header file picked in the background, and its picture.
 type ixPicked struct {
-	card  int // -1 for the message's own header
+	card  *ixCardState // nil for the message's own header
+	kind  model.IxHeaderKind
 	path  string
 	thumb []byte
 }
@@ -217,8 +220,9 @@ func ixButtons(buttons []*ixButtonState) []model.IxButton {
 	return out
 }
 
-// pickHeaderFile opens the system's file dialog for a media header.
-func (u *UI) pickHeaderFile(card int, kind model.IxHeaderKind) {
+// pickHeaderFile opens the system's file dialog for a media header: card's,
+// or the message's own when it's nil.
+func (u *UI) pickHeaderFile(card *ixCardState, kind model.IxHeaderKind) {
 	ix := &u.dialog.ix
 	if ix.picking {
 		return
@@ -238,7 +242,7 @@ func (u *UI) pickHeaderFile(card int, kind model.IxHeaderKind) {
 	out, notify, img := ix.picked, u.images.invalidate, kind == model.IxHeaderImage
 	go func() {
 		paths, err := openFiles("Choose the header's file", false, filters...)
-		r := ixPicked{card: card}
+		r := ixPicked{card: card, kind: kind}
 		if err == nil && len(paths) > 0 {
 			r.path = paths[0]
 			if img {
@@ -292,10 +296,13 @@ func (u *UI) interactivePanel(gtx C) D {
 		ix.picking = false
 		switch {
 		case r.path == "":
-		case r.card < 0:
-			ix.file, ix.thumb = r.path, r.thumb
-		case r.card < len(ix.cards):
-			ix.cards[r.card].file, ix.cards[r.card].thumb = r.path, r.thumb
+		case r.card == nil && ix.header == r.kind:
+			u.ixPics++
+			ix.file, ix.thumb, ix.pic = r.path, r.thumb, u.ixPics
+		case r.card != nil && r.card.header == r.kind:
+			// The card may have moved since, or be gone.
+			u.ixPics++
+			r.card.file, r.card.thumb, r.card.pic = r.path, r.thumb, u.ixPics
 		}
 	default:
 	}
@@ -334,7 +341,7 @@ func (u *UI) interactivePanel(gtx C) D {
 		}
 	}
 	if u.btn("ix:file").Clicked(gtx) && open {
-		u.pickHeaderFile(-1, ix.header)
+		u.pickHeaderFile(nil, ix.header)
 	}
 	if u.btn("ix:add").Clicked(gtx) && len(ix.buttons) < model.IxMaxButtons {
 		ix.buttons = append(ix.buttons, newIxButton(model.IxQuickReply))
@@ -907,8 +914,12 @@ func (u *UI) ixPreviewBody(gtx C, ix *ixState, c *model.Chat, d *model.Interacti
 	var cards []*model.Message
 	if d.Type == model.IxTypeCarousel {
 		m, cards = d.CarouselPreview("ixpreview")
+		for i, cm := range cards {
+			cm.ID = model.CardID("ixpreview"+itoa(ix.cards[i].pic), i)
+		}
 	} else {
-		m = d.Preview("ixpreview", u.now())
+		// The picture shown is cached by the message's ID.
+		m = d.Preview("ixpreview"+itoa(ix.pic), u.now())
 	}
 	m.ChatID = c.ID
 	m.Time = u.now()
@@ -1115,7 +1126,7 @@ func (u *UI) ixCardClicks(gtx C, ix *ixState) {
 			}
 		}
 		if u.btn(key+"file").Clicked(gtx) && u.dialog.isOpen() {
-			u.pickHeaderFile(i, c.header)
+			u.pickHeaderFile(c, c.header)
 			ix.at.show(i)
 		}
 		if u.btn(key+"left").Clicked(gtx) && i > 0 {

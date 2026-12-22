@@ -169,3 +169,42 @@ func TestInteractiveExtra(t *testing.T) {
 		t.Error("turned off, the attach menu still offers it")
 	}
 }
+
+// TestInteractivePicked moves a card while its picture is being read, and
+// changes a header's kind: the file goes to the card it was picked for, or
+// nowhere, and the preview shows a new picture under a new ID.
+func TestInteractivePicked(t *testing.T) {
+	st := newSlashTest(t, "rina")
+	u := st.u
+	u.openInteractive()
+	st.frame()
+	ix := &u.dialog.ix
+	ix.typ = model.IxTypeCarousel
+	a, b := newIxCard(), newIxCard()
+	ix.cards = []*ixCardState{a, b}
+	ix.picked = make(chan ixPicked, 1)
+	pick := func(r ixPicked) {
+		ix.picked <- r
+		st.frame()
+	}
+	ix.cards[0], ix.cards[1] = b, a
+	pick(ixPicked{card: a, kind: model.IxHeaderImage, path: "a.jpg"})
+	if a.file != "a.jpg" || b.file != "" {
+		t.Fatalf("a has %q, b %q", a.file, b.file)
+	}
+	was := a.pic
+	pick(ixPicked{card: a, kind: model.IxHeaderImage, path: "b.jpg"})
+	if a.pic == was {
+		t.Fatal("a new picture goes by the old one's ID")
+	}
+	a.header, a.file = model.IxHeaderVideo, ""
+	pick(ixPicked{card: a, kind: model.IxHeaderImage, path: "a.jpg"})
+	if a.file != "" {
+		t.Fatalf("a picture came back as a video: %q", a.file)
+	}
+	ix.header = model.IxHeaderNone
+	pick(ixPicked{kind: model.IxHeaderImage, path: "a.jpg"})
+	if ix.file != "" {
+		t.Fatalf("a header without a file has %q", ix.file)
+	}
+}

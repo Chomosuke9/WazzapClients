@@ -170,6 +170,7 @@ func TypeReach(t IxType) IxReach {
 // ButtonReach is which apps show button b of a draft, in a group or not.
 func (d *InteractiveDraft) ButtonReach(b IxButton, group bool) IxReach {
 	var r IxReach
+	b = b.typed()
 	switch b.Kind {
 	case IxCopy:
 		switch {
@@ -266,6 +267,7 @@ func (r IxReach) Worst() IxShow { return slices.Max(r.Apps[:]) }
 func (d *InteractiveDraft) buttonsReach(r *IxReach, buttons []IxButton, group bool) {
 	replies, ctas, codes := 0, 0, 0
 	for i, b := range buttons {
+		b = b.typed()
 		r.add(d.ButtonReach(b, group))
 		if b.Kind == IxQuickReply {
 			replies++

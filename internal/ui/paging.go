@@ -71,13 +71,11 @@ func (u *UI) pageMessages(c *model.Chat) {
 			return // still loading
 		}
 	}
-	ahead := u.pageAhead()
-	pos := u.conv.list.Position
 	var p *pageLoad
 	switch {
-	case u.conv.olderMore && pos.First < ahead:
+	case u.conv.olderMore && u.nearEnd(c, false):
 		p = &pageLoad{chat: c.ID, edge: u.msgs[0].ID, older: true}
-	case u.conv.newerMore && pos.First+pos.Count > len(u.rows(c))-ahead:
+	case u.conv.newerMore && u.nearEnd(c, true):
 		p = &pageLoad{chat: c.ID, edge: u.msgs[len(u.msgs)-1].ID}
 	default:
 		return
@@ -110,12 +108,67 @@ func (u *UI) pageAhead() int {
 	return loadAhead
 }
 
+// nearEnd reports whether the list is so near the end of the loaded messages
+// (or their start) that the next page there loads. Rows alone don't tell
+// once as many as may stay are loaded: a chat of photos can hold a day in a
+// row, and thousands loaded for the few rows ahead. Then a page of messages
+// past the screen is enough, or a row cut off by the screen's edge.
+func (u *UI) nearEnd(c *model.Chat, end bool) bool {
+	pos := u.conv.list.Position
+	if end && pos.First+pos.Count <= len(u.rows(c))-u.pageAhead() || !end && pos.First >= u.pageAhead() {
+		return false
+	}
+	if len(u.msgs) < perf.loadedMsgs {
+		return true
+	}
+	n := u.beyond(c, end)
+	cut := pos.Offset > 0
+	if end {
+		cut = pos.OffsetLast < 0
+	}
+	return n < messagePage && (n > 0 || !cut)
+}
+
+// beyond is how many loaded messages come after those on screen, or before.
+func (u *UI) beyond(c *model.Chat, end bool) int {
+	rows := u.rows(c)
+	pos := u.conv.list.Position
+	i, step := pos.First, 1
+	if end {
+		i, step = min(pos.First+pos.Count, len(rows))-1, -1
+	}
+	for ; i >= 0 && i < len(rows); i += step {
+		m := rows[i].msg
+		if m == nil {
+			continue
+		}
+		if g := rows[i].group; end && len(g) > 0 {
+			m = g[len(g)-1]
+		}
+		k := slices.IndexFunc(u.msgs, func(x *model.Message) bool { return x.ID == m.ID })
+		switch {
+		case k < 0:
+			return 0
+		case end:
+			return len(u.msgs) - 1 - k
+		}
+		return k
+	}
+	return 0
+}
+
 // spare is how many messages can go from the end of the loaded ones (or
 // from their start) without that end's next page loading at once. Dropping
 // more, the two ends loaded what the other had dropped over and over, and
 // the scrollbar kept moving: after a jump into a chat with 200 messages
 // kept, or with 400 in few rows (albums).
 func (u *UI) spare(c *model.Chat, end bool) int {
+	// As nearEnd: enough rows past the screen, or a page of messages.
+	return max(u.spareRows(c, end), u.beyond(c, end)-messagePage)
+}
+
+// spareRows is spare going by the rows alone.
+func (u *UI) spareRows(c *model.Chat, end bool) int {
 	rows := u.rows(c)
 	pos := u.conv.list.Position
 	i, step := pos.First-u.pageAhead(), -1

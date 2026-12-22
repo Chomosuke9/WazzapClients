@@ -109,10 +109,10 @@ func (u *UI) carouselRow(gtx C, prefix string, s *cardScroll, c *model.Chat, car
 		defer op.Offset(image.Pt(cx-sz/2, y+(rowH-sz)/2)).Push(gtx.Ops).Pop()
 		bt := u.btn(key)
 		clickable(gtx, bt, func(gtx C) D {
-			fillCircle(gtx, image.Pt(sz/2, sz/2), sz/2, mix(argb(0x000000, 0x90), argb(0x000000, 0xc0), u.hover(gtx, bt)))
+			fillCircle(gtx, image.Pt(sz/2, sz/2), sz/2, mix(u.pal.CardArrow, u.pal.CardArrowHover, u.hover(gtx, bt)))
 			ctr := f32.Pt(float32(sz)/2, float32(sz)/2)
 			defer op.Affine(f32.Affine2D{}.Rotate(ctr, turn)).Push(gtx.Ops).Pop()
-			return centerIn(gtx, sz, iconW(icChevron, 24, rgb(0xffffff)))
+			return centerIn(gtx, sz, iconW(icChevron, 24, u.pal.CardArrowIcon))
 		})
 	}
 	if s.to > 0 {

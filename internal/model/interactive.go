@@ -3,6 +3,7 @@ package model
 import (
 	"encoding/json"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -155,6 +156,30 @@ func (b IxButton) Name() string {
 		return trimmed(b.Flow)
 	}
 	return b.Kind.NativeName()
+}
+
+// typed is b as the kind its native flow has of its own, when it's one
+// written out by name (IxNative): it's sent, and shows, the same.
+func (b IxButton) typed() IxButton {
+	if b.Kind != IxNative {
+		return b
+	}
+	for k := range IxNative {
+		if k.NativeName() != b.Name() {
+			continue
+		}
+		b.Kind = k
+		if k == IxCopy {
+			var p struct {
+				Text string `json:"display_text"`
+				Code string `json:"copy_code"`
+			}
+			_ = json.Unmarshal([]byte(b.Params), &p)
+			b.Label, b.Code = p.Text, p.Code
+		}
+		break
+	}
+	return b
 }
 
 // IxType is which message a draft is sent as.
@@ -556,8 +581,30 @@ func (d *InteractiveDraft) Preview(id string, now time.Time) *Message {
 		}
 		m.Offer = o
 	}
-	m.Buttons = previewButtons(d.Buttons)
+	buttons := d.Buttons
+	if i := d.offerButton(); i >= 0 {
+		// The form WhatsApp for Mac shows is an offer with the code, which
+		// takes the title too (wa's forPhone).
+		code := buttons[i].typed()
+		m.Offer = &Offer{Text: first(title, first(trimmed(code.Label), "Copy code")), Code: trimmed(code.Code)}
+		m.Text = body
+		buttons = slices.Delete(slices.Clone(buttons), i, i+1)
+	}
+	m.Buttons = previewButtons(buttons)
 	return m
+}
+
+// offerButton is the button that CopyForMac turns into an offer, or -1: the
+// first copy-code one, unless the header is a file or a place.
+func (d *InteractiveDraft) offerButton() int {
+	if !d.CopyForMac || d.Type != IxTypeButtons || d.Header.media() || d.Header.Kind == IxHeaderLocation {
+		return -1
+	}
+	i := slices.IndexFunc(d.Buttons, func(b IxButton) bool { return b.Name() == "cta_copy" })
+	if i >= 0 && trimmed(d.Buttons[i].typed().Code) == "" {
+		return -1
+	}
+	return i
 }
 
 // PlaceLine is how a location header shows over a message's text.

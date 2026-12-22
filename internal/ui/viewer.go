@@ -150,7 +150,8 @@ func (u *UI) viewerMenuItems() []menuItem {
 	if m == nil {
 		return nil
 	}
-	save := menuItem{key: "save", ic: icDownload, label: "Save as…", run: func() { u.backend.SaveMedia(m) }}
+	pic := m // a carousel's card is saved by itself
+	save := menuItem{key: "save", ic: icDownload, label: "Save as…", run: func() { u.backend.SaveMedia(pic) }}
 	if m = u.actedOn(m); m == nil {
 		return []menuItem{save}
 	}

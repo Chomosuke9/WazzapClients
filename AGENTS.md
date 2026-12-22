@@ -149,6 +149,8 @@ Gotchas already found in the pinned version (v0.10.x):
   A page drops messages from the other end only as far as that end won't load them
   again at once (`spare`): with 200 kept, or 400 in few rows (albums), a jump to an old
   message had both ends loading in turn without end, and the scrollbar wiggled.
+  Once as many as may stay are loaded, a page loads by the messages past the screen, not
+  the rows (`nearEnd`): a day of photos is one row, and thousands loaded for 80 of them.
 - `material.List`'s scrollbar turns thumb drags into "scroll by N items" against a length
   re-estimated from the visible rows, so the thumb drifts from the pointer. Use
   `u.scrollList` (`internal/ui/scrollbar.go`) for every list. The open chat has a bar of

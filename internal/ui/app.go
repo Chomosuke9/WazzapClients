@@ -281,6 +281,8 @@ type UI struct {
 	codes   shortcodes   // :emoji: names typed in the composer (shortcode.go)
 	// Extra features turned on (extras.go); slash commands are slash.on.
 	extendedMentions, rawPhotos, interactive, editHistory, keepDeleted, viewOnceReplay, premiumStickers, sendPremium bool
+	// ixPics counts the pictures picked in the Interactive message builder.
+	ixPics int
 	// hideMetaAI hides the rail's Meta AI button and the home page's
 	// Ask Meta AI (prefHideMetaAI). Its chat stays in the list.
 	hideMetaAI bool

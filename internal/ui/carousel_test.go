@@ -176,3 +176,22 @@ func TestCardHeight(t *testing.T) {
 		t.Errorf("a wide picture's card is %v, a tall one's %v", a, b)
 	}
 }
+
+// TestCarouselForward forwards a carousel: its cards belong to the copy.
+func TestCarouselForward(t *testing.T) {
+	st, m := carouselTest(t, 2)
+	st.b.Forward([]*model.Message{m}, []string{"budi"})
+	ms := st.b.Messages("budi", 1)
+	cp := ms[len(ms)-1]
+	if len(cp.Cards) != 2 {
+		t.Fatalf("%d cards", len(cp.Cards))
+	}
+	for i, c := range cp.Cards {
+		if c.ChatID != "budi" || c.ID != model.CardID(cp.ID, i) {
+			t.Errorf("card %d is %s/%s", i, c.ChatID, c.ID)
+		}
+		if m.Cards[i].ChatID != "rina" {
+			t.Errorf("the original's card %d moved to %s", i, m.Cards[i].ChatID)
+		}
+	}
+}

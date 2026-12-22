@@ -104,3 +104,20 @@ func TestReachMatchesResults(t *testing.T) {
 		}
 	}
 }
+
+// TestReachNamedFlows gives a known button written out as another native
+// flow the same reach as its own kind.
+func TestReachNamedFlows(t *testing.T) {
+	reply := IxButton{Kind: IxQuickReply, Label: "Yes", ID: "y"}
+	for k := range IxNative {
+		typed := IxButton{Kind: k, Label: "No", ID: "n", Code: "C"}
+		named := IxButton{Kind: IxNative, Flow: k.NativeName(), Params: `{"display_text":"No","copy_code":"C"}`}
+		for _, group := range []bool{false, true} {
+			a := (&InteractiveDraft{Buttons: []IxButton{reply, typed}}).Reach(group)
+			b := (&InteractiveDraft{Buttons: []IxButton{reply, named}}).Reach(group)
+			if a.Apps != b.Apps {
+				t.Errorf("%s, group %v: %v, written out %v", k.NativeName(), group, a.Apps, b.Apps)
+			}
+		}
+	}
+}
