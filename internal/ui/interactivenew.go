@@ -39,7 +39,8 @@ type ixState struct {
 	title, subtitle widget.Editor
 	file            string // a media header's file
 	thumb           []byte // its picture, for the preview
-	pic             int    // which picture that is (UI.ixPics)
+	pic             int    // which picked file that is (UI.ixPics)
+	want            int    // the pick it waits for; 0 once its kind changed
 	picking         bool
 	picked          chan ixPicked
 	body, footer    widget.Editor
@@ -83,7 +84,7 @@ type ixCardState struct {
 	header       model.IxHeaderKind
 	file         string
 	thumb        []byte
-	pic          int // as ixState.pic
+	pic, want    int // as ixState's
 	body, footer widget.Editor
 	buttons      []*ixButtonState
 }
@@ -100,7 +101,7 @@ var ixCardKinds = []model.IxButtonKind{model.IxQuickReply, model.IxURL, model.Ix
 // ixPicked is a header file picked in the background, and its picture.
 type ixPicked struct {
 	card  *ixCardState // nil for the message's own header
-	kind  model.IxHeaderKind
+	pick  int          // UI.ixPics as it was asked for
 	path  string
 	thumb []byte
 }
@@ -239,10 +240,17 @@ func (u *UI) pickHeaderFile(card *ixCardState, kind model.IxHeaderKind) {
 		ix.picked = make(chan ixPicked, 1)
 	}
 	ix.picking = true
+	u.ixPics++
+	pick := u.ixPics
+	if card != nil {
+		card.want = pick
+	} else {
+		ix.want = pick
+	}
 	out, notify, img := ix.picked, u.images.invalidate, kind == model.IxHeaderImage
 	go func() {
 		paths, err := openFiles("Choose the header's file", false, filters...)
-		r := ixPicked{card: card, kind: kind}
+		r := ixPicked{card: card, pick: pick}
 		if err == nil && len(paths) > 0 {
 			r.path = paths[0]
 			if img {
@@ -296,13 +304,11 @@ func (u *UI) interactivePanel(gtx C) D {
 		ix.picking = false
 		switch {
 		case r.path == "":
-		case r.card == nil && ix.header == r.kind:
-			u.ixPics++
-			ix.file, ix.thumb, ix.pic = r.path, r.thumb, u.ixPics
-		case r.card != nil && r.card.header == r.kind:
-			// The card may have moved since, or be gone.
-			u.ixPics++
-			r.card.file, r.card.thumb, r.card.pic = r.path, r.thumb, u.ixPics
+		case r.card == nil && ix.want == r.pick:
+			ix.file, ix.thumb, ix.pic = r.path, r.thumb, r.pick
+		case r.card != nil && r.card.want == r.pick && slices.Contains(ix.cards, r.card):
+			// The card may have moved since.
+			r.card.file, r.card.thumb, r.card.pic = r.path, r.thumb, r.pick
 		}
 	default:
 	}
@@ -311,7 +317,7 @@ func (u *UI) interactivePanel(gtx C) D {
 	}
 	for i, k := range model.IxHeaderKinds {
 		if u.btn("ix:hk:"+itoa(i)).Clicked(gtx) && ix.header != k {
-			ix.header, ix.file, ix.thumb = k, "", nil
+			ix.header, ix.file, ix.thumb, ix.want = k, "", nil, 0
 		}
 	}
 	for i, t := range model.IxTypes {
@@ -1122,7 +1128,7 @@ func (u *UI) ixCardClicks(gtx C, ix *ixState) {
 		key := "ix:c:" + itoa(i) + ":"
 		for j, k := range []model.IxHeaderKind{model.IxHeaderImage, model.IxHeaderVideo} {
 			if u.btn(key+"hk:"+itoa(j)).Clicked(gtx) && c.header != k {
-				c.header, c.file, c.thumb = k, "", nil
+				c.header, c.file, c.thumb, c.want = k, "", nil, 0
 			}
 		}
 		if u.btn(key+"file").Clicked(gtx) && u.dialog.isOpen() {

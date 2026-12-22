@@ -13,6 +13,7 @@ import (
 	"gioui.org/op"
 	"gioui.org/unit"
 
+	"github.com/chomosuke9/wazzapclients/internal/filepick"
 	"github.com/chomosuke9/wazzapclients/internal/mock"
 	"github.com/chomosuke9/wazzapclients/internal/model"
 )
@@ -170,41 +171,76 @@ func TestInteractiveExtra(t *testing.T) {
 	}
 }
 
-// TestInteractivePicked moves a card while its picture is being read, and
-// changes a header's kind: the file goes to the card it was picked for, or
-// nowhere, and the preview shows a new picture under a new ID.
+// TestInteractivePicked moves a card, takes it out and changes a header's
+// kind (and back) while a file is being picked: the file goes to the card it
+// was picked for, or nowhere, and the preview shows a new picture under a
+// new ID.
 func TestInteractivePicked(t *testing.T) {
 	st := newSlashTest(t, "rina")
 	u := st.u
+	files := make(chan string)
+	old := openFiles
+	defer func() { openFiles = old }()
+	openFiles = func(string, bool, ...filepick.Filter) ([]string, error) { return []string{<-files}, nil }
 	u.openInteractive()
 	st.frame()
 	ix := &u.dialog.ix
-	ix.typ = model.IxTypeCarousel
-	a, b := newIxCard(), newIxCard()
-	ix.cards = []*ixCardState{a, b}
-	ix.picked = make(chan ixPicked, 1)
-	pick := func(r ixPicked) {
-		ix.picked <- r
+	click := func(key string) {
+		u.btn(key).Click()
 		st.frame()
 	}
-	ix.cards[0], ix.cards[1] = b, a
-	pick(ixPicked{card: a, kind: model.IxHeaderImage, path: "a.jpg"})
-	if a.file != "a.jpg" || b.file != "" {
-		t.Fatalf("a has %q, b %q", a.file, b.file)
+	// pick asks for a file with the button key, does then, and has it come.
+	pick := func(key, path string, then func()) {
+		t.Helper()
+		click(key)
+		if !ix.picking {
+			t.Fatalf("%s doesn't pick a file", key)
+		}
+		then()
+		files <- path
+		for i := 0; ix.picking; i++ {
+			if i == 1000 {
+				t.Fatal("the file never came")
+			}
+			time.Sleep(time.Millisecond)
+			st.frame()
+		}
+	}
+	kind := func(k model.IxHeaderKind) string { return "ix:hk:" + itoa(slices.Index(model.IxHeaderKinds, k)) }
+
+	click(kind(model.IxHeaderImage))
+	pick("ix:file", "a.jpg", func() {
+		click(kind(model.IxHeaderVideo))
+		click(kind(model.IxHeaderImage))
+	})
+	if ix.file != "" {
+		t.Fatalf("the header changed and back has %q", ix.file)
+	}
+	pick("ix:file", "a.jpg", func() {})
+	if ix.file != "a.jpg" {
+		t.Fatalf("the header has %q", ix.file)
+	}
+
+	click("ix:type:" + itoa(slices.Index(model.IxTypes, model.IxTypeCarousel)))
+	a, b := ix.cards[0], ix.cards[1]
+	pick("ix:c:0:file", "a.jpg", func() { click("ix:c:0:right") })
+	if ix.cards[1] != a || a.file != "a.jpg" || b.file != "" {
+		t.Fatalf("moved: a has %q, b %q", a.file, b.file)
 	}
 	was := a.pic
-	pick(ixPicked{card: a, kind: model.IxHeaderImage, path: "b.jpg"})
-	if a.pic == was {
-		t.Fatal("a new picture goes by the old one's ID")
+	pick("ix:c:1:file", "b.jpg", func() {})
+	if a.file != "b.jpg" || a.pic == was {
+		t.Fatalf("a has %q, as picture %d after %d", a.file, a.pic, was)
 	}
-	a.header, a.file = model.IxHeaderVideo, ""
-	pick(ixPicked{card: a, kind: model.IxHeaderImage, path: "a.jpg"})
+	pick("ix:c:1:file", "c.jpg", func() {
+		click("ix:c:1:hk:1")
+		click("ix:c:1:hk:0")
+	})
 	if a.file != "" {
-		t.Fatalf("a picture came back as a video: %q", a.file)
+		t.Fatalf("the card changed and back has %q", a.file)
 	}
-	ix.header = model.IxHeaderNone
-	pick(ixPicked{kind: model.IxHeaderImage, path: "a.jpg"})
-	if ix.file != "" {
-		t.Fatalf("a header without a file has %q", ix.file)
+	pick("ix:c:1:file", "c.jpg", func() { click("ix:c:1:del") })
+	if a.file != "" || b.file != "" || len(ix.cards) != 1 {
+		t.Fatalf("taken out: a has %q, b %q, %d cards", a.file, b.file, len(ix.cards))
 	}
 }
