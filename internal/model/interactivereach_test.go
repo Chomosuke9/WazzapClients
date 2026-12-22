@@ -118,6 +118,14 @@ func TestReachNamedFlows(t *testing.T) {
 			if a.Apps != b.Apps {
 				t.Errorf("%s, group %v: %v, written out %v", k.NativeName(), group, a.Apps, b.Apps)
 			}
+			offer := InteractiveDraft{Type: IxTypeOffer, Offer: IxOffer{Text: "Sale", Code: "HEMAT"}}
+			offer.Buttons = []IxButton{typed}
+			a = offer.Reach(group)
+			offer.Buttons = []IxButton{named}
+			b = offer.Reach(group)
+			if a.Apps != b.Apps || !slices.Equal(a.Notes, b.Notes) {
+				t.Errorf("an offer with %s, group %v: %v, written out %v", k.NativeName(), group, a, b)
+			}
 		}
 	}
 }

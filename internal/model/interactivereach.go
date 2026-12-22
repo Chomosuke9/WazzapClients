@@ -242,7 +242,7 @@ func (d *InteractiveDraft) Reach(group bool) IxReach {
 }
 
 func (d *InteractiveDraft) offerReach(r *IxReach, group bool) {
-	reply := slices.ContainsFunc(d.Buttons, func(b IxButton) bool { return b.Kind == IxQuickReply })
+	reply := slices.ContainsFunc(d.Buttons, func(b IxButton) bool { return b.typed().Kind == IxQuickReply })
 	switch {
 	case group || d.CopyForMac:
 		r.limit(IxDegraded, "WhatsApp Web doesn't show the offer, only the message's text. Put the code or link in it too.", IxWeb)

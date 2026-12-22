@@ -197,7 +197,7 @@ func ixCopies(d *model.InteractiveDraft) bool {
 	case model.IxTypeOffer:
 		return true
 	case model.IxTypeButtons:
-		return slices.ContainsFunc(d.Buttons, func(b model.IxButton) bool { return b.Kind == model.IxCopy })
+		return slices.ContainsFunc(d.Buttons, func(b model.IxButton) bool { return b.Name() == "cta_copy" })
 	}
 	return false
 }
