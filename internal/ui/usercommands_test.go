@@ -96,9 +96,8 @@ func TestUserCommand(t *testing.T) {
 		return slices.ContainsFunc(st.b.Messages("rina", 1000), func(m *model.Message) bool { return m.FromMe && m.Text == "Hello, Rina!" })
 	}
 	st.until("sent", sent)
-	if n := len(st.u.slash.notes["rina"]); n != 0 {
-		t.Fatalf("%d notes left", n)
-	}
+	// The run ends a little after what it sends, and takes its note along.
+	st.until("its note gone", func() bool { return len(st.u.slash.notes["rina"]) == 0 })
 
 	// Off and removed, it's just text.
 	c := st.u.userCmds[0]
