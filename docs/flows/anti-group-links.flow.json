@@ -19,8 +19,8 @@
       "kind": "code",
       "x": 260,
       "y": 0,
-      "text": "// Admins may send links, and only an admin can delete them.\nconst { participants } = await sock.groupMetadata(ctx.chat.id);\nconst aku = participants.find((p) => p.me), dia = participants.find((p) => p.id === ctx.sender.id);\nreturn aku?.admin && !dia?.admin ? \"ya\" : \"tidak\";",
-      "save": "boleh_tegur"
+      "text": "// Admins may send links, and only an admin can delete them.\nconst { participants } = await sock.groupMetadata(ctx.chat.id);\nconst me = participants.find((p) => p.me), them = participants.find((p) => p.id === ctx.sender.id);\nreturn me?.admin && !them?.admin ? \"yes\" : \"no\";",
+      "save": "may_warn"
     },
     {
       "id": 3,
@@ -28,10 +28,10 @@
       "x": 520,
       "y": 0,
       "lines": [
-        "ya"
+        "yes"
       ],
       "match": "exact",
-      "what": "boleh_tegur"
+      "what": "may_warn"
     },
     {
       "id": 4,
@@ -45,7 +45,7 @@
       "x": 1040,
       "y": 0,
       "text": "1",
-      "save": "langgar",
+      "save": "warnings",
       "how": 1,
       "keep": 1
     },
@@ -58,14 +58,14 @@
         "2"
       ],
       "match": "more",
-      "what": "langgar"
+      "what": "warnings"
     },
     {
       "id": 7,
       "kind": "send",
       "x": 1560,
       "y": 0,
-      "text": "🚫 {mention} sudah tiga kali mengirim link grup, jadi dikeluarkan."
+      "text": "🚫 {mention} sent three group links, and was removed."
     },
     {
       "id": 8,
@@ -79,7 +79,7 @@
       "x": 2080,
       "y": 0,
       "text": "0",
-      "save": "langgar",
+      "save": "warnings",
       "keep": 1
     },
     {
@@ -87,7 +87,7 @@
       "kind": "send",
       "x": 1560,
       "y": 120,
-      "text": "⚠️ {mention}, jangan kirim link grup di sini. Peringatan *{langgar}* dari 3."
+      "text": "⚠️ {mention}, please don't send group links here. Warning *{warnings}* of 3."
     }
   ],
   "links": [

@@ -150,22 +150,22 @@ func TestReadyFlows(t *testing.T) {
 }
 
 func TestReadyGames(t *testing.T) {
-	r := ready(t, "Suit")
-	r.gives(".suit", 1)
+	r := ready(t, "Rock paper scissors")
+	r.gives(".rps", 1)
 	won := 0
 	for range 30 {
-		s := r.presses(1, "✊ Batu", "22@lid", "Budi")
-		if strings.Contains(s, "Kamu menang") {
+		s := r.presses(1, "✊ Rock", "22@lid", "Budi")
+		if strings.Contains(s, "You win") {
 			won++
-			like(t, s, `aku \*Gunting\*.*Total menang: `+strconv.Itoa(won)+"$")
+			like(t, s, `I picked \*Scissors\*.*Your wins: `+strconv.Itoa(won)+"$")
 		} else {
-			like(t, s, `aku \*Kertas\*\.\nAku menang|aku juga \*Batu\*`)
+			like(t, s, `I picked \*Paper\*\.\nI win|and so did I`)
 		}
 	}
 	// Someone else who presses has wins of their own.
 	for range 30 {
-		if s := r.presses(1, "✊ Batu", "33@lid", "Sari"); strings.Contains(s, "Kamu menang") {
-			like(t, s, "Total menang: 1$")
+		if s := r.presses(1, "✊ Rock", "33@lid", "Sari"); strings.Contains(s, "You win") {
+			like(t, s, "Your wins: 1$")
 			break
 		}
 	}
@@ -174,14 +174,14 @@ func TestReadyGames(t *testing.T) {
 func TestReadyGroups(t *testing.T) {
 	r := ready(t, "Anti group links")
 	for i := range 3 {
-		s := r.gives("gabung https://chat.whatsapp.com/AbC123 ya", 1)[0]
+		s := r.gives("join https://chat.whatsapp.com/AbC123 now", 1)[0]
 		if i < 2 {
-			like(t, s, `@22, jangan.*\*`+strconv.Itoa(i+1)+`\* dari 3`)
+			like(t, s, `@22, please don't.*\*`+strconv.Itoa(i+1)+`\* of 3`)
 		} else {
-			like(t, s, "dikeluarkan")
+			like(t, s, "was removed")
 		}
 	}
-	del := "delete gabung https://chat.whatsapp.com/AbC123 ya"
+	del := "delete join https://chat.whatsapp.com/AbC123 now"
 	if want := []string{del, del, del, "group 22@lid"}; !slices.Equal(r.f.did, want) {
 		t.Errorf("did %q", r.f.did)
 	}
@@ -198,12 +198,12 @@ func TestReadyGroups(t *testing.T) {
 	r.f.evs = append(r.f.evs, model.MessageEvent{New: true, Msg: &model.Message{ID: "j", ChatID: "g@g.us", Kind: model.KindSystem, Time: time.Now().Add(time.Second),
 		Moved: &model.MembersMoved{IDs: []string{"44@lid"}, Names: []string{"Ayu"}}}})
 	r.wait("a welcome", func() bool { return len(r.f.sent) == 1 })
-	like(t, r.texts()[0], "Selamat datang @44 di")
+	like(t, r.texts()[0], "Welcome to .*, @44!")
 }
 
 func TestReadyStickers(t *testing.T) {
 	r := ready(t, "Photo to sticker")
-	like(t, r.gives(".s", 1)[0], "foto|balas")
+	like(t, r.gives(".s", 1)[0], "reply to a photo")
 	r.f.photo = onePixel
 	r.gets(&model.Message{ID: "photo", ChatID: "rina", Text: ".sticker", Media: model.MediaImage, Time: time.Now(), Sender: "Budi", SenderID: "22@lid"})
 	r.wait("a sticker", func() bool { return len(r.f.sent) == 2 })
@@ -228,9 +228,9 @@ func TestReadyWeb(t *testing.T) {
 	was := webClient
 	t.Cleanup(func() { webClient = was })
 	webClient = &http.Client{Transport: pages{
-		"wttr.in/Surabaya": `{"current_condition":[{"temp_C":"31","FeelsLikeC":"35","humidity":"60","windspeedKmph":"9","lang_id":[{"value":"Cerah"}],"weatherDesc":[{"value":"Sunny"}]}]}`,
+		"wttr.in/London": `{"current_condition":[{"temp_C":"31","FeelsLikeC":"35","humidity":"60","windspeedKmph":"9","weatherDesc":[{"value":"Sunny"}]}]}`,
 	}}
-	like(t, ready(t, "Cuaca").gives(".cuaca Surabaya", 1)[0], `Cuaca di Surabaya\*\n\nCerah\n🌡️ 31°C, terasa 35°C.*9 km/jam$`)
+	like(t, ready(t, "Weather").gives(".weather London", 1)[0], `Weather in London\*\n\nSunny\n🌡️ 31°C, feels like 35°C.*9 km/h$`)
 }
 
 // TestPick picks among a text's lines, and between two numbers.
@@ -249,5 +249,26 @@ func TestPick(t *testing.T) {
 	}
 	if len(got) != 3 || !got["a\nb"] || !got["two\nlines"] || !got["c"] {
 		t.Errorf("%v", got)
+	}
+}
+
+// TestTake takes parts of a page's answer.
+func TestTake(t *testing.T) {
+	const page = ` {"a":{"list":[{"n":1.50},"last"]},"none":null} `
+	for path, want := range map[string]string{"": strings.TrimSpace(page), "a.list.0.n": "1.50", "a.list[-1]": "last", "none": "", "a.list.0": `{"n":1.50}`} {
+		if got, err := Take(page, path); err != nil || got != want {
+			t.Errorf("%q gives %q, %v", path, got, err)
+		}
+	}
+	for _, path := range []string{"b", "a.list.2", "a.list.x", "none.x"} {
+		if got, err := Take(page, path); err == nil {
+			t.Errorf("%q gives %q", path, got)
+		}
+	}
+	if !(&Block{Kind: DoAsk}).Accepts("anything") {
+		t.Error("a plain question takes no answer")
+	}
+	if got := (&Block{Kind: DoSet, How: SetAppend}).value("a", "b"); got != "ab" {
+		t.Errorf("adding to a text gives %q", got)
 	}
 }

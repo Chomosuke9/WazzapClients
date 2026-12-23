@@ -166,8 +166,11 @@ they run from your own account.
 </table>
 
 **[Bot builder](docs/bots.md)** answers messages for you: rules made in a form, flows drawn by dragging
-blocks, with buttons, lists and carousels to answer, or JavaScript bots, including ones written for
-Baileys, with files, the network and other programs at hand.
+blocks, with buttons, lists and carousels to answer, or JavaScript bots with most of
+[Baileys' functions](docs/bots.md#every-function-of-sock), files, the network and other programs at hand.
+There are [a few flows to import](docs/bots.md#flows-to-import) and start from.
+
+<img src="docs/screenshots/flow.png" alt="The flow editor, with a flow being tried in the chat beside it" width="900">
 
 Also available: Extended mentions (`@admin` and custom groups of people), Raw photo
 quality, Block screen recording, Premium stickers and Smartwatch access.
@@ -310,7 +313,8 @@ internal/ui/          the Gio interface, from the chat list to the photo editor
 internal/wa/          hypermeow backend and the SQLite message store
 internal/mock/        the demo backend
 internal/command/     slash commands
-internal/usercmd/     slash commands written in JavaScript
+internal/usercmd/     slash commands and bots written in JavaScript
+internal/bot/         the Bot builder: rules, flows and what runs them
 internal/auto/        AFK replies
 internal/accounts/    linked accounts and how each runs in the background
 internal/sticker/     sticker creation, with its own lossless WebP encoder

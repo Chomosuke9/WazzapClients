@@ -1,7 +1,7 @@
 {
   "wazzapFlow": 1,
-  "name": "Cuaca",
-  "about": "The weather in a city, now. Try: .cuaca Surabaya",
+  "name": "Weather",
+  "about": "The weather in a city, now. Try: .weather London",
   "blocks": [
     {
       "id": 1,
@@ -9,8 +9,8 @@
       "x": 0,
       "y": 0,
       "lines": [
-        ".cuaca",
-        "/cuaca"
+        ".weather",
+        "/weather"
       ],
       "match": "command",
       "from": "everyone"
@@ -28,7 +28,7 @@
       "kind": "send",
       "x": 520,
       "y": 0,
-      "text": "Kota mana? Contoh: .cuaca Surabaya",
+      "text": "Which city? For example: .weather London",
       "quote": true
     },
     {
@@ -36,7 +36,7 @@
       "kind": "web",
       "x": 520,
       "y": 120,
-      "text": "https://wttr.in/{args}?lang=id&format=j1",
+      "text": "https://wttr.in/{args}?format=j1",
       "save": "data",
       "part": "current_condition.0"
     },
@@ -45,15 +45,15 @@
       "kind": "code",
       "x": 780,
       "y": 120,
-      "text": "const c = JSON.parse(ctx.vars.data);\nreturn (c.lang_id ?? c.weatherDesc)[0].value + \"\\n🌡️ \" + c.temp_C + \"°C, terasa \" + c.FeelsLikeC + \"°C\\n💧 Lembap \" + c.humidity + \"%\\n💨 Angin \" + c.windspeedKmph + \" km/jam\";",
-      "save": "cuaca"
+      "text": "const c = JSON.parse(ctx.vars.data);\nreturn c.weatherDesc[0].value.trim() + \"\\n🌡️ \" + c.temp_C + \"°C, feels like \" + c.FeelsLikeC + \"°C\\n💧 Humidity \" + c.humidity + \"%\\n💨 Wind \" + c.windspeedKmph + \" km/h\";",
+      "save": "weather"
     },
     {
       "id": 6,
       "kind": "send",
       "x": 1040,
       "y": 120,
-      "text": "*Cuaca di {args}*\n\n{cuaca}",
+      "text": "*Weather in {args}*\n\n{weather}",
       "quote": true
     },
     {
@@ -61,7 +61,7 @@
       "kind": "send",
       "x": 780,
       "y": 240,
-      "text": "Cuaca di {args} tidak ditemukan.",
+      "text": "I couldn't find the weather in {args}.",
       "quote": true
     }
   ],

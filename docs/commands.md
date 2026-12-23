@@ -122,7 +122,7 @@ All but `user` need `await`.
 | `groupSettingUpdate(jid, setting)` | `"announcement"`, `"not_announcement"`, `"locked"`, `"unlocked"` |
 | `groupInviteCode(jid)`, `groupRevokeInvite(jid)`, `groupLeave(jid)` | |
 | `downloadMedia(message)` | What a message's file holds |
-| Baileys' others | Making and joining groups, communities, channels, your profile and privacy, receipts, raw nodes (`query`): those [bots](bots.md#baileys-bots) have |
+| Baileys' others | Making and joining groups, communities, channels, your profile and privacy, receipts, raw nodes (`query`): see [every function of `sock`](bots.md#every-function-of-sock) |
 
 `sendMessage`'s content is one of these:
 

@@ -84,23 +84,14 @@ Your bots, saves them all to a zip. **Import flows** takes such files, several a
 
 | | |
 | --- | --- |
-| **Suit** | `.suit`, rock, paper, scissors with buttons, which counts each person's wins |
+| **Rock paper scissors** | `.rps`, a game with buttons, which counts each person's wins |
 | **Photo to sticker** | `.s`, a sticker of a photo |
 | **Welcome and goodbye** | greets who joins a group, and says goodbye to who leaves |
 | **Anti group links** | deletes links to other groups, and removes who sends a third one; it needs you to be an admin |
-| **Cuaca** | `.cuaca Bandung`, the weather, from wttr.in |
-| **Kora** | an assistant |
+| **Weather** | `.weather London`, the weather, from wttr.in |
 
-[Kora](flows/kora-asisten-pintar.flow.json) is an assistant of 43 blocks that takes plain
-sentences, slang and typos included, and several requests at once: `kora makan siang 25rb terus ingatkan aku besok jam 7
-bayar listrik dan besok hujan nggak?`. It keeps track of money (categories, limits, reports), reminds, remembers what
-it's told, keeps lists, does sums, and looks up the weather (Open-Meteo), exchange rates (open.er-api.com) and Wikipedia.
-In private it listens to what comes next for a few minutes, so `kalau Surabaya?` or `eh jam 8 aja` is enough; in a group
-it answers when it's called. No AI service is behind it. Anyone who writes "kora" to you gets an answer from your account,
-unless its Message block is set to you alone.
-
-They speak Indonesian. Commands begin with a dot or a slash, and anyone may use them, you too, unless the
-start says otherwise. Those from the web send what's asked for to the site named.
+Commands begin with a dot or a slash, and anyone may use them, you too, unless the start says otherwise. Weather
+sends the city asked for to wttr.in.
 
 ### Interactive messages in a flow
 
@@ -227,10 +218,8 @@ and `decode`; `generateWAMessageFromContent`, `generateWAMessageContent`, `prepa
 `contacts.upsert`, `chats.update`, `chats.delete`, `blocklist.update`, and `ev.process`. History (`messaging-history.set`) and
 `creds.update` never come. `sock.ws.on("CB:…")` hears the raw nodes, and `sock.query` and `sock.sendNode` send them.
 
-**The rest of `sock`.** Groups (`groupCreate`, `groupAcceptInvite`, `groupRequestParticipantsList`...), communities,
-channels, your profile and privacy, `rejectCall`, `fetchStatus`, `getBusinessProfile`, `sendReceipts` and more: about
-125 of the 160 functions Baileys documents. The others (labels, quick replies, usernames, a business's own
-catalog) fail saying that they aren't in this app. `logout` and `requestPairingCode` fail on purpose.
+**The rest of `sock`.** Groups, communities, channels, your profile, privacy and more: about 125 of the 160 functions
+Baileys documents, all in [Every function of `sock`](#every-function-of-sock).
 
 What still differs:
 
@@ -243,18 +232,113 @@ What still differs:
 - `profilePictureUrl` gives a `data:` URL, which `sendMessage` and `fetch` take.
 - `readMessages` reads whole chats, as the app does.
 
+### Every function of `sock`
+
+Arguments are Baileys' unless said otherwise, and all of them need `await`. They work in your own
+[slash commands](commands.md) too, whose page says more about the first two rows. In ghost mode (`/ghost`), those others
+would notice fail. Most of these ask WhatsApp, so they need a connection.
+
+| Messages | |
+| --- | --- |
+| `sendMessage`, `relayMessage`, `chatModify`, `star`, `readMessages` | Sending, and what's done to chats and messages |
+| `getMessage(key)`, `fetchMessages(jid, limit)`, `chats()`, `contacts()`, `pickFile(title)`, `downloadMedia(message)` | The app's own, not Baileys': what's stored here, and files |
+| `unscheduleMessage(jid, key)` | Cancels a scheduled message |
+| `sendReceipt(jid, participant, ids, type)`, `sendReceipts(keys, type)` | Receipts for single messages, where `readMessages` reads the chat |
+| `sendPresenceUpdate(type, jid)`, `presenceSubscribe(jid)` | Typing and online; `presence.update` brings theirs |
+| `fetchMessageHistory(count, oldestKey, oldestTime)` | Asks your phone for up to 50 older messages; the time is in milliseconds |
+| `requestPlaceholderResend(key)` | Asks your phone for a message that didn't decrypt |
+| `rejectCall(id, from)`, `createCallLink(type)` | `type` is `"audio"` or `"video"`; gives the link's token |
+
+| People | |
+| --- | --- |
+| `onWhatsApp(...phones)` | Who has WhatsApp |
+| `profilePictureUrl(jid, type)`, `fetchStatus(...jids)` | A picture, and what people wrote as their about |
+| `getLIDsForPNs(jids)`, `getPNForLID(lid)`, `signalRepository.lidMapping` | Phone numbers to LIDs, and back |
+| `resolveUsername(name)` | Who has a username |
+| `updateBlockStatus(jid, action)`, `fetchBlocklist()` | Blocking |
+| `fetchDisappearingDuration(...jids)` | Their default timers |
+| `getBusinessProfile(jid)`, `getCatalog({ jid, limit, cursor })`, `getCollections(jid)`, `getOrderDetails(id, token)` | Businesses. The last three give whatsmeow's fields, not Baileys' |
+| `getBotListV2()` | Meta's AI characters |
+
+| You | |
+| --- | --- |
+| `updateProfileName(name)`, `updateProfileStatus(text)` | Your name and about |
+| `updateProfilePicture(jid, picture)`, `removeProfilePicture(jid)` | Yours, or a group's; a Buffer or `{ url }`, cut to a square |
+| `fetchPrivacySettings()` | All of them |
+| `updateLastSeenPrivacy`, `updateOnlinePrivacy`, `updateProfilePicturePrivacy`, `updateStatusPrivacy`, `updateReadReceiptsPrivacy`, `updateGroupsAddPrivacy`, `updateMessagesPrivacy`, `updateCallPrivacy` | Take a value, such as `"all"`, `"contacts"` or `"none"` |
+| `updateDefaultDisappearingMode(seconds)` | The timer of new chats |
+
+| Groups | |
+| --- | --- |
+| `groupCreate(name, jids)`, `groupLeave(jid)` | |
+| `groupMetadata(jid)`, `groupFetchAllParticipating()` | One group, or all you're in |
+| `groupUpdateSubject(jid, text)`, `groupUpdateDescription(jid, text)`, `groupSettingUpdate(jid, setting)` | |
+| `groupParticipantsUpdate(jid, jids, action)` | `"add"`, `"remove"`, `"promote"` or `"demote"` |
+| `groupRequestParticipantsList(jid)`, `groupRequestParticipantsUpdate(jid, jids, action)` | Who asks to join; `"approve"` or `"reject"` |
+| `groupInviteCode(jid)`, `groupRevokeInvite(jid)`, `groupGetInviteInfo(code)`, `groupAcceptInvite(code)`, `groupAcceptInviteV4(key, message)` | A code may be the whole link |
+| `groupToggleEphemeral(jid, seconds)` | Disappearing messages, 0 for off |
+| `groupMemberAddMode(jid, mode)` | `"all_member_add"` or `"admin_add"` |
+| `groupJoinApprovalMode(jid, mode)` | `"on"` or `"off"` |
+| `groupMemberShareHistoryMode(jid, mode)` | `"all_member_share"` or `"admin_share"` |
+| `updateMemberLabel(jid, text)` | Your member tag there |
+
+| Communities | |
+| --- | --- |
+| `communityCreate(name, description)`, `communityCreateGroup(name, jids, community)` | |
+| `communityLinkGroup(group, community)`, `communityUnlinkGroup(group, community)`, `communityFetchLinkedGroups(jid)` | |
+| `communityMetadata`, `communityFetchAllParticipating`, `communityUpdateSubject`, `communityUpdateDescription`, `communitySettingUpdate`, `communityLeave`, `communityParticipantsUpdate`, `communityRequestParticipantsList`, `communityRequestParticipantsUpdate`, `communityInviteCode`, `communityRevokeInvite`, `communityGetInviteInfo`, `communityAcceptInvite`, `communityAcceptInviteV4`, `communityToggleEphemeral`, `communityMemberAddMode`, `communityJoinApprovalMode` | The groups' functions by another name |
+
+| Channels | |
+| --- | --- |
+| `newsletterCreate(name, description)`, `newsletterDelete(jid)` | |
+| `newsletterMetadata("jid" or "invite", key)`, `newsletterSubscribers(jid)`, `newsletterAdminCount(jid)` | |
+| `newsletterFollow(jid)`, `newsletterUnfollow(jid)`, `newsletterMute(jid)`, `newsletterUnmute(jid)` | |
+| `newsletterUpdate(jid, { name, description, picture })`, `newsletterUpdateName(jid, name)`, `newsletterUpdateDescription(jid, text)`, `newsletterUpdatePicture(jid, picture)`, `newsletterRemovePicture(jid)` | |
+| `newsletterChangeOwner(jid, user)`, `newsletterDemote(jid, user)` | |
+| `newsletterReactMessage(jid, serverId, emoji)` | No emoji takes it back |
+| `newsletterFetchMessages(jid, count, since, after, before)` | Up to 100; only `before`, a server ID, narrows them |
+| `subscribeNewsletterUpdates(jid)` | Live reactions and views, for the seconds it gives |
+
+| WhatsApp's own nodes | |
+| --- | --- |
+| `query(node)`, `sendNode(node)`, `generateMessageTag()`, `ws.on("CB:…")` | |
+| `waUploadToServer(file, { mediaType })`, `uploadMedia(type, bytes)`, `downloadPart(type, message)` | Files on WhatsApp's servers |
+
+These are there only so that bots that call them go on. The app sees to what they're for: `resyncAppState`, `cleanDirtyBits`,
+`uploadPreKeys`, `uploadPreKeysToServerIfRequired`, `assertSessions`, `getUSyncDevices`, `fetchPrivacyTokens`,
+`issuePrivacyTokens`, `sendPeerDataOperationMessage`, `sendWAMBuffer`, `executeInitQueries`, `refreshMediaConn`,
+`updateMediaMessage`, `getMediaHost`, `fetchRecentConversations`, `waitForMessage`, `waitForSocketOpen`,
+`waitForConnectionUpdate`, `onUnexpectedError`, `connect`, `disconnect`, `destroy`, `getStatus`. `end` only stops the events of `sock.ev`.
+
+These fail: `logout` and `requestPairingCode` on purpose, and the rest because the app can't do them.
+
+- Labels: `addLabel`, `addChatLabel`, `removeChatLabel`, `addMessageLabel`, `removeMessageLabel`.
+- Contacts and usernames: `addOrEditContact`, `removeContact`, `getUsername`, `checkUsernameAvailability`, `setUsername`,
+  `removeUsername`, `setUsernameKey`, `removeUsernameKey`, `fetchUsernames`.
+- Groups: `groupAllowAdminReports`, `groupReportMessageToAdmins`, `groupFetchAdminReports`, `sendGroupHistory`,
+  `importGroupHistoryBundle`.
+- A business of your own: `updateBussinesProfile`, `updateCoverPhoto`, `removeCoverPhoto`, `productCreate`, `productUpdate`,
+  `productDelete`, `addOrEditQuickReply`, `removeQuickReply`, `getAgents`, `getChatAssignment`, `assignChat`,
+  `getAssignedChats`, `unassignChat`.
+- Others: `updateDisableLinkPreviewsPrivacy`, `executeUSyncQuery`, `fetchAccountReachoutTimelock`, `setCallStanzaHandler`,
+  `offerCall`, `updateServerSideStatus`, `sendStatusMentions`.
+
 ### What it has of Node
 
 - `require` of your own files, JSON and `node_modules`, starting at the bot's folder (**Open its
   folder**). An imported file starts where that file is. A file taken out of `require.cache` is read again.
 - `fs` (streams and `watchFile` too), `fs/promises`, `path`, `os`, `child_process` (`exec`, `execFile`, `spawn` and their `Sync`s), `crypto`
   (hashes, HMAC, AES, PBKDF2, random), `stream`, `http` and `https` (requests, and `http.createServer`), `zlib`, `events`,
-  `util`, `buffer`, `url`, `querystring`, `readline`, `timers`, `assert`, `perf_hooks`, `process`.
+  `util`, `buffer`, `url`, `querystring`, `string_decoder`, `readline`, `timers`, `assert`, `perf_hooks`, `process`, and
+  `stream/promises`, `stream/consumers`, `stream/web`, `timers/promises` and `readline/promises`.
+- In part: `module` (`createRequire`), `async_hooks` (`AsyncLocalStorage`), `dns` (`lookup` gives the name back as the
+  address), `tty`, `v8` (memory), and `cluster` and `worker_threads`, which only say that this is the main process.
 - `fetch`, `FormData`, `Blob`, `AbortController`, `Buffer`, `setInterval`, `structuredClone`, `performance`, and `Intl` and
   `toLocaleString` in Indonesian, English, Spanish, Portuguese and German.
-- Small stand-ins for the packages bots load most, used unless the real one is in `node_modules`: `axios`, `node-fetch`,
+- Small stand-ins for the packages bots load most, used unless the real one is in `node_modules`: `axios`, `node-fetch`, `undici`,
   `form-data`, `express`, `moment` and `moment-timezone`, `node-cron`, `node-schedule`, `node-cache`, `file-type`, `mime-types`,
-  `dotenv`, `lowdb`, `uuid`, `chalk` and others that color text, `pino`, `@hapi/boom` and `qrcode-terminal`.
+  `dotenv`, `lowdb`, `uuid`, `chalk` and others that dress up text (`colors`, `figlet`, `gradient-string`, `boxen`, `ora`...), `pino`, `pino-pretty`,
+  `@hapi/boom`, `qrcode-terminal`, `mime`, `cron`, `nanoid`, `ms`, `humanize-duration`, `parse-ms`, `async-mutex`, `cors` and `body-parser`.
 
 Not there: native modules (`sharp`, `canvas`, `better-sqlite3`), raw sockets (`net`, `ws`), workers, async generators
 (`async function*`) and TypeScript. A program can stand in for some, run with `child_process`, such as `ffmpeg` or `python`.

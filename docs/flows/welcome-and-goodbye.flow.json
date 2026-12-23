@@ -22,15 +22,15 @@
       "kind": "send",
       "x": 260,
       "y": 0,
-      "text": "👋 Selamat datang {mention} di *{chat}*!\n\nKenalan dulu yuk: nama, asal, dan makanan favorit."
+      "text": "👋 Welcome to *{chat}*, {mention}!\n\nTell us about yourself: your name, where you're from and your favourite food."
     },
     {
       "id": 4,
       "kind": "set",
       "x": 260,
       "y": 120,
-      "text": "Sampai jumpa, {name}. Jangan lupa bawa sandalmu. 🩴\n{name} telah pergi. Kita simpan kerupuknya. 🥲\nDadah {name}, pintu grup selalu terbuka! 👋",
-      "save": "pamit",
+      "text": "See you, {name}. Don't forget your shoes. 👟\n{name} has left. More snacks for us. 🥲\nBye {name}, the door is always open! 👋",
+      "save": "goodbye",
       "how": 4
     },
     {
@@ -38,7 +38,7 @@
       "kind": "send",
       "x": 520,
       "y": 120,
-      "text": "{pamit}"
+      "text": "{goodbye}"
     }
   ],
   "links": [

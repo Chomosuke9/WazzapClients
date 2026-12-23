@@ -1,7 +1,7 @@
 {
   "wazzapFlow": 1,
-  "name": "Suit",
-  "about": "Rock, paper, scissors with buttons. It counts your wins. Try: .suit",
+  "name": "Rock paper scissors",
+  "about": "Play against the bot with buttons. It counts your wins. Try: .rps",
   "blocks": [
     {
       "id": 1,
@@ -9,8 +9,8 @@
       "x": 0,
       "y": 0,
       "lines": [
-        ".suit",
-        "/suit"
+        ".rps",
+        "/rps"
       ],
       "match": "command",
       "from": "everyone"
@@ -20,11 +20,11 @@
       "kind": "buttons",
       "x": 260,
       "y": 0,
-      "text": "Suit lawan bot! Pilih:",
+      "text": "Rock, paper, scissors against the bot! Pick one:",
       "lines": [
-        "✊ Batu",
-        "✌️ Gunting",
-        "✋ Kertas"
+        "✊ Rock",
+        "✌️ Scissors",
+        "✋ Paper"
       ]
     },
     {
@@ -32,8 +32,8 @@
       "kind": "code",
       "x": 520,
       "y": 0,
-      "text": "const mengalahkan = { Batu: \"Gunting\", Gunting: \"Kertas\", Kertas: \"Batu\" };\nconst kamu = ctx.vars.button.split(\" \").pop();\nconst bot = ctx.vars.bot = Object.keys(mengalahkan)[Math.floor(Math.random() * 3)];\nreturn kamu === bot ? \"seri\" : mengalahkan[kamu] === bot ? \"menang\" : \"kalah\";",
-      "save": "hasil"
+      "text": "const beats = { Rock: \"Scissors\", Scissors: \"Paper\", Paper: \"Rock\" };\nconst you = ctx.vars.button.split(\" \").pop();\nconst bot = ctx.vars.bot = Object.keys(beats)[Math.floor(Math.random() * 3)];\nreturn you === bot ? \"draw\" : beats[you] === bot ? \"win\" : \"lose\";",
+      "save": "outcome"
     },
     {
       "id": 4,
@@ -41,11 +41,11 @@
       "x": 780,
       "y": 0,
       "lines": [
-        "menang",
-        "kalah"
+        "win",
+        "lose"
       ],
       "match": "exact",
-      "what": "hasil"
+      "what": "outcome"
     },
     {
       "id": 5,
@@ -53,7 +53,7 @@
       "x": 1040,
       "y": 0,
       "text": "1",
-      "save": "menang",
+      "save": "wins",
       "how": 1,
       "keep": 1
     },
@@ -62,21 +62,21 @@
       "kind": "send",
       "x": 1300,
       "y": 0,
-      "text": "{mention} pilih {button}, aku *{bot}*.\nKamu menang! 🎉 Total menang: {menang}"
+      "text": "{mention} picked {button}, I picked *{bot}*.\nYou win! 🎉 Your wins: {wins}"
     },
     {
       "id": 7,
       "kind": "send",
       "x": 1040,
       "y": 120,
-      "text": "{mention} pilih {button}, aku *{bot}*.\nAku menang! 😎"
+      "text": "{mention} picked {button}, I picked *{bot}*.\nI win! 😎"
     },
     {
       "id": 8,
       "kind": "send",
       "x": 1040,
       "y": 240,
-      "text": "{mention} pilih {button}, aku juga *{bot}*. Seri! 🤝"
+      "text": "{mention} picked {button}, and so did I. It's a draw! 🤝"
     }
   ],
   "links": [

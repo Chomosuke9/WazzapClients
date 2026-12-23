@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -309,9 +310,46 @@ func TestBotDocs(t *testing.T) {
 			t.Errorf("%v in\n%s", err, src)
 		}
 	}
-	for _, m := range []string{"fs", "fs/promises", "path", "os", "child_process", "crypto", "events", "util", "buffer", "url", "timers", "process"} {
-		if !strings.Contains(string(d), "`"+m+"`") {
-			t.Errorf("%s isn't in the page", m)
+	// Every module there is, but Baileys' own and what only colors text, which
+	// the page has some of.
+	mods := regexp.MustCompile(`\b(?:define|weak)\("([^"]+)"`)
+	some := []string{"cfonts", "moment-timezone/moment-timezone", "moment/locale/id", "dotenv/config", "lowdb/node", "@cacheable/node-cache"}
+	files, err := filepath.Glob("node/*.js")
+	if err != nil || len(files) == 0 {
+		t.Fatal("no modules", err)
+	}
+	for _, f := range files {
+		src, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range mods.FindAllStringSubmatch(string(src), -1) {
+			if n := m[1]; !strings.Contains(n, "baileys") && !slices.Contains(some, n) && !strings.Contains(string(d), "`"+n+"`") {
+				t.Errorf("the module %s isn't in the page", n)
+			}
+		}
+	}
+
+	// And every function of sock, in the section that says it has them all.
+	_, list, _ := strings.Cut(string(d), "### Every function of `sock`")
+	list, _, _ = strings.Cut(list, "\n### ")
+	bt := startBot(t, `const s = require("baileys").default({}), l = new Set();
+for (let p = s; p && p !== Object.prototype; p = Object.getPrototypeOf(p)) for (const k of Object.getOwnPropertyNames(p)) if (typeof s[k] === "function") l.add(k);
+console.log([...l].join(" "));
+console.log("listed");`)
+	bt.wait("list", bt.logged("listed"))
+	names := strings.Fields(bt.log[0])
+	if len(names) < 150 {
+		t.Fatalf("sock has only %q", names)
+	}
+	for _, n := range names {
+		if !regexp.MustCompile("`" + n + "\\b").MatchString(list) {
+			t.Errorf("sock.%s isn't in the page", n)
+		}
+	}
+	for _, m := range regexp.MustCompile("`([a-z][A-Za-z0-9]+)[`(]").FindAllStringSubmatch(list, -1) {
+		if !slices.Contains(names, m[1]) && !slices.Contains([]string{"await", "before", "type"}, m[1]) {
+			t.Errorf("the page has sock.%s, which isn't there", m[1])
 		}
 	}
 }

@@ -1220,6 +1220,7 @@ internal/usercmd/  slash commands the user adds from JavaScript files (docs/comm
                    (wa/rawsend.go), chats and groups, but not logging out or the preferences,
                    which hold the added commands. docs/commands.md lists what differs from Baileys,
                    and docs/commands/wazzap.d.ts types it all: change both with the functions.
+                   docs/bots.md lists every function of sock and every module, which TestBotDocs checks.
                    What scripts have besides is JavaScript in node/, compiled once, on pieces Go gives (env.go, free.go,
                    programs.go): core, streams, intl and baileys.js for commands too; node.js, modules.js (stand-ins for the npm
                    packages bots load, which one in node_modules replaces) and bot.js for bots. baileys.js makes sendMessage's
@@ -1244,8 +1245,8 @@ internal/bot/      the Bot builder's bots: rules (rule.go: when, where, who, ste
                    Flows go to and from files in file.go (.flow.json, or a zip of them): chats, paths and snippets are left out
                    both ways, so someone's file can't name yours, and a new kind of block needs its place in `blockKinds` and,
                    if it can do harm, in `Powers`. The flows in docs/flows (a few examples) are written here, in
-                   Indonesian, never copied from other bots; flows_test.go plays each from its file (kora_test.go the
-                   assistant, whose code is in the file alone), and all-flows.zip has to hold the same ones
+                   English, never copied from other bots; flows_test.go plays each from its file, and all-flows.zip has to
+                   hold the same ones
                    Try it runs code and opens pages for real, through a `Trial` (trial.go): the code's Backend is a stand-in
                    around a nil one, and `usercmd`'s `trials` has the functions of sock that may use it, so a function added
                    there needs its methods here. A value nothing gave is emptied and noted (`Blanks`), never sent as {name}.

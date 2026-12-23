@@ -1425,8 +1425,8 @@ func (u *UI) showFlowPreview(name string) {
 		u.flowRun(f, f.block(f.try.at))
 		f.sel = 0
 	case "flowimport": // what importing a zip asks
-		u.offerFlows([]bot.Shared{{Name: "Suit", Flow: f.flow()}, {Name: "Tebak angka", Flow: &bot.Flow{Blocks: []bot.Block{{Kind: bot.DoCode},
-			{Kind: bot.DoWeb, Text: "https://example.com/{text}"}, {Kind: bot.DoDelete}}}}, {Name: "Cek khodam", Flow: &bot.Flow{}}})
+		u.offerFlows([]bot.Shared{{Name: "Rock paper scissors", Flow: f.flow()}, {Name: "Guess the number", Flow: &bot.Flow{Blocks: []bot.Block{{Kind: bot.DoCode},
+			{Kind: bot.DoWeb, Text: "https://example.com/{text}"}, {Kind: bot.DoDelete}}}}, {Name: "Weather", Flow: &bot.Flow{}}})
 		u.dialog.anim.snap(true)
 	case "flowmany":
 		f.many(100)
