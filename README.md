@@ -165,6 +165,10 @@ they run from your own account.
   </tr>
 </table>
 
+**[Bot builder](docs/bots.md)** answers messages for you: rules made in a form, flows drawn by dragging
+blocks, with buttons, lists and carousels to answer, or JavaScript bots, including ones written for
+Baileys, with files, the network and other programs at hand.
+
 Also available: Extended mentions (`@admin` and custom groups of people), Raw photo
 quality, Block screen recording, Premium stickers and Smartwatch access.
 

@@ -405,6 +405,13 @@ Gotchas already found in the pinned version (v0.10.x):
 - Gio clips a color-emoji bitmap to the bitmap's own size (about 136x128) before
   scaling it to the font size, so above ~109 px only its top left corner shows. The
   photo editor lays text and emoji out at most `markTextPx` tall and scales them up.
+- A pointer area also gets the presses on whatever is drawn inside its clip, buttons
+  included: a click on the flow editor's Fit went to the canvas under it too, which
+  let go of the selected block. Pop the area's clip before drawing what lies over it
+  (`flowCanvas`).
+- `math.Round` rounds a half away from zero, so tiles at -0.5 and 255.5 land 257 px
+  apart, with a line of what's underneath between them. `nearest` (`flowcanvas.go`)
+  rounds a half up on either side of 0.
 - Key events go to whoever asks for them first in a frame. `updatePaste` reads Ctrl+V
   before the composer does: files or a picture on the clipboard (`internal/osclip`)
   open the send view, and anything else is handed back with `clipboard.ReadCmd`.
@@ -1054,7 +1061,15 @@ internal/ui/       Gio UI: login/QR, nav rail, pages (chats, status, channels, c
                    the AFK bar above the chat list, the send button's menu (Schedule message,
                    View once) and the Schedule message dialog in scheduled.go; saved messages (Settings > Extra features >
                    Snippets, the snippets /snippet send offers in the slash picker, their {variables}
-                   and /catch's payload dialog) in snippets.go; and
+                   and /catch's payload dialog) in snippets.go;
+                   the Bot builder (its page in bots.go; its dialog, a rule's form beside a chat to try it in, where nothing is
+                   sent, or code beside its console, in botbuilder.go; closed unsaved, a form is kept in `botDrafts`);
+                   the flow editor (its New flow, and its flows: blocks dragged onto a canvas and wired up; what isn't
+                   saved stays, in the host's `flows`, while the app is open): its window, saving, the list of blocks and the
+                   chat to try a flow in, which follows the wires, in flowpanel.go, the canvas (dragging, wires, zoom, undo,
+                   Tidy up) in flowcanvas.go, the kinds of blocks, their cards and forms in flowblocks.go, and the Interactive
+                   message block, whose message is written in the Interactive message builder drawn over the editor
+                   (`dialogState.ix` with `flow` set: Done instead of Send), in flowmessage.go; and
                    the Extra features settings page in extras.go (the app's own features,
                    such as slash commands, Extended mentions (one switch for @admin, custom mentions, @Tim frontend: people you
                    pick in a group, named and mentioned like @admin, in custommention.go, and mentions in private chats and your own chat, of the other person and yourself), the Privacy mode toggle, Block screen
@@ -1205,6 +1220,28 @@ internal/usercmd/  slash commands the user adds from JavaScript files (docs/comm
                    (wa/rawsend.go), chats and groups, but not logging out or the preferences,
                    which hold the added commands. docs/commands.md lists what differs from Baileys,
                    and docs/commands/wazzap.d.ts types it all: change both with the functions
+                   A bot (bot.go, docs/bots.md) is a script that goes on, on the same engine and sock but with no limits:
+                   free.go gives it files, fetch, programs and media, node/prelude.js Node's modules, Baileys' facade
+                   (makeWASocket, sock.ev) and the bot helper. Commands get none of that
+internal/bot/      the Bot builder's bots: rules (rule.go: when, where, who, steps), flows and JavaScript bots, run by a
+                   wrapper of the Backend over auto's (`withAuto`), so they go on without a window and in the
+                   background. Kept in the backend's prefs (`bots`, `bots_on`; a logout keeps the first), each with
+                   a folder in <data>/bots. Their sends don't end /afk (`Quietly`). Events wait for a script until its
+                   file has run (`Bot.Wants`), or a message that came as it started was lost.
+                   A flow (flow.go) is blocks and links; what a block still needs, its ways on (`Paths`) and what it
+                   decides (`Decide`) are here, and the editor and its Try it ask for them: a new kind of block needs its
+                   entry in the editor's `flowSpecs`, its form, and its step in flowrun.go. A block's ports are numbered by
+                   its paths, so what adds or takes out one moves the wires (`flowForm.rewire`, `dropLine`, `addLine`).
+                   Flows go to and from files in file.go (.flow.json, or a zip of them): chats, paths and snippets are left out
+                   both ways, so someone's file can't name yours, and a new kind of block needs its place in `blockKinds` and,
+                   if it can do harm, in `Powers`. The flows in docs/flows (khodam, games, group tools...) are written here, in
+                   Indonesian, never copied from those bots; flows_test.go plays each from its file (kora_test.go the
+                   assistant, whose code is in the file alone), and all-flows.zip has to hold the same ones
+                   Try it runs code and opens pages for real, through a `Trial` (trial.go): the code's Backend is a stand-in
+                   around a nil one, and `usercmd`'s `trials` has the functions of sock that may use it, so a function added
+                   there needs its methods here. A value nothing gave is emptied and noted (`Blanks`), never sent as {name}.
+                   Runs that wait are kept in the prefs (`bot_waits`, `bot_clocks`), values to remember in the bot's
+                   folder. An answer is known by its button's ID (`InteractiveDraft.Answers`), which the message keeps
 internal/auto/     AFK replies (/afk), and the /schedule jobs earlier versions queued: wraps the
                    Backend (`withAuto`; the host's, so they go on without a window), sees its events
                    and your sends, and keeps its state in the backend's prefs. In ghost mode
@@ -1542,7 +1579,7 @@ go run ./cmd/screenshot -compare shot.webp -crop 0,0,2000,1250 -scale 1.22 -view
 # A crop of the right edge of a 2560x1600 window, with the info panel scrolled:
 go run ./cmd/screenshot -compare info.png -crop 0,0,795,1597 -win 2560,1600 -right \
     -scale 1.5616 -view info -infoscroll 7 -infooffset 40
-# Render one overlay with demo data (menu, albummenu (-ochat family), accounts, loginaccounts, acctmode (an account's background modes, over the switcher: -at 1170,455), slash, slashkick, slashcalc, slashrun, scheduled (scheduled messages' notes and the AFK bar), schedpanel (the Scheduled messages panel), formatting (the composer drawing formatting), catchup (missed messages being counted), syncbar (the history sync's banner), syncing, syncwaiting, syncdone and syncstopped (its dialog), sendmenu (the send button's menu: -at 1858,1078 with -ochat work), schedule (Schedule message), interactive and interactivedemo, interactivelist, interactiveoffer, interactiveflow, interactivelocation, interactivetemplate, interactivecarousel (the Interactive message builder, for each type), interactivesent (a carousel in the chat), interactiveemoji (the emoji picker over it), ghost (/ghost; open a
+# Render one overlay with demo data (menu, albummenu (-ochat family), accounts, loginaccounts, acctmode (an account's background modes, over the switcher: -at 1170,455), slash, slashkick, slashcalc, slashrun, scheduled (scheduled messages' notes and the AFK bar), schedpanel (the Scheduled messages panel), formatting (the composer drawing formatting), catchup (missed messages being counted), syncbar (the history sync's banner), syncing, syncwaiting, syncdone and syncstopped (its dialog), sendmenu (the send button's menu: -at 1858,1078 with -ochat work), schedule (Schedule message), interactive and interactivedemo, interactivelist, interactiveoffer, interactiveflow, interactivelocation, interactivetemplate, interactivecarousel (the Interactive message builder, for each type), bots, botnew, botrule, botsteps and botcode (the Bot builder: its page, a new rule, a rule, its steps, a script), flow, flowempty, flowtodo, flowtry, flowimport (what importing a zip asks), flowmany, flowmenu, flowmessage, flowbuilder and flow-<kind> (the flow editor: its example, an empty canvas, blocks that need something, its chat, 100 blocks, the menu of blocks, an Interactive message block, its message in the builder, and the form of a kind of block, such as flow-choose), interactivesent (a carousel in the chat), interactiveemoji (the emoji picker over it), ghost (/ghost; open a
 # group: -ochat work), membertag, membertagtyped and membertaginfo (your member tag's dialog, empty
 # and with one typed, and the member list with tags: -ochat work), statusviews (your status's Viewed by sheet), statusshared and statussharedphoto (a channel's post shared to your status: its card), statusmention and statusmentioned (a status mention's card, and the status it opens: -ochat work), chatmenu, mute, lists, msgmenu, stickermenu, emoji, sticker, gifs (the GIF tab with demo results), viewer, forward, forwardpick (two chats picked), reply, replyphoto, linkpreview, linkloading (its card while it loads), invite,
 # delete, select, edit, edits, recording, recordingpaused (a voice message being recorded, paused), reactions (who reacted: -ochat work), replies (an announcement's: -ochat work-ann), stickerreact (sticker reactions on the chat's last messages), stickerring (20 of them around a bubble), stickerreactors (who gave them), stickersound (stickers with a sound, and reactions: -ochat work), soundpicker (the picker with some), reactpicker (the reaction picker under the reaction bar, with its Sticker tab), reactstickers (its Sticker tab), transfers (files uploading and downloading: -ochat mom -h 2400), mention, mentioned, shortcode (the :emoji: picker), votes (a poll's or event's votes: -ochat design or family), search (WAZZAP_DEMO_SEARCH=<query>), membersearch, listsearch (the chat list's search, the same variable), listchip, newlist, selectchats, applock, applockon, lockscreen, linkbar (the bar asking to open WhatsApp links here), pack and packtab (a sticker pack's dialog, and the picker with the chat's packs added: -ochat clara), mypacks and mypacksdrag (Your stickers with them, and its first pack dragged), channellink (a channel's link, to follow), sharelink (a share link's chat picker), zoombubble, zoommenu, privacy (also
@@ -1560,12 +1597,14 @@ go run ./cmd/screenshot -compare info.png -crop 0,0,795,1597 -win 2560,1600 -rig
 # a group's info being edited: groupname, groupdesc, groupphoto (its picture's menu); descmore (a long description cut with Read more); statusmore, statuscaption, statuswhole (a long text status and caption, and the caption shown whole); picview (the chat's picture, big); the list column listwide, listnarrow, listhidden; the send view: tray, sendedit, sendcrop, sendfilter, senddoc, sendslash (the command picker over the caption), with
 # WAZZAP_DEMO_PHOTO=<a photo> to edit) into <out>/overlay-<name>.png:
 go run ./cmd/screenshot -overlay msgmenu -at 700,300 -out /tmp/shots
+# -light draws an overlay, or a film, in the light theme.
 # Film an animation into <out>/film-<name>.png: frames -step apart, opening on top and
 # closing (Esc) below. Also info, message, reorder, typing, typists (a second person
 # typing in a group, then the first stopping: -ochat work), ghost (on, then off), privacy (on, then off),
 # privacyhover (privacy mode on, the pointer at -at), vote (in a poll: -ochat design,
 # moving the vote below), scroll (the wheel turned up at -at, then a message comes),
-# and hover (the pointer at -at):
+# hover (the pointer at -at) and flowdrag (in the flow editor: a block dragged from the
+# list into a wire, then a wire pulled to nothing; at the default size):
 go run ./cmd/screenshot -film msgmenu -at 700,300 -scale 1 -w 1100 -h 700 -step 40ms -out /tmp/shots
 # Draw emojis in another Emoji style (2d_anim_alone, 2d_anim, 3d or custom) from the pictures the
 # app downloaded (none are downloaded here; the missing ones draw 2D):

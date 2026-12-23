@@ -1,0 +1,62 @@
+{
+  "wazzapFlow": 1,
+  "name": "Photo to sticker",
+  "about": "Write .s under a photo, or in reply to one. Try: .s",
+  "blocks": [
+    {
+      "id": 1,
+      "kind": "message",
+      "x": 0,
+      "y": 0,
+      "lines": [
+        ".s",
+        "/s",
+        ".sticker",
+        "/sticker",
+        ".stiker",
+        "/stiker"
+      ],
+      "match": "command",
+      "from": "everyone"
+    },
+    {
+      "id": 2,
+      "kind": "code",
+      "x": 260,
+      "y": 0,
+      "text": "const bisa = [\"image\", \"video\", \"gif\", \"sticker\"];\nconst foto = [ctx.message, ctx.quoted].find((m) => m && bisa.includes(m.media));\nif (!foto) return \"yes\";\nawait ctx.reply({ sticker: await sock.downloadMedia(foto) });\nreturn \"\";",
+      "save": "kurang"
+    },
+    {
+      "id": 3,
+      "kind": "if",
+      "x": 520,
+      "y": 0,
+      "match": "empty",
+      "what": "kurang"
+    },
+    {
+      "id": 4,
+      "kind": "send",
+      "x": 780,
+      "y": 0,
+      "text": "Kirim foto dengan tulisan .s, atau balas sebuah foto dengan .s",
+      "quote": true
+    }
+  ],
+  "links": [
+    {
+      "from": 1,
+      "to": 2
+    },
+    {
+      "from": 2,
+      "to": 3
+    },
+    {
+      "from": 3,
+      "port": 1,
+      "to": 4
+    }
+  ]
+}

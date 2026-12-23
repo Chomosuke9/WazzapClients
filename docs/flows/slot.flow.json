@@ -1,0 +1,194 @@
+{
+  "wazzapFlow": 1,
+  "name": "Slot",
+  "about": "A slot machine with play coins. They're worth nothing. Try: .slot",
+  "blocks": [
+    {
+      "id": 1,
+      "kind": "message",
+      "x": 0,
+      "y": 0,
+      "lines": [
+        ".slot",
+        "/slot"
+      ],
+      "match": "command",
+      "from": "everyone"
+    },
+    {
+      "id": 2,
+      "kind": "set",
+      "x": 260,
+      "y": 0,
+      "text": "🍒\n🍋\n🍉\n⭐\n💎",
+      "save": "a",
+      "how": 4
+    },
+    {
+      "id": 3,
+      "kind": "set",
+      "x": 520,
+      "y": 0,
+      "text": "🍒\n🍋\n🍉\n⭐\n💎",
+      "save": "b",
+      "how": 4
+    },
+    {
+      "id": 4,
+      "kind": "set",
+      "x": 780,
+      "y": 0,
+      "text": "🍒\n🍋\n🍉\n⭐\n💎",
+      "save": "c",
+      "how": 4
+    },
+    {
+      "id": 5,
+      "kind": "if",
+      "x": 1040,
+      "y": 0,
+      "lines": [
+        "{b}"
+      ],
+      "match": "exact",
+      "what": "a"
+    },
+    {
+      "id": 6,
+      "kind": "if",
+      "x": 1300,
+      "y": 0,
+      "lines": [
+        "{c}"
+      ],
+      "match": "exact",
+      "what": "b"
+    },
+    {
+      "id": 7,
+      "kind": "set",
+      "x": 1560,
+      "y": 0,
+      "text": "100",
+      "save": "koin",
+      "how": 1,
+      "keep": 1
+    },
+    {
+      "id": 8,
+      "kind": "if",
+      "x": 1300,
+      "y": 240,
+      "lines": [
+        "{c}"
+      ],
+      "match": "exact",
+      "what": "b"
+    },
+    {
+      "id": 9,
+      "kind": "set",
+      "x": 1820,
+      "y": 120,
+      "text": "10",
+      "save": "koin",
+      "how": 1,
+      "keep": 1
+    },
+    {
+      "id": 10,
+      "kind": "if",
+      "x": 1560,
+      "y": 240,
+      "lines": [
+        "{c}"
+      ],
+      "match": "exact",
+      "what": "a"
+    },
+    {
+      "id": 11,
+      "kind": "set",
+      "x": 1820,
+      "y": 240,
+      "text": "5",
+      "save": "koin",
+      "how": 2,
+      "keep": 1
+    },
+    {
+      "id": 12,
+      "kind": "send",
+      "x": 2080,
+      "y": 0,
+      "text": "🎰 | {a} | {b} | {c} |\n\nTiga sama +100, dua sama +10, lainnya −5.\nKoin mainan {first}: *{koin}*",
+      "quote": true
+    }
+  ],
+  "links": [
+    {
+      "from": 1,
+      "to": 2
+    },
+    {
+      "from": 2,
+      "to": 3
+    },
+    {
+      "from": 3,
+      "to": 4
+    },
+    {
+      "from": 4,
+      "to": 5
+    },
+    {
+      "from": 5,
+      "to": 6
+    },
+    {
+      "from": 6,
+      "to": 7
+    },
+    {
+      "from": 5,
+      "port": 1,
+      "to": 8
+    },
+    {
+      "from": 8,
+      "to": 9
+    },
+    {
+      "from": 8,
+      "port": 1,
+      "to": 10
+    },
+    {
+      "from": 10,
+      "to": 9
+    },
+    {
+      "from": 10,
+      "port": 1,
+      "to": 11
+    },
+    {
+      "from": 6,
+      "port": 1,
+      "to": 9
+    },
+    {
+      "from": 7,
+      "to": 12
+    },
+    {
+      "from": 9,
+      "to": 12
+    },
+    {
+      "from": 11,
+      "to": 12
+    }
+  ]
+}

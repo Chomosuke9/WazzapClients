@@ -1,0 +1,133 @@
+{
+  "wazzapFlow": 1,
+  "name": "Tic-tac-toe",
+  "about": "Against the bot, which blocks you when it can. Try: .ttt",
+  "blocks": [
+    {
+      "id": 1,
+      "kind": "message",
+      "x": 0,
+      "y": 0,
+      "lines": [
+        ".ttt",
+        "/ttt",
+        ".tictactoe",
+        "/tictactoe"
+      ],
+      "match": "command",
+      "from": "everyone"
+    },
+    {
+      "id": 2,
+      "kind": "code",
+      "x": 260,
+      "y": 0,
+      "text": "ctx.vars.meja = \"123456789\";\nctx.vars.papan = \"1️⃣2️⃣3️⃣\\n4️⃣5️⃣6️⃣\\n7️⃣8️⃣9️⃣\";"
+    },
+    {
+      "id": 3,
+      "kind": "ask",
+      "x": 520,
+      "y": 0,
+      "text": "{papan}\n\nKamu ❌, aku ⭕. Tulis angka kotaknya.",
+      "save": "kotak",
+      "unit": 1,
+      "want": 1,
+      "else": "Tulis angka 1 sampai 9."
+    },
+    {
+      "id": 4,
+      "kind": "code",
+      "x": 780,
+      "y": 0,
+      "text": "const m = [...ctx.vars.meja], pilih = Number(ctx.vars.kotak) - 1;\nconst garis = [[0, 1, 2], [3, 4, 5], [6, 7, 8], [0, 3, 6], [1, 4, 7], [2, 5, 8], [0, 4, 8], [2, 4, 6]];\nconst menang = (x) => garis.some((g) => g.every((i) => m[i] === x));\nconst kosong = () => m.map((x, i) => i).filter((i) => m[i] !== \"X\" && m[i] !== \"O\");\n// Where x would win at once.\nconst kunci = (x) => kosong().find((i) => { const dulu = m[i]; m[i] = x; const ya = menang(x); m[i] = dulu; return ya; });\nlet hasil = \"lanjut\";\nif (kosong().includes(pilih)) {\n  m[pilih] = \"X\";\n  if (menang(\"X\")) hasil = \"menang\";\n  else if (!kosong().length) hasil = \"seri\";\n  else {\n    const sisa = kosong();\n    m[kunci(\"O\") ?? kunci(\"X\") ?? (sisa.includes(4) ? 4 : sisa[Math.floor(Math.random() * sisa.length)])] = \"O\";\n    if (menang(\"O\")) hasil = \"kalah\";\n    else if (!kosong().length) hasil = \"seri\";\n  }\n}\nctx.vars.meja = m.join(\"\");\nconst gambar = m.map((x) => (x === \"X\" ? \"❌\" : x === \"O\" ? \"⭕\" : x + \"\\ufe0f\\u20e3\"));\nctx.vars.papan = [0, 3, 6].map((i) => gambar.slice(i, i + 3).join(\"\")).join(\"\\n\");\nreturn hasil;",
+      "save": "hasil"
+    },
+    {
+      "id": 5,
+      "kind": "choose",
+      "x": 1040,
+      "y": 0,
+      "lines": [
+        "lanjut",
+        "menang",
+        "kalah"
+      ],
+      "match": "exact",
+      "what": "hasil"
+    },
+    {
+      "id": 6,
+      "kind": "send",
+      "x": 1300,
+      "y": 0,
+      "text": "{papan}\n\n🎉 {first} menang!",
+      "quote": true
+    },
+    {
+      "id": 7,
+      "kind": "send",
+      "x": 1300,
+      "y": 120,
+      "text": "{papan}\n\n😎 Aku menang!",
+      "quote": true
+    },
+    {
+      "id": 8,
+      "kind": "send",
+      "x": 1300,
+      "y": 240,
+      "text": "{papan}\n\n🤝 Seri!",
+      "quote": true
+    },
+    {
+      "id": 9,
+      "kind": "send",
+      "x": 780,
+      "y": 360,
+      "text": "⌛ Permainannya selesai."
+    }
+  ],
+  "links": [
+    {
+      "from": 1,
+      "to": 2
+    },
+    {
+      "from": 2,
+      "to": 3
+    },
+    {
+      "from": 3,
+      "to": 4
+    },
+    {
+      "from": 3,
+      "port": 1,
+      "to": 9
+    },
+    {
+      "from": 4,
+      "to": 5
+    },
+    {
+      "from": 5,
+      "to": 3
+    },
+    {
+      "from": 5,
+      "port": 1,
+      "to": 6
+    },
+    {
+      "from": 5,
+      "port": 2,
+      "to": 7
+    },
+    {
+      "from": 5,
+      "port": 3,
+      "to": 8
+    }
+  ]
+}

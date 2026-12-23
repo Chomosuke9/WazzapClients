@@ -133,6 +133,7 @@ func main() {
 		// Shared by the demo, which has no data of its own worth keeping.
 		EmojiDir:      filepath.Join(*dataDir, "emoji"),
 		WallpaperDir:  filepath.Join(*dataDir, "wallpapers"),
+		BotDir:        filepath.Join(*dataDir, "bots"),
 		TranscriptDir: filepath.Join(*dataDir, "transcripts"),
 		TranslateDir:  filepath.Join(*dataDir, "translations"),
 		StallLog:      filepath.Join(*dataDir, "stalls.log"),

@@ -1,0 +1,45 @@
+{
+  "wazzapFlow": 1,
+  "name": "Absen",
+  "about": "Who's there today? .absen adds you to the list, new each day. Try: .absen",
+  "blocks": [
+    {
+      "id": 1,
+      "kind": "message",
+      "x": 0,
+      "y": 0,
+      "lines": [
+        ".absen",
+        "/absen"
+      ],
+      "match": "command",
+      "where": "groups",
+      "from": "everyone"
+    },
+    {
+      "id": 2,
+      "kind": "code",
+      "x": 260,
+      "y": 0,
+      "text": "const kunci = \"absen:\" + ctx.chat.id, hari = ctx.vars.date;\nlet isi = db.get(kunci);\nif (isi?.hari !== hari) isi = { hari, orang: {} };\nisi.orang[ctx.sender.id] ??= ctx.sender.name;\ndb.set(kunci, isi);\nreturn Object.values(isi.orang).map((nama, i) => i + 1 + \". \" + nama).join(\"\\n\");",
+      "save": "daftar"
+    },
+    {
+      "id": 3,
+      "kind": "send",
+      "x": 520,
+      "y": 0,
+      "text": "📋 *Absen {date}*\n\n{daftar}\n\nBelum? Tulis .absen"
+    }
+  ],
+  "links": [
+    {
+      "from": 1,
+      "to": 2
+    },
+    {
+      "from": 2,
+      "to": 3
+    }
+  ]
+}

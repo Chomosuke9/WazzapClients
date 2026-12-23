@@ -1,0 +1,174 @@
+{
+  "wazzapFlow": 1,
+  "name": "Tebak angka",
+  "about": "Guess a number from 1 to 100, with hints. Try: .tebakangka",
+  "blocks": [
+    {
+      "id": 1,
+      "kind": "message",
+      "x": 0,
+      "y": 0,
+      "lines": [
+        ".tebakangka",
+        "/tebakangka"
+      ],
+      "match": "command",
+      "from": "everyone"
+    },
+    {
+      "id": 2,
+      "kind": "set",
+      "x": 260,
+      "y": 0,
+      "text": "1 to 100",
+      "save": "angka",
+      "how": 5
+    },
+    {
+      "id": 3,
+      "kind": "set",
+      "x": 520,
+      "y": 0,
+      "text": "0",
+      "save": "kali"
+    },
+    {
+      "id": 4,
+      "kind": "set",
+      "x": 780,
+      "y": 0,
+      "text": "🔢 Aku memikirkan angka 1 sampai 100. Berapa?",
+      "save": "petunjuk"
+    },
+    {
+      "id": 5,
+      "kind": "ask",
+      "x": 1040,
+      "y": 0,
+      "text": "{petunjuk}",
+      "save": "tebakan",
+      "unit": 1,
+      "want": 1,
+      "else": "Tulis angka saja, ya."
+    },
+    {
+      "id": 6,
+      "kind": "set",
+      "x": 1300,
+      "y": 0,
+      "text": "1",
+      "save": "kali",
+      "how": 1
+    },
+    {
+      "id": 7,
+      "kind": "if",
+      "x": 1560,
+      "y": 0,
+      "lines": [
+        "{angka}"
+      ],
+      "match": "more",
+      "what": "tebakan"
+    },
+    {
+      "id": 8,
+      "kind": "set",
+      "x": 1820,
+      "y": 0,
+      "text": "📉 {tebakan} terlalu besar. Coba lagi!",
+      "save": "petunjuk"
+    },
+    {
+      "id": 9,
+      "kind": "if",
+      "x": 1820,
+      "y": 120,
+      "lines": [
+        "{angka}"
+      ],
+      "match": "less",
+      "what": "tebakan"
+    },
+    {
+      "id": 10,
+      "kind": "set",
+      "x": 2080,
+      "y": 120,
+      "text": "📈 {tebakan} terlalu kecil. Coba lagi!",
+      "save": "petunjuk"
+    },
+    {
+      "id": 11,
+      "kind": "send",
+      "x": 2080,
+      "y": 240,
+      "text": "🎉 Benar, angkanya *{angka}*! Kamu menebak {kali} kali.",
+      "quote": true
+    },
+    {
+      "id": 12,
+      "kind": "send",
+      "x": 1300,
+      "y": 360,
+      "text": "⌛ Permainan selesai. Angkanya {angka}."
+    }
+  ],
+  "links": [
+    {
+      "from": 1,
+      "to": 2
+    },
+    {
+      "from": 2,
+      "to": 3
+    },
+    {
+      "from": 3,
+      "to": 4
+    },
+    {
+      "from": 4,
+      "to": 5
+    },
+    {
+      "from": 5,
+      "to": 6
+    },
+    {
+      "from": 6,
+      "to": 7
+    },
+    {
+      "from": 7,
+      "to": 8
+    },
+    {
+      "from": 8,
+      "to": 5
+    },
+    {
+      "from": 7,
+      "port": 1,
+      "to": 9
+    },
+    {
+      "from": 9,
+      "to": 10
+    },
+    {
+      "from": 10,
+      "to": 5
+    },
+    {
+      "from": 9,
+      "port": 1,
+      "to": 11
+    },
+    {
+      "from": 5,
+      "port": 1,
+      "to": 12
+    }
+  ]
+}

@@ -1,0 +1,108 @@
+{
+  "wazzapFlow": 1,
+  "name": "Tebak-tebakan",
+  "about": "A riddle, and three tries at it. Try: .tebak",
+  "blocks": [
+    {
+      "id": 1,
+      "kind": "message",
+      "x": 0,
+      "y": 0,
+      "lines": [
+        ".tebak",
+        "/tebak",
+        ".caklontong",
+        "/caklontong"
+      ],
+      "match": "command",
+      "from": "everyone"
+    },
+    {
+      "id": 2,
+      "kind": "code",
+      "x": 260,
+      "y": 0,
+      "text": "const semua = [\n  [\"Hewan apa yang paling kaya?\", \"beruang\"],\n  [\"Apa yang terus naik tapi tidak pernah turun?\", \"umur\"],\n  [\"Punya leher tapi tidak punya kepala. Apa itu?\", \"botol\"],\n  [\"Punya gigi tapi tidak bisa menggigit. Apa itu?\", \"sisir\"],\n  [\"Apa yang makin diisi makin ringan?\", \"balon\"],\n  [\"Hari apa yang selalu ditunggu tapi tidak pernah tiba?\", \"besok\"],\n  [\"Apa yang dibeli untuk makan, tapi tidak bisa dimakan?\", \"piring\"],\n];\nconst [soal, jawaban] = semua[Math.floor(Math.random() * semua.length)];\nctx.vars.jawaban = jawaban;\nreturn soal;",
+      "save": "soal"
+    },
+    {
+      "id": 3,
+      "kind": "repeat",
+      "x": 520,
+      "y": 0,
+      "num": 3
+    },
+    {
+      "id": 4,
+      "kind": "ask",
+      "x": 780,
+      "y": 0,
+      "text": "🤔 {soal}\n\n_Kesempatan {turn} dari 3_",
+      "save": "tebakan",
+      "unit": 1
+    },
+    {
+      "id": 5,
+      "kind": "if",
+      "x": 1040,
+      "y": 0,
+      "lines": [
+        "{jawaban}"
+      ],
+      "match": "contains",
+      "what": "tebakan"
+    },
+    {
+      "id": 6,
+      "kind": "send",
+      "x": 1300,
+      "y": 0,
+      "text": "🎉 Betul, *{jawaban}*!",
+      "quote": true
+    },
+    {
+      "id": 7,
+      "kind": "send",
+      "x": 1040,
+      "y": 180,
+      "text": "Jawabannya *{jawaban}*. 😜"
+    }
+  ],
+  "links": [
+    {
+      "from": 1,
+      "to": 2
+    },
+    {
+      "from": 2,
+      "to": 3
+    },
+    {
+      "from": 3,
+      "to": 4
+    },
+    {
+      "from": 4,
+      "to": 5
+    },
+    {
+      "from": 5,
+      "to": 6
+    },
+    {
+      "from": 5,
+      "port": 1,
+      "to": 3
+    },
+    {
+      "from": 3,
+      "port": 1,
+      "to": 7
+    },
+    {
+      "from": 4,
+      "port": 1,
+      "to": 7
+    }
+  ]
+}

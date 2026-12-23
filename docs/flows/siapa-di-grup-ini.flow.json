@@ -1,0 +1,61 @@
+{
+  "wazzapFlow": 1,
+  "name": "Siapa di grup ini",
+  "about": "Picks someone: .siapa paling ganteng. With .jadian, two people. Try: .siapa paling ganteng",
+  "blocks": [
+    {
+      "id": 1,
+      "kind": "message",
+      "x": 0,
+      "y": 0,
+      "lines": [
+        ".siapa",
+        "/siapa",
+        ".siapakah",
+        "/siapakah"
+      ],
+      "match": "command",
+      "where": "groups",
+      "from": "everyone"
+    },
+    {
+      "id": 2,
+      "kind": "message",
+      "x": 0,
+      "y": 120,
+      "lines": [
+        ".jadian",
+        "/jadian",
+        ".couple",
+        "/couple"
+      ],
+      "match": "command",
+      "where": "groups",
+      "from": "everyone"
+    },
+    {
+      "id": 3,
+      "kind": "code",
+      "x": 260,
+      "y": 0,
+      "text": "const { participants } = await sock.groupMetadata(ctx.chat.id);\nconst dia = participants[Math.floor(Math.random() * participants.length)];\nawait ctx.reply({ text: \"👉 Yang \" + (ctx.vars.args || \"paling misterius\") + \" adalah... \" + dia.mention + \"!\", mentions: [dia.id] });"
+    },
+    {
+      "id": 4,
+      "kind": "code",
+      "x": 260,
+      "y": 120,
+      "text": "const { participants } = await sock.groupMetadata(ctx.chat.id);\nif (participants.length < 2) return;\nconst [a, b] = participants.map((p) => [Math.random(), p]).sort((x, y) => x[0] - y[0]).map((x) => x[1]);\nawait ctx.send({ text: \"💘 Pasangan hari ini:\\n\\n\" + a.mention + \" ❤️ \" + b.mention + \"\\n\\nJangan lupa traktir grup.\", mentions: [a.id, b.id] });"
+    }
+  ],
+  "links": [
+    {
+      "from": 1,
+      "to": 3
+    },
+    {
+      "from": 2,
+      "to": 4
+    }
+  ]
+}

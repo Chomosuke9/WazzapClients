@@ -534,6 +534,119 @@ func phoneLike(s string) bool {
 	return true
 }
 
+// IxAnswer is one way to answer an interactive message.
+type IxAnswer struct {
+	ID    string // what the answer carries
+	Label string // what it says
+	// Row is set for a list's row, and Place when the answer is a location.
+	Row, Place bool
+}
+
+// Answers are the ways to answer d, in the order it shows them: its quick
+// replies, its lists' rows and a location it asks for. Links, codes and
+// calls answer nothing. One without an ID of its own gets one, in d too, so
+// that the answer says which it was.
+func (d *InteractiveDraft) Answers() []IxAnswer { return d.AnswersAfter(0) }
+
+// AnswersAfter is Answers with the IDs it gives numbered from past n, for
+// those an earlier version of d gave and that may not come back.
+func (d *InteractiveDraft) AnswersAfter(n int) []IxAnswer {
+	d.Map(func(s string) string { n = max(n, IxMadeID(s)); return s })
+	var out []IxAnswer
+	id := func(s *string) string {
+		if trimmed(*s) == "" {
+			n++
+			*s = "wz" + itoaModel(n)
+		}
+		return *s
+	}
+	add := func(buttons []IxButton) {
+		for i := range buttons {
+			b := &buttons[i]
+			switch b.Kind {
+			case IxQuickReply:
+				out = append(out, IxAnswer{ID: id(&b.ID), Label: trimmed(b.Label)})
+			case IxSingleSelect:
+				for _, s := range b.Sections {
+					for j := range s.Rows {
+						out = append(out, IxAnswer{ID: id(&s.Rows[j].ID), Label: trimmed(s.Rows[j].Title), Row: true})
+					}
+				}
+			case IxSendLocation:
+				out = append(out, IxAnswer{Label: first(trimmed(b.Label), "Send location"), Place: true})
+			}
+		}
+	}
+	switch d.Type {
+	case IxTypeLocation:
+		return []IxAnswer{{Label: "Send location", Place: true}}
+	case IxTypeList:
+		list := d.List
+		list.Kind = IxSingleSelect
+		add([]IxButton{list})
+	case IxTypeCarousel:
+		for _, c := range d.Cards {
+			add(c.Buttons)
+		}
+	default:
+		add(d.Buttons)
+	}
+	return out
+}
+
+// IxMadeID is the number of an ID Answers gave, 0 for any other text.
+func IxMadeID(s string) int {
+	digits, ok := strings.CutPrefix(s, "wz")
+	n, err := strconv.Atoi(digits)
+	if !ok || err != nil || n <= 0 || n > 1e6 {
+		return 0
+	}
+	return n
+}
+
+// Clone is a copy that shares nothing with d but its pictures.
+func (d *InteractiveDraft) Clone() *InteractiveDraft {
+	c := d.Map(func(s string) string { return s })
+	return &c
+}
+
+// Map is d with f done to each text it shows or sends, but for the files.
+func (d *InteractiveDraft) Map(f func(string) string) InteractiveDraft {
+	header := func(h IxHeader) IxHeader {
+		h.Title, h.Subtitle, h.Lat, h.Lng = f(h.Title), f(h.Subtitle), f(h.Lat), f(h.Lng)
+		return h
+	}
+	button := func(b IxButton) IxButton {
+		b.Label, b.ID, b.URL, b.Code, b.Phone, b.Params = f(b.Label), f(b.ID), f(b.URL), f(b.Code), f(b.Phone), f(b.Params)
+		secs := slices.Clone(b.Sections)
+		for i := range secs {
+			secs[i].Title = f(secs[i].Title)
+			secs[i].Rows = slices.Clone(secs[i].Rows)
+			for j, r := range secs[i].Rows {
+				secs[i].Rows[j] = ListRow{ID: f(r.ID), Title: f(r.Title), Description: f(r.Description)}
+			}
+		}
+		b.Sections = secs
+		return b
+	}
+	buttons := func(bs []IxButton) []IxButton {
+		bs = slices.Clone(bs)
+		for i := range bs {
+			bs[i] = button(bs[i])
+		}
+		return bs
+	}
+	c := *d
+	c.Header, c.Body, c.Footer = header(d.Header), f(d.Body), f(d.Footer)
+	c.Buttons, c.List = buttons(d.Buttons), button(d.List)
+	c.Offer.Text, c.Offer.Code, c.Offer.URL = f(d.Offer.Text), f(d.Offer.Code), f(d.Offer.URL)
+	c.Cards = slices.Clone(d.Cards)
+	for i, k := range c.Cards {
+		c.Cards[i] = IxCard{Header: header(k.Header), Body: f(k.Body), Footer: f(k.Footer), Buttons: buttons(k.Buttons)}
+	}
+	return c
+}
+
 // Preview is the message as a recipient's bubble shows it: the header's
 // title over the body, the footer, and the buttons. A call button is
 // shown as a link to its tel: address. now is when it's sent, which an

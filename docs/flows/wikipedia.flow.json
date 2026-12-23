@@ -1,0 +1,86 @@
+{
+  "wazzapFlow": 1,
+  "name": "Wikipedia",
+  "about": "The start of the article that fits best. Try: .wiki nasi goreng",
+  "blocks": [
+    {
+      "id": 1,
+      "kind": "message",
+      "x": 0,
+      "y": 0,
+      "lines": [
+        ".wiki",
+        "/wiki",
+        ".wikipedia",
+        "/wikipedia"
+      ],
+      "match": "command",
+      "from": "everyone"
+    },
+    {
+      "id": 2,
+      "kind": "if",
+      "x": 260,
+      "y": 0,
+      "match": "empty",
+      "what": "args"
+    },
+    {
+      "id": 3,
+      "kind": "send",
+      "x": 520,
+      "y": 0,
+      "text": "Cari apa? Contoh: .wiki nasi goreng",
+      "quote": true
+    },
+    {
+      "id": 4,
+      "kind": "web",
+      "x": 520,
+      "y": 120,
+      "text": "https://id.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&prop=extracts&exintro=1&explaintext=1&exchars=700&redirects=1&generator=search&gsrlimit=1&gsrsearch={args}",
+      "save": "artikel",
+      "part": "query.pages.0.extract"
+    },
+    {
+      "id": 5,
+      "kind": "send",
+      "x": 780,
+      "y": 120,
+      "text": "📖 {artikel}\n\n_Wikipedia bahasa Indonesia_",
+      "quote": true
+    },
+    {
+      "id": 6,
+      "kind": "send",
+      "x": 780,
+      "y": 240,
+      "text": "Tidak ada artikel tentang {args}.",
+      "quote": true
+    }
+  ],
+  "links": [
+    {
+      "from": 1,
+      "to": 2
+    },
+    {
+      "from": 2,
+      "to": 3
+    },
+    {
+      "from": 2,
+      "port": 1,
+      "to": 4
+    },
+    {
+      "from": 4,
+      "to": 5
+    },
+    {
+      "from": 4,
+      "port": 1,
+      "to": 6
+    }
+  ]
+}

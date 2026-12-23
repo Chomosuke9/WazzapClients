@@ -1,0 +1,86 @@
+{
+  "wazzapFlow": 1,
+  "name": "Kapankah",
+  "about": "When will it happen? It makes up a time. Try: .kapan aku kaya",
+  "blocks": [
+    {
+      "id": 1,
+      "kind": "message",
+      "x": 0,
+      "y": 0,
+      "lines": [
+        ".kapan",
+        "/kapan",
+        ".kapankah",
+        "/kapankah"
+      ],
+      "match": "command",
+      "from": "everyone"
+    },
+    {
+      "id": 2,
+      "kind": "if",
+      "x": 260,
+      "y": 0,
+      "match": "empty",
+      "what": "args"
+    },
+    {
+      "id": 3,
+      "kind": "send",
+      "x": 520,
+      "y": 0,
+      "text": "Kapan apa? Contoh: .kapan aku kaya",
+      "quote": true
+    },
+    {
+      "id": 4,
+      "kind": "set",
+      "x": 520,
+      "y": 120,
+      "text": "2 to 30",
+      "save": "lama",
+      "how": 5
+    },
+    {
+      "id": 5,
+      "kind": "set",
+      "x": 780,
+      "y": 120,
+      "text": "jam\nhari\nminggu\nbulan\ntahun\nabad",
+      "save": "satuan",
+      "how": 4
+    },
+    {
+      "id": 6,
+      "kind": "send",
+      "x": 1040,
+      "y": 120,
+      "text": "⏳ Kapan {args}?\n\n*{lama} {satuan} lagi.*",
+      "quote": true
+    }
+  ],
+  "links": [
+    {
+      "from": 1,
+      "to": 2
+    },
+    {
+      "from": 2,
+      "to": 3
+    },
+    {
+      "from": 2,
+      "port": 1,
+      "to": 4
+    },
+    {
+      "from": 4,
+      "to": 5
+    },
+    {
+      "from": 5,
+      "to": 6
+    }
+  ]
+}

@@ -1,0 +1,98 @@
+{
+  "wazzapFlow": 1,
+  "name": "Jadwal sholat",
+  "about": "Today's prayer times in a city. Try: .sholat Bandung",
+  "blocks": [
+    {
+      "id": 1,
+      "kind": "message",
+      "x": 0,
+      "y": 0,
+      "lines": [
+        ".sholat",
+        "/sholat",
+        ".jadwalsholat",
+        "/jadwalsholat"
+      ],
+      "match": "command",
+      "from": "everyone"
+    },
+    {
+      "id": 2,
+      "kind": "if",
+      "x": 260,
+      "y": 0,
+      "match": "empty",
+      "what": "args"
+    },
+    {
+      "id": 3,
+      "kind": "send",
+      "x": 520,
+      "y": 0,
+      "text": "Kota mana? Contoh: .sholat Bandung",
+      "quote": true
+    },
+    {
+      "id": 4,
+      "kind": "web",
+      "x": 520,
+      "y": 120,
+      "text": "https://api.aladhan.com/v1/timingsByCity?city={args}&country=Indonesia&method=20",
+      "save": "waktu",
+      "part": "data.timings"
+    },
+    {
+      "id": 5,
+      "kind": "code",
+      "x": 780,
+      "y": 120,
+      "text": "const w = JSON.parse(ctx.vars.waktu);\nreturn [[\"Subuh\", \"Fajr\"], [\"Zuhur\", \"Dhuhr\"], [\"Asar\", \"Asr\"], [\"Magrib\", \"Maghrib\"], [\"Isya\", \"Isha\"]].map(([nama, k]) => nama + \": *\" + w[k] + \"*\").join(\"\\n\");",
+      "save": "jadwal"
+    },
+    {
+      "id": 6,
+      "kind": "send",
+      "x": 1040,
+      "y": 120,
+      "text": "🕌 Jadwal sholat {args}, {date}\n\n{jadwal}",
+      "quote": true
+    },
+    {
+      "id": 7,
+      "kind": "send",
+      "x": 780,
+      "y": 240,
+      "text": "Jadwal untuk {args} tidak ditemukan.",
+      "quote": true
+    }
+  ],
+  "links": [
+    {
+      "from": 1,
+      "to": 2
+    },
+    {
+      "from": 2,
+      "to": 3
+    },
+    {
+      "from": 2,
+      "port": 1,
+      "to": 4
+    },
+    {
+      "from": 4,
+      "to": 5
+    },
+    {
+      "from": 5,
+      "to": 6
+    },
+    {
+      "from": 4,
+      "port": 1,
+      "to": 7
+    }
+  ]
+}

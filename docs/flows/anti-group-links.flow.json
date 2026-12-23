@@ -1,0 +1,132 @@
+{
+  "wazzapFlow": 1,
+  "name": "Anti group links",
+  "about": "Deletes invite links to other groups, and removes who sends three. You have to be an admin. Try: https://chat.whatsapp.com/AbCdEf123456",
+  "blocks": [
+    {
+      "id": 1,
+      "kind": "message",
+      "x": 0,
+      "y": 0,
+      "lines": [
+        "chat\\.whatsapp\\.com/\\w+"
+      ],
+      "match": "regex",
+      "where": "groups"
+    },
+    {
+      "id": 2,
+      "kind": "code",
+      "x": 260,
+      "y": 0,
+      "text": "// Admins may send links, and only an admin can delete them.\nconst { participants } = await sock.groupMetadata(ctx.chat.id);\nconst aku = participants.find((p) => p.me), dia = participants.find((p) => p.id === ctx.sender.id);\nreturn aku?.admin && !dia?.admin ? \"ya\" : \"tidak\";",
+      "save": "boleh_tegur"
+    },
+    {
+      "id": 3,
+      "kind": "if",
+      "x": 520,
+      "y": 0,
+      "lines": [
+        "ya"
+      ],
+      "match": "exact",
+      "what": "boleh_tegur"
+    },
+    {
+      "id": 4,
+      "kind": "delete",
+      "x": 780,
+      "y": 0
+    },
+    {
+      "id": 5,
+      "kind": "set",
+      "x": 1040,
+      "y": 0,
+      "text": "1",
+      "save": "langgar",
+      "how": 1,
+      "keep": 1
+    },
+    {
+      "id": 6,
+      "kind": "if",
+      "x": 1300,
+      "y": 0,
+      "lines": [
+        "2"
+      ],
+      "match": "more",
+      "what": "langgar"
+    },
+    {
+      "id": 7,
+      "kind": "send",
+      "x": 1560,
+      "y": 0,
+      "text": "🚫 {mention} sudah tiga kali mengirim link grup, jadi dikeluarkan."
+    },
+    {
+      "id": 8,
+      "kind": "group",
+      "x": 1820,
+      "y": 0
+    },
+    {
+      "id": 9,
+      "kind": "set",
+      "x": 2080,
+      "y": 0,
+      "text": "0",
+      "save": "langgar",
+      "keep": 1
+    },
+    {
+      "id": 10,
+      "kind": "send",
+      "x": 1560,
+      "y": 120,
+      "text": "⚠️ {mention}, jangan kirim link grup di sini. Peringatan *{langgar}* dari 3."
+    }
+  ],
+  "links": [
+    {
+      "from": 1,
+      "to": 2
+    },
+    {
+      "from": 2,
+      "to": 3
+    },
+    {
+      "from": 3,
+      "to": 4
+    },
+    {
+      "from": 4,
+      "to": 5
+    },
+    {
+      "from": 5,
+      "to": 6
+    },
+    {
+      "from": 6,
+      "to": 7
+    },
+    {
+      "from": 7,
+      "to": 8
+    },
+    {
+      "from": 8,
+      "to": 9
+    },
+    {
+      "from": 6,
+      "port": 1,
+      "to": 10
+    }
+  ]
+}

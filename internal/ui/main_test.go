@@ -38,5 +38,12 @@ func TestMain(m *testing.M) {
 	if err := LoadEmojiFont(testEmojiFont); err != nil {
 		panic(err)
 	}
-	os.Exit(m.Run())
+	dir, err := os.MkdirTemp("", "wazzap-bots") // the bots tests save
+	if err != nil {
+		panic(err)
+	}
+	botDir = dir
+	code := m.Run()
+	os.RemoveAll(dir)
+	os.Exit(code)
 }

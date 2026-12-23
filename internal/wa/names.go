@@ -447,6 +447,7 @@ func (b *Backend) resolve(ctx context.Context, r rawMsg, isGroup bool) *model.Me
 	m := r.Message
 	if m.Kind == model.KindSystem {
 		m.Text, m.Notice = b.systemText(ctx, r, r.stub, r.stubParams)
+		m.Moved = b.membersMoved(ctx, r.stub, r.stubParams)
 		return m
 	}
 	b.standardQuality(r)

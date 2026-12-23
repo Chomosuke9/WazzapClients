@@ -45,6 +45,8 @@ const (
 	dialogTranslate   // a chat's translations: its language, automatically (translations.go)
 	dialogMemberTag   // your member tag in a group (membertag.go)
 	dialogEditMsg     // Edit message, over the chat (editmodal.go)
+	dialogBot         // a bot of the Bot builder (botbuilder.go)
+	dialogFlow        // the flow editor, over the whole window (flowpanel.go)
 	dialogInteractive // the attach menu's Interactive message (interactivenew.go)
 )
 
@@ -79,6 +81,8 @@ type dialogState struct {
 	title   string
 	body    string
 	snippet *snippetDialog // dialogPayload's
+	bot     *botForm       // dialogBot's
+	flow    *flowForm      // dialogFlow's
 	bodyFn  func() string  // a body that can change while it's open, instead of body
 	buttons []dialogButton
 	scrim   widget.Clickable
@@ -245,6 +249,10 @@ func (u *UI) layoutDialog(gtx C) {
 	if d.kind == dialogNone {
 		return
 	}
+	if d.kind == dialogFlow {
+		u.layoutFlow(gtx)
+		return
+	}
 	p := u.pal
 	if d.isOpen() && noFocus(&d.scrim).Clicked(gtx) {
 		u.closeDialog()
@@ -254,7 +262,17 @@ func (u *UI) layoutDialog(gtx C) {
 	}
 	v := d.anim.step(gtx, d.isOpen(), durDialog)
 	if v == 0 && d.closing {
+		f := d.bot
 		u.dialog = dialogState{}
+		if f != nil {
+			u.keepBotDraft(f)
+		}
+		if id := u.openBotNext; id != "" {
+			u.openBotNext = ""
+			if b := u.bots.Find(id); b != nil {
+				u.openBot(*b)
+			}
+		}
 		return
 	}
 	e := easeOut(v)
@@ -315,6 +333,8 @@ func (u *UI) layoutDialog(gtx C) {
 		panel = record(gtx, u.memberTagPanel)
 	case dialogEditMsg:
 		panel = record(gtx, u.editMsgPanel)
+	case dialogBot:
+		panel = record(gtx, u.botPanel)
 	case dialogInteractive:
 		panel = record(gtx, u.interactivePanel)
 	}

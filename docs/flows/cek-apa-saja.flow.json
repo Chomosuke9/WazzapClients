@@ -1,0 +1,127 @@
+{
+  "wazzapFlow": 1,
+  "name": "Cek apa saja",
+  "about": "How handsome, lazy or clever you are, in percent: .cek ganteng. Try: .cek ganteng",
+  "blocks": [
+    {
+      "id": 1,
+      "kind": "message",
+      "x": 0,
+      "y": 0,
+      "lines": [
+        ".cek",
+        "/cek"
+      ],
+      "match": "command",
+      "from": "everyone"
+    },
+    {
+      "id": 2,
+      "kind": "if",
+      "x": 260,
+      "y": 0,
+      "match": "empty",
+      "what": "args"
+    },
+    {
+      "id": 3,
+      "kind": "send",
+      "x": 520,
+      "y": 0,
+      "text": "Cek apa? Contoh: .cek ganteng",
+      "quote": true
+    },
+    {
+      "id": 4,
+      "kind": "set",
+      "x": 520,
+      "y": 120,
+      "text": "1 to 100",
+      "save": "persen",
+      "how": 5
+    },
+    {
+      "id": 5,
+      "kind": "if",
+      "x": 780,
+      "y": 120,
+      "lines": [
+        "75"
+      ],
+      "match": "more",
+      "what": "persen"
+    },
+    {
+      "id": 6,
+      "kind": "send",
+      "x": 1040,
+      "y": 120,
+      "text": "📊 Tingkat *{args}* {first}: *{persen}%*\nLuar biasa, tolong bagi-bagi! 🔥",
+      "quote": true
+    },
+    {
+      "id": 7,
+      "kind": "if",
+      "x": 1040,
+      "y": 240,
+      "lines": [
+        "35"
+      ],
+      "match": "more",
+      "what": "persen"
+    },
+    {
+      "id": 8,
+      "kind": "send",
+      "x": 1300,
+      "y": 240,
+      "text": "📊 Tingkat *{args}* {first}: *{persen}%*\nLumayan, masih bisa naik. 🙂",
+      "quote": true
+    },
+    {
+      "id": 9,
+      "kind": "send",
+      "x": 1300,
+      "y": 360,
+      "text": "📊 Tingkat *{args}* {first}: *{persen}%*\nTurut berduka. 🥲",
+      "quote": true
+    }
+  ],
+  "links": [
+    {
+      "from": 1,
+      "to": 2
+    },
+    {
+      "from": 2,
+      "to": 3
+    },
+    {
+      "from": 2,
+      "port": 1,
+      "to": 4
+    },
+    {
+      "from": 4,
+      "to": 5
+    },
+    {
+      "from": 5,
+      "to": 6
+    },
+    {
+      "from": 5,
+      "port": 1,
+      "to": 7
+    },
+    {
+      "from": 7,
+      "to": 8
+    },
+    {
+      "from": 7,
+      "port": 1,
+      "to": 9
+    }
+  ]
+}

@@ -1,0 +1,77 @@
+{
+  "wazzapFlow": 1,
+  "name": "Gombal and pantun",
+  "about": "Pickup lines with .gombal and rhymes with .pantun. Try: .gombal",
+  "blocks": [
+    {
+      "id": 1,
+      "kind": "message",
+      "x": 0,
+      "y": 0,
+      "lines": [
+        ".gombal",
+        "/gombal",
+        ".bucin",
+        "/bucin"
+      ],
+      "match": "command",
+      "from": "everyone"
+    },
+    {
+      "id": 2,
+      "kind": "message",
+      "x": 0,
+      "y": 120,
+      "lines": [
+        ".pantun",
+        "/pantun"
+      ],
+      "match": "command",
+      "from": "everyone"
+    },
+    {
+      "id": 3,
+      "kind": "set",
+      "x": 260,
+      "y": 0,
+      "text": "Kamu tahu bedanya kamu sama jam dinding? Jam dinding bikin ingat waktu, kamu bikin lupa.\nAku nggak takut mati lampu, asal kamu yang jadi cahayanya.\nKalau rindu itu kuota, punyaku sudah habis dari tanggal satu.\nKamu itu kayak sinyal penuh di tengah hutan: langka, tapi bikin tenang.\nBoleh pinjam peta? Aku tersesat di matamu.\nAku sudah coba berhenti mikirin kamu, tapi ternyata nggak ada tombolnya.",
+      "save": "isi",
+      "how": 4
+    },
+    {
+      "id": 4,
+      "kind": "set",
+      "x": 260,
+      "y": 120,
+      "text": "Pergi ke pasar membeli ragi,\\nsinggah sebentar di rumah Pak Slamet.\\nJangan suka begadang lagi,\\nbesok pagi matamu lengket.\nBurung nuri hinggap di dahan,\\ndahannya patah tertiup angin.\\nTugas menumpuk jangan ditahan,\\ndikerjakan dulu, baru main.\nBeli kerupuk di warung Bu Tini,\\nkerupuknya renyah tahan lama.\\nGrup ini ramai setiap hari,\\nyang diam saja, ayo menyapa.\nJalan-jalan ke kota Kediri,\\njangan lupa membeli tahu.\\nKalau suka bilang sendiri,\\nmana mungkin aku tahu.",
+      "save": "isi",
+      "how": 4
+    },
+    {
+      "id": 5,
+      "kind": "send",
+      "x": 520,
+      "y": 0,
+      "text": "{isi}",
+      "quote": true
+    }
+  ],
+  "links": [
+    {
+      "from": 1,
+      "to": 3
+    },
+    {
+      "from": 2,
+      "to": 4
+    },
+    {
+      "from": 3,
+      "to": 5
+    },
+    {
+      "from": 4,
+      "to": 5
+    }
+  ]
+}

@@ -1,0 +1,58 @@
+{
+  "wazzapFlow": 1,
+  "name": "Welcome and goodbye",
+  "about": "Greets who joins a group you administer, and waves off who leaves.",
+  "blocks": [
+    {
+      "id": 1,
+      "kind": "joins",
+      "x": 0,
+      "y": 0,
+      "admin": true
+    },
+    {
+      "id": 2,
+      "kind": "leaves",
+      "x": 0,
+      "y": 120,
+      "admin": true
+    },
+    {
+      "id": 3,
+      "kind": "send",
+      "x": 260,
+      "y": 0,
+      "text": "👋 Selamat datang {mention} di *{chat}*!\n\nKenalan dulu yuk: nama, asal, dan makanan favorit."
+    },
+    {
+      "id": 4,
+      "kind": "set",
+      "x": 260,
+      "y": 120,
+      "text": "Sampai jumpa, {name}. Jangan lupa bawa sandalmu. 🩴\n{name} telah pergi. Kita simpan kerupuknya. 🥲\nDadah {name}, pintu grup selalu terbuka! 👋",
+      "save": "pamit",
+      "how": 4
+    },
+    {
+      "id": 5,
+      "kind": "send",
+      "x": 520,
+      "y": 120,
+      "text": "{pamit}"
+    }
+  ],
+  "links": [
+    {
+      "from": 1,
+      "to": 3
+    },
+    {
+      "from": 2,
+      "to": 4
+    },
+    {
+      "from": 4,
+      "to": 5
+    }
+  ]
+}

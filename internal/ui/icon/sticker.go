@@ -68,6 +68,22 @@ func soundBars() *Icon {
 	return ic
 }
 
+// Fork is a path that splits in two: the flow editor's If / Otherwise.
+var Fork = fork()
+
+func fork() *Icon {
+	const w = 0.088
+	ic := &Icon{}
+	mid := f32.Pt(0.36, 0.5)
+	stroke(ic, []f32.Point{f32.Pt(0.13, 0.5), mid}, w)
+	for _, dy := range []float32{-0.24, 0.24} {
+		end := f32.Pt(0.86, 0.5+dy)
+		stroke(ic, []f32.Point{mid, f32.Pt(0.56, end.Y), end}, w)
+		stroke(ic, []f32.Point{f32.Pt(end.X-0.13, end.Y-0.13), end, f32.Pt(end.X-0.13, end.Y+0.13)}, w)
+	}
+	return ic
+}
+
 // Diamond and DiamondFill are the sticker picker's premium button, off
 // and on: WhatsApp's premium mark, a cut diamond around a star, and the
 // same filled, the star cut out of it. Its proportions are the phone's.

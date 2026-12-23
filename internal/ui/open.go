@@ -71,6 +71,9 @@ func (u *UI) pressButton(m *model.Message, i int) {
 		return
 	}
 	u.lastButton.key, u.lastButton.at = key, u.now()
+	if u.flowPressed(m, i) {
+		return // in the flow editor's chat, where nothing is sent
+	}
 	b := m.Buttons[i]
 	switch b.Kind {
 	case model.ButtonCall:

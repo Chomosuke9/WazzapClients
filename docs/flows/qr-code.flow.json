@@ -1,0 +1,59 @@
+{
+  "wazzapFlow": 1,
+  "name": "QR code",
+  "about": "A QR code of a text or link. The text goes to goqr.me, which draws it. Try: .qr https://example.com",
+  "blocks": [
+    {
+      "id": 1,
+      "kind": "message",
+      "x": 0,
+      "y": 0,
+      "lines": [
+        ".qr",
+        "/qr",
+        ".qrcode",
+        "/qrcode"
+      ],
+      "match": "command",
+      "from": "everyone"
+    },
+    {
+      "id": 2,
+      "kind": "if",
+      "x": 260,
+      "y": 0,
+      "match": "empty",
+      "what": "args"
+    },
+    {
+      "id": 3,
+      "kind": "send",
+      "x": 520,
+      "y": 0,
+      "text": "Isinya apa? Contoh: .qr https://example.com",
+      "quote": true
+    },
+    {
+      "id": 4,
+      "kind": "code",
+      "x": 520,
+      "y": 120,
+      "text": "const link = \"https://api.qrserver.com/v1/create-qr-code/?size=512x512&margin=24&format=png&data=\" + encodeURIComponent(ctx.vars.args);\nawait ctx.reply({ image: { url: link }, caption: ctx.vars.args });"
+    }
+  ],
+  "links": [
+    {
+      "from": 1,
+      "to": 2
+    },
+    {
+      "from": 2,
+      "to": 3
+    },
+    {
+      "from": 2,
+      "port": 1,
+      "to": 4
+    }
+  ]
+}

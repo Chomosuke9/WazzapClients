@@ -169,6 +169,33 @@ func (b *Backend) stubShown(t stubType, params []string) bool {
 	return shownStubs[t]
 }
 
+// membersMoved is who a stub says joined the group or left it, nil for any
+// other stub and when it's only you.
+func (b *Backend) membersMoved(ctx context.Context, t stubType, params []string) *model.MembersMoved {
+	var mv model.MembersMoved
+	switch t {
+	case waWeb.WebMessageInfo_GROUP_PARTICIPANT_ADD, waWeb.WebMessageInfo_GROUP_PARTICIPANT_INVITE,
+		waWeb.WebMessageInfo_GROUP_PARTICIPANT_ACCEPT, waWeb.WebMessageInfo_GROUP_PARTICIPANT_LINKED_GROUP_JOIN:
+	case waWeb.WebMessageInfo_GROUP_PARTICIPANT_REMOVE, waWeb.WebMessageInfo_GROUP_PARTICIPANT_LEAVE:
+		mv.Left = true
+	default:
+		return nil
+	}
+	for _, s := range params {
+		j, err := types.ParseJID(s)
+		if err != nil || j.IsEmpty() || b.isMe(j) {
+			continue
+		}
+		j = b.canonical(ctx, j)
+		mv.IDs = append(mv.IDs, j.String())
+		mv.Names = append(mv.Names, b.memberName(ctx, j, types.EmptyJID))
+	}
+	if len(mv.IDs) == 0 {
+		return nil
+	}
+	return &mv
+}
+
 // putSystem stores a system message made from a live change and shows
 // it. It never counts as unread or notifies.
 func (b *Backend) putSystem(ctx context.Context, m storedMsg) {

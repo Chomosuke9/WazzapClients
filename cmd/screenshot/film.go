@@ -9,6 +9,7 @@ import (
 	"gioui.org/f32"
 	"gioui.org/gpu/headless"
 	"gioui.org/io/input"
+	"gioui.org/io/key"
 	"gioui.org/io/pointer"
 	"gioui.org/layout"
 	"gioui.org/op"
@@ -29,6 +30,8 @@ import (
 // the first stopping.
 // "privacy" turns privacy mode on and off, and "privacyhover" points at
 // the -at point with privacy mode on, then away.
+// "flowdrag" drags a block onto a wire of the flow editor, then pulls a
+// wire to where nothing is (at the default -w and -h).
 // "scroll" turns the mouse wheel up at the -at point, over the open chat,
 // then a message comes while it's scrolled up.
 // "viewer-click" clicks the thumbnail at -at to include its real origin.
@@ -37,7 +40,7 @@ func film(name, chat string, x, y, w, h int, scale float32, step time.Duration) 
 	b := mock.New()
 	u := ui.New(b)
 	u.Start(func() {})
-	u.SetDark(true)
+	u.SetDark(!light)
 	u.SelectID(chat)
 
 	win, err := headless.NewWindow(w, h)
@@ -73,9 +76,13 @@ func film(name, chat string, x, y, w, h int, scale float32, step time.Duration) 
 			frame(false)
 		}
 	}
+	var each func(i int) // queues input for a row's i-th frame
 	row := func() ([]*image.RGBA, error) {
 		var out []*image.RGBA
-		for range frames {
+		for i := range frames {
+			if each != nil {
+				each(i)
+			}
 			img, err := frame(true)
 			if err != nil {
 				return nil, err
@@ -88,6 +95,24 @@ func film(name, chat string, x, y, w, h int, scale float32, step time.Duration) 
 
 	point := func(x, y int) {
 		router.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Position: f32.Pt(float32(x), float32(y)), Time: time.Duration(now.UnixNano())})
+	}
+	// drag moves something held from one place to another (in dp) over the
+	// next row's frames, and lets it go before the last two.
+	drag := func(from, to f32.Point) {
+		at := func(kind pointer.Kind, b pointer.Buttons, p f32.Point) {
+			router.Queue(pointer.Event{Kind: kind, Source: pointer.Mouse, Buttons: b, Position: p.Mul(scale), Time: time.Duration(now.UnixNano())})
+		}
+		at(pointer.Move, 0, from)
+		at(pointer.Press, pointer.ButtonPrimary, from)
+		frame(false)
+		each = func(i int) {
+			switch n := frames - 2; {
+			case i < n:
+				at(pointer.Move, pointer.ButtonPrimary, from.Add(to.Sub(from).Mul(float32(i+1)/float32(n))))
+			case i == n:
+				at(pointer.Release, 0, to)
+			}
+		}
 	}
 	// vote votes in the chat's first poll.
 	vote := func(option int) {
@@ -139,6 +164,11 @@ func film(name, chat string, x, y, w, h int, scale float32, step time.Duration) 
 		b.SetTyping(chat, "Bima", true)
 	case "ghost":
 		u.SetGhost(true)
+	case "flowdrag":
+		// In the flow editor, Wait goes from the list onto a wire.
+		u.ShowOverlay("flow", 0, 0)
+		settle()
+		drag(f32.Pt(80, 593), f32.Pt(449, 335))
 	default:
 		u.ShowOverlay(name, x, y)
 	}
@@ -168,6 +198,12 @@ func film(name, chat string, x, y, w, h int, scale float32, step time.Duration) 
 			b.SetTyping(chat, "Clara", false)
 		case "ghost":
 			u.SetGhost(false)
+		case "flowdrag":
+			// Undone, then a wire is pulled from Send message to nothing,
+			// which offers the blocks to put there.
+			router.Queue(key.Event{Name: "Z", Modifiers: key.ModCtrl, State: key.Press})
+			settle()
+			drag(f32.Pt(890, 479), f32.Pt(930, 600))
 		default:
 			u.Escape()
 		}

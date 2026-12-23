@@ -78,6 +78,7 @@ type Backend struct {
 	notify func()
 	timer  *time.Timer
 	ghost  bool
+	quiet  bool // see Quietly
 }
 
 // Wrap returns b with scheduled messages and AFK, reading the time from
@@ -450,9 +451,20 @@ func BackText(told int) string {
 	return "Welcome back! The AFK reply went to " + strconv.Itoa(told) + " people."
 }
 
+// Quietly runs f, which sends for you as a bot does (package bot): that
+// doesn't end AFK, and ghost mode refuses it without a notice.
+func (a *Backend) Quietly(f func()) {
+	defer func(q bool) { a.quiet = q }(a.quiet)
+	a.quiet = true
+	f()
+}
+
+// Ours marks a message sent for you, so its event doesn't end AFK.
+func (a *Backend) Ours(id string) { a.ours[id] = true }
+
 // sent ends AFK when you send something yourself.
 func (a *Backend) sent() {
-	if a.away != nil {
+	if a.away != nil && !a.quiet {
 		a.cameBack()
 		if a.notify != nil {
 			a.notify() // the notice shows on the next Poll
@@ -479,6 +491,9 @@ const GhostText = "Ghost mode is on. Turn it off to send messages."
 func (a *Backend) refused() bool {
 	if !a.ghost {
 		return false
+	}
+	if a.quiet {
+		return true
 	}
 	a.out = append(a.out, model.NoticeEvent{Text: GhostText})
 	if a.notify != nil {

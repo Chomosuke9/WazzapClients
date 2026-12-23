@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/chomosuke9/wazzapclients/internal/accounts"
-	"github.com/chomosuke9/wazzapclients/internal/auto"
+	"github.com/chomosuke9/wazzapclients/internal/bot"
 	"github.com/chomosuke9/wazzapclients/internal/model"
 )
 
@@ -342,7 +342,7 @@ func (h *host) closeBg(bg *bgAccount) {
 	if b == nil {
 		return
 	}
-	if a, ok := b.(*auto.Backend); ok {
+	if a, ok := b.(*bot.Backend); ok {
 		bg.nextJob = a.Next()
 	}
 	if bg.notes != nil && len(bg.notes.pending) > 0 {

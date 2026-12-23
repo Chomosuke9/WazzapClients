@@ -9,12 +9,16 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"runtime"
+	"runtime/metrics"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	stdtime "time"
 	"unicode"
 
+	"github.com/dlclark/regexp2/v2"
 	"github.com/dop251/goja"
 	"github.com/dop251/goja/parser"
 
@@ -37,6 +41,9 @@ const (
 )
 
 var errTooLong = errors.New("it ran too long without a pause")
+
+// errTooMuch stops one that fills the memory (watchMemory).
+var errTooMuch = errors.New("it used too much memory")
 
 // Command is a command read from its file.
 type Command struct {
@@ -84,12 +91,17 @@ type engine struct {
 	newErr       *goja.Object
 	parse, print goja.Callable // JSON.parse, JSON.stringify
 
+	// file is what the engine calls the file, in its errors, and lines
+	// finds the lines of it a stack names.
+	file  string
+	lines *regexp.Regexp
+
 	// unhandled are the rejected promises nothing handles (yet).
 	unhandled []*goja.Promise
 }
 
 func newEngine() *engine {
-	e := &engine{vm: goja.New()}
+	e := &engine{vm: goja.New(), file: fileName, lines: lineRe}
 	e.vm.SetMaxCallStackSize(maxStack)
 	// Else a file's sourceMappingURL names a file to read.
 	e.vm.SetParserOptions(parser.WithDisableSourceMaps)
@@ -161,6 +173,7 @@ func (e *engine) guard(limit stdtime.Duration, f func() error) (err error) {
 	}()
 	t := stdtime.AfterFunc(limit, func() { e.vm.Interrupt(errTooLong) })
 	defer t.Stop()
+	defer e.watchMemory()()
 	// Try catches what f's own use of the script's values throws, as their
 	// getters may.
 	if ex := e.vm.Try(func() { err = f() }); ex != nil {
@@ -179,6 +192,51 @@ func (e *engine) guard(limit stdtime.Duration, f func() error) (err error) {
 		return errors.New(e.explain(err))
 	}
 	return nil
+}
+
+var ( // tests lower them
+	// maxHeap is how much a script may add to the app's memory while it
+	// runs, and regexTime how long one search for a pattern may take: the
+	// engine can't stop one midway, and some never end.
+	maxHeap   = uint64(512 << 20)
+	regexTime = 5 * stdtime.Second
+)
+
+func init() { regexp2.DefaultMatchTimeout = regexTime }
+
+func heapInUse() uint64 {
+	s := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
+	metrics.Read(s)
+	return s[0].Value.Uint64()
+}
+
+// watchMemory stops a script that fills the memory, until the function it
+// returns is called. Most are done before it looks at all.
+func (e *engine) watchMemory() (stop func()) {
+	const every = 150 * stdtime.Millisecond
+	was := heapInUse()
+	var over atomic.Bool
+	var t *stdtime.Timer
+	ready := make(chan struct{})
+	t = stdtime.AfterFunc(every, func() {
+		<-ready
+		if over.Load() {
+			return
+		}
+		if heapInUse() > was+maxHeap {
+			runtime.GC() // much of it may be garbage
+			if heapInUse() > was+maxHeap && !over.Load() {
+				e.vm.Interrupt(errTooMuch)
+				return
+			}
+		}
+		t.Reset(every)
+	})
+	close(ready)
+	return func() {
+		over.Store(true)
+		t.Stop()
+	}
 }
 
 var (
@@ -205,17 +263,17 @@ func (e *engine) explain(p any) string {
 	case errors.As(err, &se):
 		msg := se.Message
 		if se.File != nil {
-			msg = "Line " + strconv.Itoa(se.File.Position(se.Offset).Line) + ": " + syntaxR.ReplaceAllString(msg, "")
+			msg = "Line " + strconv.Itoa(se.File.Position(se.Offset).Line) + ": " + syntaxR.ReplaceAllString(strings.Replace(msg, e.file, fileName, 1), "")
 		}
 		return msg
 	case errors.As(err, &in):
-		return atLine(in.String(), fmt.Sprint(in.Value()))
+		return e.atLine(in.String(), fmt.Sprint(in.Value()))
 	case errors.As(err, &so):
-		return atLine(so.String(), "the calls go too deep")
+		return e.atLine(so.String(), "the calls go too deep")
 	case errors.As(err, &ex):
 		s := e.describe(ex.Value())
 		if !strings.HasPrefix(s, "Line ") {
-			s = atLine(ex.String(), s)
+			s = e.atLine(ex.String(), s)
 		}
 		return s
 	}
@@ -236,7 +294,7 @@ func (e *engine) describe(v goja.Value) (s string) {
 				s = name.String() + ": " + s
 			}
 			if st := o.Get("stack"); !none(st) {
-				s = atLine(st.String(), s)
+				s = e.atLine(st.String(), s)
 			}
 			return
 		}
@@ -246,8 +304,8 @@ func (e *engine) describe(v goja.Value) (s string) {
 }
 
 // atLine puts the first line of the file a stack names before s.
-func atLine(stack, s string) string {
-	if m := lineRe.FindStringSubmatch(stack); m != nil {
+func (e *engine) atLine(stack, s string) string {
+	if m := e.lines.FindStringSubmatch(stack); m != nil {
 		return "Line " + m[1] + ": " + s
 	}
 	return s

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -67,6 +68,10 @@ type run struct {
 	people map[string]string
 	// known are the messages the script was given.
 	known map[ref]*model.Message
+
+	// bot is the bot the script is (bot.go), nil for a command: it has no
+	// limits, and more functions.
+	bot *Bot
 }
 
 // start is the command's Run.
@@ -244,8 +249,12 @@ func (r *run) async(name string, f func(args []goja.Value) (task, error)) func(g
 				panic(err) // what can't be caught: the run was stopped
 			}
 		}
+		if r.bot != nil && r.bot.o.Trial && !trials[name] {
+			settle(nil, errors.New("Try it has no account to do that with; save the flow and turn it on instead"))
+			return r.vm.ToValue(p)
+		}
 		t, err := f(c.Arguments)
-		if r.calls++; err == nil && r.calls > maxCalls {
+		if r.calls++; err == nil && r.bot == nil && r.calls > maxCalls {
 			err = fmt.Errorf("over %d calls in one run", maxCalls)
 		}
 		if err != nil {
@@ -259,10 +268,15 @@ func (r *run) async(name string, f func(args []goja.Value) (task, error)) func(g
 				return
 			}
 			answered = true
-			r.answers <- func() {
+			settled := func() {
 				r.waiting--
 				settle(v, err)
 			}
+			if r.bot != nil {
+				r.bot.post(settled)
+				return
+			}
+			r.answers <- settled
 		}
 		r.ask(func() { t(answer) })
 		return r.vm.ToValue(p)
@@ -319,10 +333,14 @@ func (r *run) value(v any) goja.Value {
 // globals are the functions every run has besides JavaScript's own.
 func (r *run) globals() {
 	timeout := func(ms goja.Value, f func()) int64 {
-		if len(r.timeouts) >= maxTimers {
+		if r.bot == nil && len(r.timeouts) >= maxTimers {
 			r.throw(fmt.Sprintf("over %d timers", maxTimers))
 		}
-		d := stdtime.Duration(min(max(ms.ToFloat(), 0), float64(runTime/stdtime.Millisecond))) * stdtime.Millisecond
+		most := runTime
+		if r.bot != nil {
+			most = math.MaxInt32 * stdtime.Millisecond // as Node's
+		}
+		d := stdtime.Duration(min(max(ms.ToFloat(), 0), float64(most/stdtime.Millisecond))) * stdtime.Millisecond
 		r.lastTimeout++
 		id := r.lastTimeout
 		r.timeouts[id] = stdtime.AfterFunc(d, func() {
@@ -381,6 +399,10 @@ func (r *run) globals() {
 			if len(line) > maxText {
 				line = strings.ToValidUTF8(line[:maxText], "") + "…"
 			}
+			if r.bot != nil {
+				r.bot.say(line, name == "error" || name == "warn")
+				return goja.Undefined()
+			}
 			if r.log = append(r.log, line); len(r.log) > 200 {
 				r.log = r.log[1:]
 			}
@@ -413,7 +435,7 @@ func (r *run) shown(v goja.Value) string {
 
 // countSend counts a message the script is about to send.
 func (r *run) countSend() error {
-	if r.sends++; r.sends > maxSends {
+	if r.sends++; r.bot == nil && r.sends > maxSends {
 		return fmt.Errorf("over %d messages in one run", maxSends)
 	}
 	return nil

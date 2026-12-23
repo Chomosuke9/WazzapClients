@@ -245,7 +245,7 @@ var contentKinds = []struct {
 
 // sendOptions reads the options sendMessage and relayMessage take last:
 // {quoted: message}, and {messageId} too when allowID (relayMessage's).
-func sendOptions(v goja.Value, allowID bool) (quoted *ref, messageID string, err error) {
+func (r *run) sendOptions(v goja.Value, allowID bool) (quoted *ref, messageID string, err error) {
 	if none(v) {
 		return nil, "", nil
 	}
@@ -257,7 +257,7 @@ func sendOptions(v goja.Value, allowID bool) (quoted *ref, messageID string, err
 	if allowID {
 		keys = append(keys, "messageId")
 	}
-	if err = only(o, "options", keys...); err != nil {
+	if err = r.only(o, "options", keys...); err != nil {
 		return nil, "", err
 	}
 	if q := o.Get("quoted"); !none(q) {
@@ -275,6 +275,15 @@ func sendOptions(v goja.Value, allowID bool) (quoted *ref, messageID string, err
 		}
 	}
 	return quoted, messageID, nil
+}
+
+// only is only for a command. A bot may be Baileys code that gives options
+// the app works out itself, which are left alone.
+func (r *run) only(o *goja.Object, what string, keys ...string) error {
+	if r.bot != nil {
+		return nil
+	}
+	return only(o, what, keys...)
 }
 
 // messageIDOf reads a messageId: a text ID to send a message under, as
@@ -318,7 +327,7 @@ func (r *run) sockSend(args []goja.Value) (task, error) {
 	if !ok {
 		return nil, errors.New(`give the content as an object, as { text: "..." }`)
 	}
-	quoted, _, err := sendOptions(arg(args, 2), false)
+	quoted, _, err := r.sendOptions(arg(args, 2), false)
 	if err != nil {
 		return nil, err
 	}
@@ -336,7 +345,7 @@ func (r *run) sockSend(args []goja.Value) (task, error) {
 	if kind == "" {
 		return nil, fmt.Errorf("the content needs one of %s", strings.Join(names, ", "))
 	}
-	if err := only(c, kind, keys...); err != nil {
+	if err := r.only(c, kind, keys...); err != nil {
 		return nil, err
 	}
 	v := c.Get(kind)
@@ -362,11 +371,22 @@ func (r *run) sockSend(args []goja.Value) (task, error) {
 		return nil, errors.New("the text is too long")
 	}
 	s := sending{kind: kind, text: text, mentions: mentions, viewOnce: flag(c, "viewOnce"), quoted: quoted}
-	if err := s.read(v, c); err != nil {
-		return nil, fmt.Errorf("%s: %w", kind, err)
+	var src *mediaSource
+	if r.bot != nil {
+		if src, err = r.bot.media(&s, v, c); err != nil {
+			return nil, fmt.Errorf("%s: %w", kind, err)
+		}
+	}
+	if src == nil {
+		if err := s.read(v, c); err != nil {
+			return nil, fmt.Errorf("%s: %w", kind, err)
+		}
 	}
 	if err := r.countSend(); err != nil {
 		return nil, err
+	}
+	if src != nil {
+		return r.bot.sendMedia(jid, &s, src), nil
 	}
 	return r.in(jid, func(chat string) (any, error) { return r.sendKind(chat, &s) }), nil
 }
@@ -571,6 +591,9 @@ func (r *run) newest(chat string, send func()) (any, error) {
 	send()
 	for _, m := range slices.Backward(r.c.Backend.Messages(chat, look)) {
 		if m.FromMe && !before[m.ID] {
+			if r.bot != nil {
+				r.bot.o.Mine(m.ID)
+			}
 			return r.message(m), nil
 		}
 	}
@@ -624,7 +647,7 @@ func (r *run) sockRelay(args []goja.Value) (task, error) {
 	if !ok {
 		return nil, errors.New("give the message as an object")
 	}
-	quoted, messageID, err := sendOptions(arg(args, 2), true)
+	quoted, messageID, err := r.sendOptions(arg(args, 2), true)
 	if err != nil {
 		return nil, err
 	}
@@ -735,7 +758,13 @@ func (r *run) sockPickFile(args []goja.Value) (task, error) {
 		}
 	}
 	return func(answer func(any, error)) {
-		r.c.PickFile("/"+r.cmd.Cmd.Name+": "+oneLine(title), func(a model.Attachment) {
+		name := ""
+		if r.bot != nil {
+			name = r.bot.o.Name
+		} else {
+			name = "/" + r.cmd.Cmd.Name
+		}
+		r.c.PickFile(name+": "+oneLine(title), func(a model.Attachment) {
 			if a.Path == "" {
 				answer(nil, nil)
 				return

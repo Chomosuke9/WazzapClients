@@ -1,0 +1,70 @@
+{
+  "wazzapFlow": 1,
+  "name": "Menfess",
+  "about": "Passes a private message on to a chat you choose, without the name. Try: .menfess semangat ujiannya!",
+  "blocks": [
+    {
+      "id": 1,
+      "kind": "message",
+      "x": 0,
+      "y": 0,
+      "lines": [
+        ".menfess",
+        "/menfess"
+      ],
+      "match": "command",
+      "where": "private"
+    },
+    {
+      "id": 2,
+      "kind": "if",
+      "x": 260,
+      "y": 0,
+      "match": "empty",
+      "what": "args"
+    },
+    {
+      "id": 3,
+      "kind": "send",
+      "x": 520,
+      "y": 0,
+      "text": "Tulis pesannya. Contoh: .menfess semangat ujiannya!",
+      "quote": true
+    },
+    {
+      "id": 4,
+      "kind": "send",
+      "x": 520,
+      "y": 120,
+      "text": "💌 *Menfess*\n\n{args}",
+      "to": 2
+    },
+    {
+      "id": 5,
+      "kind": "send",
+      "x": 780,
+      "y": 120,
+      "text": "Terkirim. Namamu tidak ditulis. 🤫",
+      "quote": true
+    }
+  ],
+  "links": [
+    {
+      "from": 1,
+      "to": 2
+    },
+    {
+      "from": 2,
+      "to": 3
+    },
+    {
+      "from": 2,
+      "port": 1,
+      "to": 4
+    },
+    {
+      "from": 4,
+      "to": 5
+    }
+  ]
+}

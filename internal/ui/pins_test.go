@@ -11,7 +11,6 @@ import (
 	"gioui.org/op"
 	"gioui.org/unit"
 
-	"github.com/chomosuke9/wazzapclients/internal/auto"
 	"github.com/chomosuke9/wazzapclients/internal/mock"
 	"github.com/chomosuke9/wazzapclients/internal/model"
 )
@@ -70,7 +69,7 @@ func (ft *floatTest) onScreen(id string) bool {
 // jumps to the one shown and shows the next.
 func TestPins(t *testing.T) {
 	ft := newFloatTest("long")
-	lc := ft.backend.(*auto.Backend).Backend.(*longChat)
+	lc := ft.auto.Backend.(*longChat)
 	var ids []string
 	for i := range model.PinsMax {
 		m := lc.msgs[len(lc.msgs)-60+10*i]

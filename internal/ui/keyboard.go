@@ -54,6 +54,10 @@ type kbState struct {
 	// pending is focused once it's drawn: a row scrolled into view.
 	pending event.Tag
 	tries   int
+
+	// ringed is set while the keyboard moves the focus about: the last
+	// element focused had the ring.
+	ringed bool
 }
 
 // focusTrap keeps Tab inside what's drawn after it (until the next trap):
@@ -141,9 +145,19 @@ func (u *UI) blurOnClick(gtx C) {
 // gtx is the window's, unzoomed: the bounds are the window's.
 func (u *UI) drawFocusRing(gtx C) {
 	fi := gtx.Source.Focus()
-	if !fi.Keyboard || fi.Tag == nil || isEditor(fi.Tag) || fi.Bounds.Empty() {
+	if !fi.Keyboard || isEditor(fi.Tag) {
+		u.kb.ringed = false
 		return
 	}
+	if fi.Tag == nil || fi.Bounds.Empty() {
+		return
+	}
+	if f := u.dialog.flow; f != nil && fi.Tag == event.Tag(&f.input) && !u.kb.ringed {
+		// The flow editor's canvas has the keys whenever it's used with the
+		// mouse too. Only Tab leads to it with a ring.
+		return
+	}
+	u.kb.ringed = true
 	b := fi.Bounds
 	w := max(2, gtx.Dp(2))
 	if b.Dx() <= 2*w || b.Dy() <= 2*w {
@@ -207,6 +221,8 @@ func (u *UI) navKeys(gtx C) {
 		u.messageKeys(gtx, fi.Tag, u.kb.msg)
 	case u.kb.chat != "" && fi.Tag == u.sidebar.rows[u.kb.chat]:
 		u.chatRowKeys(gtx, fi.Tag, u.kb.chat)
+	case u.dialog.flow != nil && fi.Tag == event.Tag(&u.dialog.flow.input):
+		// The flow editor's canvas moves its blocks with the arrows.
 	case fi.Trapped:
 		// Menus and dialogs: the arrows go from one button to the next.
 		e, ok := keyPressed(gtx,

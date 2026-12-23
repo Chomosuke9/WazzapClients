@@ -354,6 +354,8 @@ type Message struct {
 	Whisper []string
 	// Notice is what a system message (KindSystem) is about.
 	Notice Notice
+	// Moved is set on a system message about members who joined or left.
+	Moved *MembersMoved
 	// StatusMention is set on a message saying its sender mentioned you,
 	// or the group it came to, in a status update: a card in its bubble
 	// (Text is empty). Nil on every other message.
@@ -364,6 +366,13 @@ type Message struct {
 	// Call is set on a voice or video call (call.go): a card in its bubble,
 	// the caller's (Text is empty). Nil on every other message.
 	Call *Call
+}
+
+// MembersMoved are the people a system message says joined a group, or left
+// it (or were removed), besides you.
+type MembersMoved struct {
+	Left       bool
+	IDs, Names []string // in the same order
 }
 
 // StatusMention is the status update a message says mentioned you or a
