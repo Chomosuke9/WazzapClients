@@ -1495,6 +1495,7 @@ func (u *UI) escape() {
 func (u *UI) applyEvents() {
 	u.takeTranscripts()
 	u.takeTranslations()
+	u.drainSlashDone() // with no composer on screen too
 	for _, ev := range u.backend.Poll() {
 		u.rowGen++ // see rowcache.go
 		switch e := ev.(type) {

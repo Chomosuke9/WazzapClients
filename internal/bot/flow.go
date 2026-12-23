@@ -131,14 +131,9 @@ const (
 var Patience = [...]time.Duration{time.Minute, 10 * time.Minute, time.Hour, 24 * time.Hour}
 
 const (
-	// MaxSteps is how many blocks run without anyone answering: a flow that
-	// leads back to itself never ends.
-	MaxSteps = 200
 	// MaxTries is how often a question is asked again when the answer isn't
 	// what it wants.
 	MaxTries = 3
-	// maxValue is the size of the longest value kept.
-	maxValue = 16 << 10
 )
 
 // Block is a block of a flow. One struct has what every kind needs.
@@ -678,7 +673,7 @@ func (b *Block) value(was, v string) string {
 	case SetNumber:
 		v = strconv.Itoa(between(v))
 	}
-	return short(v)
+	return v
 }
 
 // Choices are the lines a SetPick picks from.
@@ -718,14 +713,6 @@ func between(text string) int {
 		lo, hi = hi, lo
 	}
 	return lo + rand.IntN(hi-lo+1)
-}
-
-// short cuts a value to what's kept.
-func short(s string) string {
-	if len(s) > maxValue {
-		s = strings.ToValidUTF8(s[:maxValue], "")
-	}
-	return s
 }
 
 // within reports whether now is between the block's times, on its days. A

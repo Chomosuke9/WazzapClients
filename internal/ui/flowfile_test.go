@@ -55,7 +55,7 @@ func TestFlowImport(t *testing.T) {
 	ft.btn("dialog:1")
 	ft.rest()
 	list := ft.u.bots.List()[had:]
-	if len(list) < 28 || ft.u.dialog.kind != dialogNone {
+	if len(list) != 6 || ft.u.dialog.kind != dialogNone {
 		t.Fatalf("%d flows", len(list))
 	}
 	for _, x := range list {

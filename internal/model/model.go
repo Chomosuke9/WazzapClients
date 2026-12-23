@@ -2094,13 +2094,13 @@ func AutoDownload(pref func(string) string, m Media) bool {
 // then drains them with Poll on its next frame.
 type Backend interface {
 	SnippetBackend
+	ScriptBackend
 	// SendPayload sends a message of any kind, given as the protocol's
-	// JSON, to a chat (ChatID), as a reply to reply if it isn't nil, with
-	// the ID messageID or, when it's "", a fresh one. It returns the
+	// JSON, to a chat (ChatID, or StatusChat). It returns the
 	// message in its pending state. One that doesn't show in the chat, like
 	// a reaction or an album's header, has shown false and only what names
 	// it (its ID, chat and time).
-	SendPayload(chatID, payload, messageID string, reply *Message) (m *Message, shown bool, err error)
+	SendPayload(chatID, payload string, o PayloadOptions) (m *Message, shown bool, err error)
 	// ChatID is the ID of the chat a user, group or channel ID names, or
 	// "" when it can't be one: a phone number's ("...@s.whatsapp.net")
 	// may have its chat under another.

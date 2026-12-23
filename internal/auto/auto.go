@@ -540,11 +540,11 @@ func (a *Backend) SendSnippet(chatID string, id int64, reply *model.Message, var
 	return m, err
 }
 
-func (a *Backend) SendPayload(chatID, payload, messageID string, reply *model.Message) (*model.Message, bool, error) {
+func (a *Backend) SendPayload(chatID, payload string, o model.PayloadOptions) (*model.Message, bool, error) {
 	if a.refused() {
 		return nil, false, errors.New(GhostText)
 	}
-	m, shown, err := a.Backend.SendPayload(chatID, payload, messageID, reply)
+	m, shown, err := a.Backend.SendPayload(chatID, payload, o)
 	if err == nil && shown {
 		a.sent()
 	}

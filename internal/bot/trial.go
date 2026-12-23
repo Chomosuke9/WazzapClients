@@ -146,14 +146,14 @@ func (t *Trial) printed() {
 func (b *Block) keep(vars map[string]string, run *usercmd.Bot) (nothing bool) {
 	value, given, changed := run.Result()
 	for k, v := range changed {
-		vars[strings.ToLower(k)] = short(v)
+		vars[strings.ToLower(k)] = v
 	}
 	k := b.Saves()
 	if k == "" {
 		return false
 	}
 	if given {
-		vars[k] = short(value)
+		vars[k] = value
 	} else if _, ok := vars[k]; !ok {
 		vars[k] = "" // left out, a message would show the variable's name
 		return true
@@ -200,6 +200,7 @@ func (b *trialBackend) Messages(string, int) []*model.Message { return b.t.sent 
 func (b *trialBackend) MessagePayload(string, string) (string, error) {
 	return "", errors.New("there's none in Try it")
 }
+func (b *trialBackend) AltID(string) string { return "" }
 func (b *trialBackend) ReportTyping(string) {}
 func (b *trialBackend) MarkRead([]string)   { b.t.Note("Marks the chat as read", false) }
 
@@ -265,7 +266,7 @@ func (b *trialBackend) SendNewSticker(chat string, _ []byte, _ *model.StickerSou
 	return b.told(chat, "Sends a sticker")
 }
 func (b *trialBackend) SendSticker(chat string, _, _ *model.Message) { b.told(chat, "Sends a sticker") }
-func (b *trialBackend) SendPayload(chat, _, _ string, _ *model.Message) (*model.Message, bool, error) {
+func (b *trialBackend) SendPayload(chat, _ string, _ model.PayloadOptions) (*model.Message, bool, error) {
 	return b.told(chat, "Sends a message made with relayMessage"), false, nil
 }
 func (b *trialBackend) Forward(ms []*model.Message, chats []string) {

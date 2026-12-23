@@ -31,6 +31,7 @@ import (
 	"github.com/chomosuke9/wazzapclients/internal/transcribe"
 	"github.com/chomosuke9/wazzapclients/internal/translate"
 	"github.com/chomosuke9/wazzapclients/internal/ui/icon"
+	"github.com/chomosuke9/wazzapclients/internal/usercmd"
 )
 
 const (
@@ -922,6 +923,7 @@ func (u *UI) openFromNotification(id string) {
 
 // shutdown stops what plays in a window that is going away.
 func (u *UI) shutdown() {
+	usercmd.StopCommands()
 	u.stopVoice()
 	u.discardRecording()
 	u.hideViewer()

@@ -2,7 +2,8 @@
 // JavaScript file that declares one command (docs/commands.md), either a
 // template of the text it sends or a run function. A script may use the
 // whole account, through ctx (run.go) and ctx.sock (sock.go); what it does
-// is up to whoever adds it, who is told so. It gets no files and no network.
+// is up to whoever adds it, who is told so. It gets no files, programs or
+// network of its own (env.go); a bot does (free.go).
 package usercmd
 
 import (
@@ -27,11 +28,7 @@ import (
 
 const (
 	// MaxSource is the size of a command's file.
-	MaxSource = 64 << 10
-	// loadTime is how long a file's top level may take, and maxBusy how
-	// long a running command may go on without waiting for anything.
-	loadTime = stdtime.Second
-	maxBusy  = 10 * stdtime.Second
+	MaxSource = 4 << 20
 	// maxStack is how many calls deep a script may go.
 	maxStack   = 2000
 	maxOptions = 10
@@ -61,10 +58,11 @@ var nameRe = regexp.MustCompile(`^[a-z][a-z0-9_]{0,23}$`)
 // it's read: one costs memory, and only a run needs it again.
 func Load(src []byte) (*Command, error) {
 	if len(src) > MaxSource {
-		return nil, fmt.Errorf("The file is over %d KB.", MaxSource>>10)
+		return nil, fmt.Errorf("The file is over %d MB.", MaxSource>>20)
 	}
 	c := &Command{Source: string(src)}
 	e := newEngine()
+	e.loading()
 	err := e.guard(loadTime, func() error {
 		if err := e.load(c.Source); err != nil {
 			return err
@@ -128,10 +126,6 @@ func newEngine() *engine {
 		e.spec = spec
 		return goja.Undefined()
 	})
-	e.set("require", func(goja.FunctionCall) goja.Value {
-		e.throw("A command can't load modules; all it has is in ctx.")
-		return nil
-	})
 	return e
 }
 
@@ -151,7 +145,7 @@ func (e *engine) newError(text string) *goja.Object {
 
 // load runs the file's top level.
 func (e *engine) load(src string) error {
-	ast, err := goja.Parse(fileName, src, parser.WithDisableSourceMaps)
+	ast, err := goja.Parse(fileName, commonJS(src), parser.WithDisableSourceMaps)
 	if err != nil {
 		return err
 	}
@@ -163,7 +157,8 @@ func (e *engine) load(src string) error {
 	return err
 }
 
-// guard runs f, which uses the engine, for limit at most, and words the
+// guard runs f, which uses the engine, for limit at most (0 for as long as
+// it takes, until it's interrupted), and words the
 // error it ends with: its own, or one that nothing in the script handles.
 func (e *engine) guard(limit stdtime.Duration, f func() error) (err error) {
 	defer func() {
@@ -171,8 +166,10 @@ func (e *engine) guard(limit stdtime.Duration, f func() error) (err error) {
 			err = errors.New(e.explain(p))
 		}
 	}()
-	t := stdtime.AfterFunc(limit, func() { e.vm.Interrupt(errTooLong) })
-	defer t.Stop()
+	if limit > 0 {
+		t := stdtime.AfterFunc(limit, func() { e.vm.Interrupt(errTooLong) })
+		defer t.Stop()
+	}
 	defer e.watchMemory()()
 	// Try catches what f's own use of the script's values throws, as their
 	// getters may.
@@ -195,6 +192,9 @@ func (e *engine) guard(limit stdtime.Duration, f func() error) (err error) {
 }
 
 var ( // tests lower them
+	// loadTime is how long a file's top level may take as it's read: nothing
+	// shows that it runs, to stop it with.
+	loadTime = 10 * stdtime.Second
 	// maxHeap is how much a script may add to the app's memory while it
 	// runs, and regexTime how long one search for a pattern may take: the
 	// engine can't stop one midway, and some never end.

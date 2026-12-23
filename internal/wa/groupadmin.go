@@ -357,7 +357,7 @@ func (b *Backend) sendStickerData(chatID string, jid types.JID, cli *whatsmeow.C
 			return
 		}
 		blob := stickerRecord(e, premium) // before sending, which may add to it
-		b.sendAsyncThen(cli, chatID, jid, m.ID, msg, nil, nil, res.Handle, func() {
+		b.sendAsyncThen(cli, chatID, jid, m.ID, msg, nil, nil, whatsmeow.SendRequestExtra{MediaHandle: res.Handle}, func() {
 			// A recent sticker once it went, and only for the account
 			// that sent it.
 			if !channel { // a channel's copy has no key a chat could send it with

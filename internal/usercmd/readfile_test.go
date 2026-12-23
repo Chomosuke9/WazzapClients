@@ -73,6 +73,9 @@ func TestReadFileRefuses(t *testing.T) {
 	if err := os.WriteFile(path, []byte("\xff"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	was := maxRead
+	maxRead = 1 << 20
+	defer func() { maxRead = was }()
 	big := filepath.Join(dir, "big.mp4")
 	if err := os.WriteFile(big, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -89,7 +92,7 @@ func TestReadFileRefuses(t *testing.T) {
 		{"await ctx.readFile({ a: { Path: '/etc/passwd' } })", path, "give a file from sock.pickFile()"},
 		{pick + "await ctx.readFile(f, 'hex')", path, `"base64" or "utf8"`},
 		{pick + "await ctx.readFile(f, 'utf8')", path, "isn't UTF-8"},
-		{pick + "await ctx.readFile(f)", big, "couldn't read big.mp4: it's over 16 MB"},
+		{pick + "await ctx.readFile(f)", big, "couldn't read big.mp4: it's over 1 MB"},
 		{pick + "await ctx.readFile(f)", filepath.Join(dir, "gone.jpg"), "couldn't read gone.jpg: " + notExist},
 	} {
 		r := newPicker(t, c.body, c.path)

@@ -40,7 +40,8 @@ const res = await fetch("https://example.com/stock/" + ctx.args[0]);
 await ctx.reply(await res.text());
 ```
 
-A rule answers at most 10 times a minute in a chat, never answers a bot's own messages, and
+A rule answers as often as it's asked, unless you give it a rest. Two bots can then answer each
+other without end, and WhatsApp may ban an account that sends too much. A rule never answers a bot's own messages, and
 leaves messages alone that are over 5 minutes old, came to a channel or a status, or came
 while [`/ghost`](extra-features.md#slash-commands) is on.
 
@@ -79,19 +80,18 @@ Your bots, saves them all to a zip. **Import flows** takes such files, several a
 
 ### Flows to import
 
-[docs/flows](flows) has flows with the kind of commands WhatsApp bots' menus are known for, a file each, and
-[all of them in a zip](flows/all-flows.zip).
+[docs/flows](flows) has a few to begin with, a file each, and [all of them in a zip](flows/all-flows.zip).
 
 | | |
 | --- | --- |
-| **Menu** | `.menu`, a list to pick from |
-| **Fortunes and nonsense** | `.cekkhodam`, `.cek ganteng`, `.kerang` (the magic conch), `.kapan`, `.jodoh Budi & Sari`, `.hilih`, `.alay`, `.balik`, `.spoiler`, `.gombal`, `.pantun` |
-| **Games** | `.tod` (truth or dare), `.suit`, `.tebakangka`, `.tebak`, `.math`, `.slot`, `.ttt` (tic-tac-toe), and a wallet of play money: `.kerja`, `.mancing`, `.ngepet`, `.dompet` |
-| **Stickers** | `.s`, a sticker of a photo |
-| **Groups** | Anti group links, Welcome and goodbye, `.tagall` and `.hidetag` (only you), `.siapa`, `.jadian`, `.absen`, `.menfess` (choose its chat first) |
-| **From the web** | `.gempa` (BMKG), `.sholat` (Aladhan), `.cuaca` (wttr.in), `.wiki` (Wikipedia), `.qr` (goqr.me) |
+| **Suit** | `.suit`, rock, paper, scissors with buttons, which counts each person's wins |
+| **Photo to sticker** | `.s`, a sticker of a photo |
+| **Welcome and goodbye** | greets who joins a group, and says goodbye to who leaves |
+| **Anti group links** | deletes links to other groups, and removes who sends a third one; it needs you to be an admin |
+| **Cuaca** | `.cuaca Bandung`, the weather, from wttr.in |
+| **Kora** | an assistant |
 
-One is bigger than the rest: [Kora](flows/kora-asisten-pintar.flow.json), an assistant of 43 blocks that takes plain
+[Kora](flows/kora-asisten-pintar.flow.json) is an assistant of 43 blocks that takes plain
 sentences, slang and typos included, and several requests at once: `kora makan siang 25rb terus ingatkan aku besok jam 7
 bayar listrik dan besok hujan nggak?`. It keeps track of money (categories, limits, reports), reminds, remembers what
 it's told, keeps lists, does sums, and looks up the weather (Open-Meteo), exchange rates (open.er-api.com) and Wikipedia.
@@ -99,9 +99,8 @@ In private it listens to what comes next for a few minutes, so `kalau Surabaya?`
 it answers when it's called. No AI service is behind it. Anyone who writes "kora" to you gets an answer from your account,
 unless its Message block is set to you alone.
 
-They speak Indonesian, as those bots do. Commands begin with a dot or a slash, and anyone may use
-them, you too, unless the start says otherwise. Those from the web send what's asked for to the site
-named. What each person has (a khodam, wins, money) is kept for the flow, whichever chat they're in.
+They speak Indonesian. Commands begin with a dot or a slash, and anyone may use them, you too, unless the
+start says otherwise. Those from the web send what's asked for to the site named.
 
 ### Interactive messages in a flow
 
@@ -139,8 +138,9 @@ the code sends shows in that chat alone, a group has made-up members, and the re
 the flow, with its line.
 
 A flow that waits goes on after the app restarts. Saving a flow ends the conversations it was in the
-middle of. A start answers at most 10 times a minute in a chat, one time through a flow passes at
-most 200 blocks, and an At a time the app was closed for still runs within 10 minutes.
+middle of. Nothing limits how often a flow answers, how many blocks it goes through or how many
+conversations wait. One that leads back to itself goes on until you turn it off; its log says so after
+1000 blocks without waiting for anyone. An At a time the app was closed for still runs within 10 minutes.
 
 ## JavaScript bots
 
@@ -205,39 +205,71 @@ start();
 ```
 
 `makeWASocket` gives the account the app is linked with: there's no QR code, and the auth state
-is a stand-in. `import` works like `require`. The functions of `sock` are those of
-[slash commands](commands.md), where the differences from Baileys are listed, and bots also
-have:
+is a stand-in. `import` works like `require`, and the names of Baileys' forks give the same.
 
-- the events `connection.update`, `messages.upsert`, `messages.update`, `messages.reaction`
-  and `presence.update`, and `ev.process`. Other events can be listened to but never come;
-- media in `sendMessage` as a Buffer or `{ url }` (a file or a link), not a stream;
-- `downloadMediaMessage` (as a `"buffer"`), `profilePictureUrl` (a `data:` URL),
-  `sendPresenceUpdate`, `groupFetchAllParticipating`;
-- `getContentType`, `jidNormalizedUser`, `DisconnectReason`, `delay` and the like.
+**Sending.** `sendMessage` takes what Baileys' does: text and media (a Buffer, `{ url }`, a stream or
+a path, with `ptt`, `ptv`, `gifPlayback`...), albums, polls and quizzes, events, contacts, locations, group
+invites, `contextInfo` (`externalAdReply`, `forwardedNewsletterMessageInfo`...), `mentionAll`, edits,
+pins and `scheduledTimestamp`. Buttons, lists and carousels go in Baileys' form (`interactive`,
+`replyButtons`, `list`) or the forks' (`interactiveButtons`, `buttons`, `templateButtons`, `sections`,
+`cards`, `nativeFlow`), all as what WhatsApp shows today. `quoted` may be a message you made up, and
+`status@broadcast` takes `statusJidList`, `backgroundColor` and `font`: without `statusJidList` a status
+goes to the audience chosen in Status privacy.
 
-`logout` and `requestPairingCode` fail on purpose.
+**Messages of your own making.** `proto` has every type and enum, with `create`, `fromObject`, `encode`
+and `decode`; `generateWAMessageFromContent`, `generateWAMessageContent`, `prepareWAMessageMedia` and
+`relayMessage` (with `messageId`, `additionalNodes` and `statusJidList`) work as they do there.
+
+**Events.** `connection.update`, `messages.upsert` (statuses, reactions and protocol messages too),
+`messages.update` (edits, deletes, receipts and poll votes, for `getAggregateVotesInPollMessage`),
+`messages.delete`, `messages.reaction`, `message-receipt.update`, `presence.update`, `call`,
+`group-participants.update`, `groups.update`, `groups.upsert`, `group.join-request`, `contacts.update`,
+`contacts.upsert`, `chats.update`, `chats.delete`, `blocklist.update`, and `ev.process`. History (`messaging-history.set`) and
+`creds.update` never come. `sock.ws.on("CB:…")` hears the raw nodes, and `sock.query` and `sock.sendNode` send them.
+
+**The rest of `sock`.** Groups (`groupCreate`, `groupAcceptInvite`, `groupRequestParticipantsList`...), communities,
+channels, your profile and privacy, `rejectCall`, `fetchStatus`, `getBusinessProfile`, `sendReceipts` and more: about
+125 of the 160 functions Baileys documents. The others (labels, quick replies, usernames, a business's own
+catalog) fail saying that they aren't in this app. `logout` and `requestPairingCode` fail on purpose.
+
+What still differs:
+
+- **Who a message is from.** Most bots compare that with phone numbers, so the socket
+  `makeWASocket` gives names people by their number's jid when it's known, with the LID beside it (`remoteJidAlt`,
+  `participantAlt`, a member's `lid`). The global `sock` and `ctx` name them by LID, as the app does. Every
+  function takes either.
+- **A send resolves once it's queued**, not once WhatsApp has it.
+- `relayMessage` can't send to one device (`participant`).
+- `profilePictureUrl` gives a `data:` URL, which `sendMessage` and `fetch` take.
+- `readMessages` reads whole chats, as the app does.
 
 ### What it has of Node
 
 - `require` of your own files, JSON and `node_modules`, starting at the bot's folder (**Open its
-  folder**). An imported file starts where that file is.
-- `fs`, `fs/promises`, `path`, `os`, `child_process` (`exec`, `execFile`), `crypto` (hashes, HMAC,
-  random), `events`, `util`, `buffer`, `url`, `timers`, `process`.
-- `fetch`, `Buffer`, `setTimeout`, `setInterval`, `console`.
-- Stand-ins for `node-fetch`, `pino`, `@hapi/boom` and `qrcode-terminal`.
+  folder**). An imported file starts where that file is. A file taken out of `require.cache` is read again.
+- `fs` (streams and `watchFile` too), `fs/promises`, `path`, `os`, `child_process` (`exec`, `execFile`, `spawn` and their `Sync`s), `crypto`
+  (hashes, HMAC, AES, PBKDF2, random), `stream`, `http` and `https` (requests, and `http.createServer`), `zlib`, `events`,
+  `util`, `buffer`, `url`, `querystring`, `readline`, `timers`, `assert`, `perf_hooks`, `process`.
+- `fetch`, `FormData`, `Blob`, `AbortController`, `Buffer`, `setInterval`, `structuredClone`, `performance`, and `Intl` and
+  `toLocaleString` in Indonesian, English, Spanish, Portuguese and German.
+- Small stand-ins for the packages bots load most, used unless the real one is in `node_modules`: `axios`, `node-fetch`,
+  `form-data`, `express`, `moment` and `moment-timezone`, `node-cron`, `node-schedule`, `node-cache`, `file-type`, `mime-types`,
+  `dotenv`, `lowdb`, `uuid`, `chalk` and others that color text, `pino`, `@hapi/boom` and `qrcode-terminal`.
 
-Not there: native modules (`sharp`, `canvas`, `better-sqlite3`), servers and sockets (`http`,
-`net`, `ws`), workers, streams, and TypeScript. For those, run a program with `child_process`:
-`ffmpeg`, `python` or a real `node`. Pure JavaScript packages work if they need nothing of
-this list.
+Not there: native modules (`sharp`, `canvas`, `better-sqlite3`), raw sockets (`net`, `ws`), workers, async generators
+(`async function*`) and TypeScript. A program can stand in for some, run with `child_process`, such as `ffmpeg` or `python`.
 
 ### Limits
 
-- A script may run a minute without waiting for anything; then it's stopped, so a loop without
-  end doesn't take a CPU core for good. One that adds more than 512 MB to the app's memory is
-  stopped too, and a regular expression fails after searching for 5 seconds. Your own slash commands
-  have these last two limits as well.
+Nothing counts messages, calls or time, in rules, flows and scripts alike. What's left keeps the app
+itself alive, and says so in the log:
+
+- A script that adds more than 512 MB to the app's memory is stopped, and a regular expression fails
+  after searching for 5 seconds: once begun, nothing else can stop one. Your own slash commands have
+  these two limits as well.
+- A script that runs a minute without waiting for anything goes on, and the log says so. Turning the
+  bot off stops it.
+- 10,000 events may wait for a script that's busy; those after them pass it by.
 - A response of `fetch` holds at most 256 MB, and a bot's file 4 MB. Files over 64 KB can't be
   edited in the app.
 - Messages that came while the app was closed arrive with type `append`, and run no commands.

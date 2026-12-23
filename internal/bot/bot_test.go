@@ -2,6 +2,7 @@ package bot
 
 import (
 	"cmp"
+	"context"
 	"os"
 	"path/filepath"
 	"slices"
@@ -24,24 +25,34 @@ type fake struct {
 	n     int
 	ix    []model.InteractiveDraft
 	info  *model.ChatInfo
-	// payload is what MessagePayload gives, {} when empty.
-	payload string
-	photo   []byte // what MediaData gives
+	// payload is what MessagePayload gives, {} when empty, but for the
+	// messages payloads names.
+	payload  string
+	payloads map[string]string
+	lids     map[string]string // by phone number's JID
+	photo    []byte            // what MediaData gives
 }
 
-func (f *fake) Start(func())                                      {}
-func (f *fake) Close()                                            {}
-func (f *fake) Poll() []model.Event                               { evs := f.evs; f.evs = nil; return evs }
-func (f *fake) Pref(k string) string                              { return f.prefs[k] }
-func (f *fake) SetPref(k, v string)                               { f.prefs[k] = v }
-func (f *fake) Account() *model.Account                           { return &model.Account{ID: "me@lid", Name: "Me Myself"} }
-func (f *fake) Chats() []*model.Chat                              { return []*model.Chat{{ID: "rina", Name: "Rina K"}} }
-func (f *fake) ChatID(id string) string                           { return id }
-func (f *fake) React(m *model.Message, e string)                  { f.did = append(f.did, "react "+e) }
-func (f *fake) MarkRead(c []string)                               { f.did = append(f.did, "read "+c[0]) }
-func (f *fake) ReportTyping(c string)                             { f.did = append(f.did, "typing "+c) }
-func (f *fake) MessagesFrom(string, string, int) []*model.Message { return nil }
-func (f *fake) MessagePayload(string, string) (string, error)     { return cmp.Or(f.payload, "{}"), nil }
+func (f *fake) Start(func())                                           {}
+func (f *fake) Close()                                                 {}
+func (f *fake) Poll() []model.Event                                    { evs := f.evs; f.evs = nil; return evs }
+func (f *fake) Pref(k string) string                                   { return f.prefs[k] }
+func (f *fake) SetPref(k, v string)                                    { f.prefs[k] = v }
+func (f *fake) Account() *model.Account                                { return &model.Account{ID: "me@lid", Name: "Me Myself"} }
+func (f *fake) Chats() []*model.Chat                                   { return []*model.Chat{{ID: "rina", Name: "Rina K"}} }
+func (f *fake) ScriptCall(context.Context, string, []any) (any, error) { return nil, nil }
+func (f *fake) AltID(string) string                                    { return "" }
+func (f *fake) ChatID(id string) string                                { return cmp.Or(f.lids[id], id) }
+func (f *fake) React(m *model.Message, e string)                       { f.did = append(f.did, "react "+e) }
+func (f *fake) MarkRead(c []string)                                    { f.did = append(f.did, "read "+c[0]) }
+func (f *fake) ReportTyping(c string)                                  { f.did = append(f.did, "typing "+c) }
+func (f *fake) MessagesFrom(string, string, int) []*model.Message      { return nil }
+func (f *fake) MessagePayload(_, id string) (string, error) {
+	return cmp.Or(f.payloads[id], f.payload, "{}"), nil
+}
+func (f *fake) Messages(chat string, _ int) []*model.Message {
+	return []*model.Message{{ID: "old", ChatID: chat}}
+}
 func (f *fake) Send(chat string, d model.Draft) *model.Message {
 	f.sent = append(f.sent, d)
 	f.n++
@@ -57,6 +68,8 @@ type rig struct {
 	f *fake
 	b *Backend
 	n int
+
+	patience time.Duration // what wait waits, when it isn't 2.5 s
 }
 
 func start(t *testing.T, bots ...Bot) *rig {
@@ -96,7 +109,7 @@ func (r *rig) settle() {
 
 func (r *rig) wait(what string, ok func() bool) {
 	r.t.Helper()
-	for range 500 {
+	for end := time.Now().Add(cmp.Or(r.patience, 2500*time.Millisecond)); time.Now().Before(end); {
 		if r.b.Poll(); ok() {
 			return
 		}
@@ -197,11 +210,11 @@ func TestRuleScope(t *testing.T) {
 		"me, sent here":      {rule(Rule{From: Me}), func(r *rig) { r.b.Send("rina", model.Draft{Text: "a"}); r.settle() }, 2},
 		"everyone":           {rule(Rule{From: Everyone}), func(r *rig) { mine(r); r.says("rina", "a") }, 2},
 		"cooldown":           {rule(Rule{Cooldown: 60}), func(r *rig) { r.says("rina", "a"); r.says("rina", "b"); r.says("budi", "a") }, 2},
-		"brake": {rule(Rule{}), func(r *rig) {
-			for range 20 {
+		"as often as it's asked": {rule(Rule{}), func(r *rig) {
+			for range 200 {
 				r.says("rina", "a")
 			}
-		}, maxRuns},
+		}, 200},
 		"channel": {rule(Rule{}), func(r *rig) { r.says("c@newsletter", "a") }, 0},
 		"old": {rule(Rule{}), func(r *rig) {
 			r.gets(&model.Message{ID: "o", ChatID: "rina", Text: "a", Time: time.Now().Add(-time.Hour)})

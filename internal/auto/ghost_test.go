@@ -22,7 +22,7 @@ func TestGhost(t *testing.T) {
 	if m := at.a.Send("rina", model.Draft{Text: "hi"}); m != nil {
 		t.Fatal("sent in ghost mode")
 	}
-	if m, _, err := at.a.SendPayload("rina", `{"conversation":"hi"}`, "", nil); m != nil || err == nil {
+	if m, _, err := at.a.SendPayload("rina", `{"conversation":"hi"}`, model.PayloadOptions{}); m != nil || err == nil {
 		t.Fatal("sent a payload in ghost mode")
 	}
 	at.a.React(last, "👍")

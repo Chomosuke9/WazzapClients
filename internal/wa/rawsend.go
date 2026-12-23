@@ -1,21 +1,19 @@
 package wa
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
+	"time"
 
 	whatsmeow "github.com/polymorfa/hypermeow"
+	waBinary "github.com/polymorfa/hypermeow/binary"
 	"github.com/polymorfa/hypermeow/proto/waE2E"
 	"github.com/polymorfa/hypermeow/types"
 	"github.com/polymorfa/hypermeow/types/events"
-	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/chomosuke9/wazzapclients/internal/model"
+	"github.com/chomosuke9/wazzapclients/internal/protojs"
 )
 
 // Messages that commands the user added make themselves (internal/usercmd's
@@ -38,7 +36,7 @@ func (b *Backend) ChatID(id string) string {
 // shown before it goes, as any message is. What doesn't (a reaction, an
 // edit, a protocol message) is sent, and then taken as it would be had the
 // phone sent it.
-func (b *Backend) SendPayload(chat, body, messageID string, reply *model.Message) (m *model.Message, shown bool, err error) {
+func (b *Backend) SendPayload(chat, body string, o model.PayloadOptions) (m *model.Message, shown bool, err error) {
 	if b.Pref(model.PrefGhost) == "on" {
 		return nil, false, errors.New("Turn off ghost mode to send messages.")
 	}
@@ -54,21 +52,38 @@ func (b *Backend) SendPayload(chat, body, messageID string, reply *model.Message
 	if cli == nil {
 		return nil, false, errors.New("Connect to WhatsApp first.")
 	}
+	reply := o.Reply
 	if reply != nil {
 		var ci *waE2E.ContextInfo
 		msg, ci = snippetContext(msg)
 		b.quote(chat, reply, ci)
 	}
-	mid, now := messageID, b.sendTime()
+	if o.Expires > 0 {
+		var ci *waE2E.ContextInfo
+		msg, ci = snippetContext(msg)
+		ci.Expiration = proto.Uint32(o.Expires)
+	}
+	mid, now := o.ID, b.sendTime()
 	if mid == "" {
 		mid = cli.GenerateMessageID()
 	}
+	nodes, err := stanzaNodes(o.Nodes)
+	if err != nil {
+		return nil, false, err
+	}
 	extra := whatsmeow.SendRequestExtra{ID: mid}
+	if len(nodes) > 0 {
+		extra.AdditionalNodes = &nodes
+	}
+	if jid == types.StatusBroadcastJID {
+		return b.relayStatus(cli, msg, extra, o, now)
+	}
 	// A group status needs its meta node and secret, and is kept with the
 	// statuses (onStatus), never as an ordinary message, whatever its text.
 	gsExtra, groupStatus := groupStatusRelay(msg, jid)
 	if groupStatus {
-		extra.AdditionalNodes = gsExtra.AdditionalNodes
+		nodes = append(nodes, *gsExtra.AdditionalNodes...)
+		extra.AdditionalNodes = &nodes
 	}
 	e := &events.Message{Info: types.MessageInfo{MessageSource: types.MessageSource{Chat: jid, Sender: b.ownJID(chat),
 		IsFromMe: true, IsGroup: jid.Server == types.GroupServer}, ID: mid, Timestamp: now}, Message: msg, RawMessage: msg}
@@ -118,31 +133,128 @@ func (b *Backend) SendPayload(chat, body, messageID string, reply *model.Message
 		return nil, false, err
 	}
 	b.emitChat(chat)
-	b.sendAsync(chat, jid, mid, msg)
+	b.sendAsyncNodes(chat, jid, mid, msg, nodes)
 	return p.msg.Message, true, nil
 }
 
-// decodePayload reads a message's JSON. Fields may be spelled as Baileys
-// does (mentionedJid, fileSha256) or as hypermeow's protobufs do
-// (mentionedJID, fileSHA256).
-func decodePayload(body string) (*waE2E.Message, error) {
-	if len(body) > model.MaxSnippetBytes {
-		return nil, errors.New("The message is over 1 MB.")
+// relayStatus sends a status update a script made, to those o names or else
+// to the audience chosen in Status privacy, or what's done to one: a
+// reaction goes to its poster alone, and a delete to who got it.
+func (b *Backend) relayStatus(cli *whatsmeow.Client, msg *waE2E.Message, extra whatsmeow.SendRequestExtra, o model.PayloadOptions, now time.Time) (*model.Message, bool, error) {
+	if !cli.IsConnected() {
+		return nil, false, errors.New("You're offline. Try again once connected.")
 	}
-	d := json.NewDecoder(bytes.NewReader([]byte(body)))
-	d.UseNumber()
-	var v any
-	if err := d.Decode(&v); err != nil {
-		return nil, fmt.Errorf("Invalid message JSON: %w", err)
+	to := o.To
+	if key := msg.GetReactionMessage().GetKey(); key != nil && len(to) == 0 {
+		if key.GetParticipant() == "" {
+			return nil, false, errors.New("A reaction to a status needs its key's participant.")
+		}
+		to = []string{key.GetParticipant()}
+	}
+	for _, id := range to {
+		j, err := types.ParseJID(id)
+		if err != nil || j.User == "" {
+			return nil, false, errors.New("This isn't someone: " + id)
+		}
+		extra.StatusRecipients = append(extra.StatusRecipients, j.ToNonAD())
+	}
+	me := b.ownJID("")
+	e := &events.Message{Info: types.MessageInfo{MessageSource: types.MessageSource{Chat: types.StatusBroadcastJID, Sender: me, IsFromMe: true},
+		ID: extra.ID, Timestamp: now}, Message: msg, RawMessage: msg}
+	e.UnwrapRaw()
+	m := &model.Message{ID: extra.ID, ChatID: statusChat, SenderID: me.String(), FromMe: true, Time: now, Receipt: model.Pending}
+	st, shows := b.parseStatus(b.ctx, e)
+	if shows && st.revoke == "" && !b.storeStatus(st) {
+		return nil, false, errors.New("The status couldn't be stored.")
+	}
+	go func() {
+		if len(extra.StatusRecipients) == 0 && shows && st.revoke == "" {
+			b.sendStatusExtra(cli, extra, msg, "")
+			return
+		}
+		if len(extra.StatusRecipients) == 0 {
+			_, extra.StatusRecipients, _ = b.statusAudience(b.ctx)
+		}
+		if _, err := b.sendMessage(b.ctx, cli, types.StatusBroadcastJID, msg, extra); err != nil {
+			if shows && st.revoke == "" {
+				b.statusFailed(extra.ID, err)
+				return
+			}
+			b.log.Errorf("send payload to status: %v", err)
+			b.emit(model.NoticeEvent{Text: "Couldn't send the message."})
+			return
+		}
+		if shows && st.revoke != "" {
+			b.onStatus(e)
+		} else if shows {
+			_, _ = b.db.ExecContext(b.ctx, `DELETE FROM wz_meta WHERE key = ?`, pendingStatus+extra.ID)
+		}
+	}()
+	return m, false, nil
+}
+
+// stanzaNodes are a script's nodes as hypermeow has them. It adds what the
+// buttons need, <biz>, itself: a second one gets the message refused.
+func stanzaNodes(ns []model.Node) ([]waBinary.Node, error) {
+	var out []waBinary.Node
+	for _, n := range ns {
+		if n.Tag == "biz" {
+			continue
+		}
+		x, err := stanzaNode(n)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, x)
+	}
+	return out, nil
+}
+
+func stanzaNode(n model.Node) (waBinary.Node, error) {
+	out := waBinary.Node{Tag: n.Tag, Attrs: waBinary.Attrs{}}
+	if n.Tag == "" {
+		return out, errors.New("A node needs a tag.")
+	}
+	for k, v := range n.Attrs {
+		out.Attrs[k] = v
+		// JIDs have an encoding of their own.
+		if j, err := types.ParseJID(v); err == nil && strings.Contains(v, "@") {
+			switch j.Server {
+			case types.DefaultUserServer, types.HiddenUserServer, types.GroupServer, types.NewsletterServer, types.BroadcastServer, types.BotServer, types.LegacyUserServer, "call":
+				out.Attrs[k] = j
+			}
+		}
+	}
+	switch c := n.Content.(type) {
+	case nil:
+	case []model.Node:
+		kids := make([]waBinary.Node, len(c))
+		for i, k := range c {
+			x, err := stanzaNode(k)
+			if err != nil {
+				return out, err
+			}
+			kids[i] = x
+		}
+		out.Content = kids
+	case []byte:
+		out.Content = c
+	case string:
+		out.Content = []byte(c)
+	default:
+		return out, errors.New("A node holds nodes, bytes or text.")
+	}
+	return out, nil
+}
+
+// decodePayload reads a message's JSON (protojs.Unmarshal).
+func decodePayload(body string) (*waE2E.Message, error) {
+	if len(body) > maxPayload {
+		return nil, errors.New("The message is over 8 MB.")
 	}
 	msg := new(waE2E.Message)
-	spellFields(v, msg.ProtoReflect().Descriptor(), 0)
-	data, err := json.Marshal(v)
-	if err != nil {
+	if err := protojs.Unmarshal([]byte(body), msg); err != nil {
 		return nil, err
-	}
-	if err := (protojson.UnmarshalOptions{RecursionLimit: 64}).Unmarshal(data, msg); err != nil {
-		return nil, fmt.Errorf("Invalid message: %w", err)
 	}
 	if proto.Size(msg) == 0 {
 		return nil, errors.New("The message is empty.")
@@ -150,44 +262,6 @@ func decodePayload(body string) (*waE2E.Message, error) {
 	return msg, nil
 }
 
-// spellFields renames the fields of a message's JSON, in place, to the
-// protobuf's spelling, whatever their case and underscores.
-func spellFields(v any, md protoreflect.MessageDescriptor, depth int) {
-	m, ok := v.(map[string]any)
-	if !ok || depth > 64 {
-		return // the decoder says what's wrong
-	}
-	fold := func(s string) string { return strings.ToLower(strings.ReplaceAll(s, "_", "")) }
-	fields := map[string]protoreflect.FieldDescriptor{}
-	for i := range md.Fields().Len() {
-		f := md.Fields().Get(i)
-		fields[fold(f.JSONName())] = f
-	}
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	for _, k := range keys {
-		f := fields[fold(k)]
-		if f == nil {
-			continue
-		}
-		val := m[k]
-		if k != f.JSONName() {
-			if _, taken := m[f.JSONName()]; !taken {
-				delete(m, k)
-				m[f.JSONName()] = val
-			}
-		}
-		if f.Message() == nil || f.IsMap() {
-			continue
-		}
-		if l, ok := val.([]any); ok {
-			for _, x := range l {
-				spellFields(x, f.Message(), depth+1)
-			}
-		} else {
-			spellFields(val, f.Message(), depth+1)
-		}
-	}
-}
+// maxPayload is the size of the longest message's JSON. Its thumbnails are
+// in it.
+const maxPayload = 8 << 20

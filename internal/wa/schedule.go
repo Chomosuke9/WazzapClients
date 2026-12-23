@@ -680,6 +680,7 @@ func (b *Backend) rawNodes(ctx context.Context, node *waBinary.Node) (*waBinary.
 	}
 	b.noteRevealKeys(ctx, node)
 	b.noteOffline(node)
+	b.scriptNode(node)
 	return b.groupedReceipts(ctx, node)
 }
 

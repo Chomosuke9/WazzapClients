@@ -16,6 +16,7 @@ import (
 
 	"github.com/polymorfa/hypermeow"
 	"github.com/polymorfa/hypermeow/appstate"
+	waBinary "github.com/polymorfa/hypermeow/binary"
 	"github.com/polymorfa/hypermeow/proto/waCommon"
 	"github.com/polymorfa/hypermeow/proto/waE2E"
 	"github.com/polymorfa/hypermeow/proto/waSyncAction"
@@ -471,13 +472,22 @@ func (b *Backend) sendAsyncPrep(chatID string, jid types.JID, id string, msg *wa
 // sendAsyncExtra is sendAsyncPrep for a channel's post of a file uploaded
 // under mediaHandle.
 func (b *Backend) sendAsyncExtra(chatID string, jid types.JID, id string, msg *waE2E.Message, fallbacks []*waE2E.Message, prep func(context.Context), mediaHandle string) {
-	b.sendAsyncThen(b.client(), chatID, jid, id, msg, fallbacks, prep, mediaHandle, nil)
+	b.sendAsyncThen(b.client(), chatID, jid, id, msg, fallbacks, prep, whatsmeow.SendRequestExtra{MediaHandle: mediaHandle}, nil)
+}
+
+// sendAsyncNodes is sendAsync with more nodes in the stanza.
+func (b *Backend) sendAsyncNodes(chatID string, jid types.JID, id string, msg *waE2E.Message, nodes []waBinary.Node) {
+	extra := whatsmeow.SendRequestExtra{}
+	if len(nodes) > 0 {
+		extra.AdditionalNodes = &nodes
+	}
+	b.sendAsyncThen(b.client(), chatID, jid, id, msg, nil, nil, extra, nil)
 }
 
 // sendAsyncThen is sendAsyncExtra through cli, the client the work began
 // with (another account may be linked by now), that calls sent once the
 // message went.
-func (b *Backend) sendAsyncThen(cli *whatsmeow.Client, chatID string, jid types.JID, id string, msg *waE2E.Message, fallbacks []*waE2E.Message, prep func(context.Context), mediaHandle string, sent func()) {
+func (b *Backend) sendAsyncThen(cli *whatsmeow.Client, chatID string, jid types.JID, id string, msg *waE2E.Message, fallbacks []*waE2E.Message, prep func(context.Context), extra whatsmeow.SendRequestExtra, sent func()) {
 	go func() {
 		if prep != nil {
 			prep(b.ctx)
@@ -486,7 +496,8 @@ func (b *Backend) sendAsyncThen(cli *whatsmeow.Client, chatID string, jid types.
 			b.sendFailed(chatID, id, "Couldn't store the message payload.")
 			return
 		}
-		resp, err := b.sendMessage(b.ctx, cli, jid, msg, whatsmeow.SendRequestExtra{ID: id, MediaHandle: mediaHandle})
+		extra.ID = id
+		resp, err := b.sendMessage(b.ctx, cli, jid, msg, extra)
 		// SendMessage can add a message secret and other protocol metadata.
 		_ = b.store.setRawPayload(b.ctx, chatID, id, msg)
 		for _, fallback := range fallbacks {

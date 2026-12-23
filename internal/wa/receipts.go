@@ -131,6 +131,7 @@ func (b *Backend) groupedReceipts(_ context.Context, node *waBinary.Node) (*waBi
 	}
 	if len(rs) > 0 {
 		b.queueReceipts(groupReceipts{chat.String(), rs})
+		b.scriptReceipts(chat, rs)
 	}
 	out := *node
 	out.Content = kept

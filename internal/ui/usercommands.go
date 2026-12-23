@@ -31,18 +31,21 @@ type userCommand struct {
 	err error
 }
 
-func (c *userCommand) load() {
-	c.cmd, c.err = usercmd.Load([]byte(c.Source))
-	if c.err == nil && command.BuiltIn(c.Name) != nil {
-		c.cmd, c.err = nil, errTakenCommand(c.Name) // a newer version's
+// read runs the command's file, on any goroutine.
+func (c *userCommand) read() (*usercmd.Command, error) {
+	cmd, err := usercmd.Load([]byte(c.Source))
+	if err == nil && command.BuiltIn(c.Name) != nil {
+		return nil, errTakenCommand(c.Name) // a newer version's
 	}
+	return cmd, err
 }
 
 func errTakenCommand(name string) error {
 	return errors.New("The app has a command called /" + name + ".")
 }
 
-// loadUserCommands reads the added commands and puts them in the picker.
+// loadUserCommands reads the added commands and puts them in the picker,
+// each as it's ready: a file that takes long mustn't keep the window waiting.
 func (u *UI) loadUserCommands() {
 	u.userCmds = nil
 	if u.backend != nil {
@@ -51,10 +54,18 @@ func (u *UI) loadUserCommands() {
 		}
 	}
 	u.userCmds = slices.DeleteFunc(u.userCmds, func(c *userCommand) bool { return c == nil })
-	for _, c := range u.userCmds {
-		c.load()
-	}
 	u.useUserCommands()
+	for _, c := range u.userCmds {
+		c.err = errors.New("It's still being read.")
+		u.slashDo(func() func() {
+			cmd, err := c.read()
+			return func() {
+				c.cmd, c.err = cmd, err
+				u.settings.stale = true
+				u.useUserCommands()
+			}
+		})
+	}
 }
 
 // useUserCommands puts the added commands that are on in the picker.

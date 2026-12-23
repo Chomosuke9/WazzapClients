@@ -4,31 +4,28 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	stdtime "time"
 
 	"github.com/dop251/goja"
+	"github.com/dop251/goja_nodejs/buffer"
 
 	"github.com/chomosuke9/wazzapclients/internal/command"
 	"github.com/chomosuke9/wazzapclients/internal/model"
 )
 
 const (
-	// maxSends is how many messages one run may send: a loop that spams
-	// could get the account banned.
-	maxSends = 30
-	// maxCalls is how many other things it may ask of the UI, and
-	// maxTimers how many timers it may have going.
-	maxCalls   = 500
-	maxTimers  = 500
-	maxText    = 4096
+	// maxText is the longest text WhatsApp takes, and maxLine what's shown of
+	// a line console.log prints.
+	maxText    = 65536
+	maxLine    = 4096
 	maxButtons = 5
-	// runTime is how long a run may take, waiting for answers included.
-	runTime = 5 * stdtime.Minute
 	// busyAfter is when a run that goes on shows a note to stop it.
 	busyAfter = stdtime.Second
 )
@@ -38,15 +35,16 @@ var errStopped = errors.New("stopped")
 // run is a command running. The script runs on a goroutine of its own,
 // with an event loop (loop); what it asks of the UI goes through reqs, in
 // the order asked, and runs on the UI goroutine (pump), whose answers come
-// back through answers. A window that closes stops pumping, so the script
-// does nothing more and ends by its deadline.
+// back through answers. Nothing limits how long it goes on or what it does:
+// the note showBusy shows stops it, and so does a window that closes
+// (StopCommands), which pumps no more.
 type run struct {
 	c       *command.Context
 	cmd     *Command
 	ctx     context.Context
 	cancel  context.CancelFunc
 	reqs    chan func() // for the UI goroutine
-	answers chan func() // for the script's; holds every answer there can be
+	answers inbox       // for the script's
 	timers  chan func() // for the script's
 	done    chan error
 	ended   chan struct{} // closed once the script ended
@@ -54,14 +52,14 @@ type run struct {
 
 	// The script goroutine's.
 	*engine
-	calls, sends int
-	waiting      int                      // requests not answered yet
-	timeouts     map[int64]*stdtime.Timer // going
-	lastTimeout  int64
-	log          []string // what it printed
+	waiting     int                      // requests not answered yet
+	timeouts    map[int64]*stdtime.Timer // going
+	lastTimeout int64
+	log         []string // what it printed
 
 	// The UI goroutine's.
 	over, stopped bool          // ended; stopped by the user
+	unshown       bool          // the note to stop it waits for ask's to go
 	busy          *command.Note // the note to stop it with
 	asking        *command.Note // ask's, waiting for an answer
 	// people are the members the script knows, by their mention's text.
@@ -69,9 +67,58 @@ type run struct {
 	// known are the messages the script was given.
 	known map[ref]*model.Message
 
-	// bot is the bot the script is (bot.go), nil for a command: it has no
-	// limits, and more functions.
+	buffers bool     // Buffer is there (env.go)
+	modules []string // what require has
+
+	// bot is the bot the script is (bot.go), nil for a command: it has more
+	// functions.
 	bot *Bot
+}
+
+// inbox holds functions for a script's goroutine, however many. Putting one
+// in never blocks.
+type inbox struct {
+	mu     sync.Mutex
+	fs     []func()
+	signal chan struct{} // something is in it
+}
+
+func newInbox() inbox { return inbox{signal: make(chan struct{}, 1)} }
+
+func (b *inbox) put(f func()) {
+	b.mu.Lock()
+	b.fs = append(b.fs, f)
+	b.mu.Unlock()
+	select {
+	case b.signal <- struct{}{}:
+	default:
+	}
+}
+
+func (b *inbox) take() []func() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	fs := b.fs
+	b.fs = nil
+	return fs
+}
+
+func (b *inbox) len() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.fs)
+}
+
+// running are the commands that run, on the UI goroutine.
+var running = map[*run]bool{}
+
+// StopCommands ends every command that runs: the window they ran in closes.
+func StopCommands() {
+	for r := range running {
+		r.stopped = true
+		r.cancel()
+	}
+	clear(running)
 }
 
 // start is the command's Run.
@@ -84,10 +131,11 @@ func (cmd *Command) start(c *command.Context) error {
 	if cmd.template != "" {
 		return r.sendTemplate(vars)
 	}
-	r.reqs, r.answers = make(chan func(), maxCalls), make(chan func(), maxCalls)
+	r.reqs, r.answers = make(chan func(), 64), newInbox()
 	r.timers, r.timeouts = make(chan func()), map[int64]*stdtime.Timer{}
 	r.done, r.ended = make(chan error, 1), make(chan struct{})
-	r.ctx, r.cancel = context.WithTimeout(context.Background(), runTime)
+	r.ctx, r.cancel = context.WithCancel(context.Background())
+	running[r] = true
 	given := r.given(args) // reads the UI, so here
 	go func() {
 		defer close(r.ended)
@@ -117,7 +165,12 @@ func (r *run) script(given fields) (err error) {
 	}()
 	r.globals()
 	var result goja.Value
-	err = r.guard(maxBusy, func() error {
+	err = r.guard(0, func() error {
+		ctx := r.value(given).(*goja.Object)
+		r.object(ctx)
+		if err := r.commandEnv(ctx.Get("sock").(*goja.Object)); err != nil {
+			return err
+		}
 		if err := r.load(r.cmd.Source); err != nil {
 			return err
 		}
@@ -128,21 +181,25 @@ func (r *run) script(given fields) (err error) {
 		if !ok {
 			return errors.New("the command has no run function")
 		}
-		ctx := r.value(given).(*goja.Object)
-		r.object(ctx)
 		var err error
 		result, err = f(r.spec, ctx)
 		return err
 	})
 	for err == nil && (r.waiting > 0 || len(r.timeouts) > 0) {
-		var f func()
+		var fs []func()
 		select {
-		case f = <-r.answers:
-		case f = <-r.timers:
+		case <-r.answers.signal:
+			fs = r.answers.take()
+		case f := <-r.timers:
+			fs = []func(){f}
 		case <-r.ctx.Done():
 			return errStopped
 		}
-		err = r.guard(maxBusy, func() error { f(); return nil })
+		for _, f := range fs {
+			if err = r.guard(0, func() error { f(); return nil }); err != nil {
+				break
+			}
+		}
 	}
 	if err == nil && result != nil {
 		if p, ok := result.Export().(*goja.Promise); ok && p.State() == goja.PromiseStatePending {
@@ -179,7 +236,7 @@ func (r *run) pump() {
 // finish ends the run with what the script returned.
 func (r *run) finish(err error) {
 	r.over = true
-	timedOut := errors.Is(r.ctx.Err(), context.DeadlineExceeded)
+	delete(running, r)
 	r.cancel()
 	for _, n := range []*command.Note{r.busy, r.asking} {
 		if n != nil {
@@ -192,11 +249,7 @@ func (r *run) finish(err error) {
 		}
 		r.c.Note(&command.Note{Title: r.c.Input, Text: s})
 	}
-	switch {
-	case err == nil || r.stopped:
-	case timedOut:
-		r.c.Fail("/" + r.cmd.Cmd.Name + " took too long.")
-	default:
+	if err != nil && !r.stopped {
 		r.c.Fail("/" + r.cmd.Cmd.Name + " failed. " + err.Error())
 	}
 }
@@ -209,7 +262,11 @@ func (r *run) showBusy() {
 		case <-stdtime.After(busyAfter):
 		}
 		return func() {
-			if r.over || r.asking != nil || r.ctx.Err() != nil {
+			if r.over || r.ctx.Err() != nil {
+				return
+			}
+			if r.asking != nil { // which can be dismissed; after it
+				r.unshown = true
 				return
 			}
 			r.busy = &command.Note{Title: r.c.Input, Busy: true}
@@ -253,30 +310,31 @@ func (r *run) async(name string, f func(args []goja.Value) (task, error)) func(g
 			settle(nil, errors.New("Try it has no account to do that with; save the flow and turn it on instead"))
 			return r.vm.ToValue(p)
 		}
-		t, err := f(c.Arguments)
-		if r.calls++; err == nil && r.bot == nil && r.calls > maxCalls {
-			err = fmt.Errorf("over %d calls in one run", maxCalls)
+		if r.c == nil {
+			settle(nil, errors.New("this works while the command runs, not as its file is read"))
+			return r.vm.ToValue(p)
 		}
+		t, err := f(c.Arguments)
 		if err != nil {
 			settle(nil, err)
 			return r.vm.ToValue(p)
 		}
 		r.waiting++
 		answered := false // on the UI goroutine
-		answer := func(v any, err error) {
+		var answer func(v any, err error)
+		answer = func(v any, err error) {
 			if answered {
 				return
 			}
-			answered = true
-			settled := func() {
-				r.waiting--
-				settle(v, err)
-			}
-			if r.bot != nil {
-				r.bot.post(settled)
+			if l, ok := v.(later); ok && err == nil {
+				l(answer)
 				return
 			}
-			r.answers <- settled
+			answered = true
+			r.put(func() {
+				r.waiting--
+				settle(v, err)
+			})
 		}
 		r.ask(func() { t(answer) })
 		return r.vm.ToValue(p)
@@ -292,7 +350,7 @@ func (r *run) ask(f func()) {
 }
 
 // fields is an object for a script: its keys, each with its value after.
-type fields []any
+type fields = model.Fields
 
 // jsonText is an object for a script, as JSON.
 type jsonText string
@@ -320,6 +378,17 @@ func (r *run) value(v any) goja.Value {
 			panic(err)
 		}
 		return a
+	case []byte:
+		if !r.buffers {
+			return r.value(uint8s(v))
+		}
+		return buffer.WrapBytes(r.vm, v)
+	case map[string]any:
+		o := r.vm.NewObject()
+		for _, k := range slices.Sorted(maps.Keys(v)) {
+			_ = o.Set(k, r.value(v[k]))
+		}
+		return o
 	case jsonText:
 		x, err := r.parse(goja.Undefined(), r.vm.ToValue(string(v)))
 		if err != nil {
@@ -333,14 +402,7 @@ func (r *run) value(v any) goja.Value {
 // globals are the functions every run has besides JavaScript's own.
 func (r *run) globals() {
 	timeout := func(ms goja.Value, f func()) int64 {
-		if r.bot == nil && len(r.timeouts) >= maxTimers {
-			r.throw(fmt.Sprintf("over %d timers", maxTimers))
-		}
-		most := runTime
-		if r.bot != nil {
-			most = math.MaxInt32 * stdtime.Millisecond // as Node's
-		}
-		d := stdtime.Duration(min(max(ms.ToFloat(), 0), float64(most/stdtime.Millisecond))) * stdtime.Millisecond
+		d := stdtime.Duration(min(max(ms.ToFloat(), 0), math.MaxInt32)) * stdtime.Millisecond // as Node's
 		r.lastTimeout++
 		id := r.lastTimeout
 		r.timeouts[id] = stdtime.AfterFunc(d, func() {
@@ -396,8 +458,8 @@ func (r *run) globals() {
 				parts = append(parts, r.shown(v))
 			}
 			line := strings.Join(parts, " ")
-			if len(line) > maxText {
-				line = strings.ToValidUTF8(line[:maxText], "") + "…"
+			if len(line) > maxLine {
+				line = strings.ToValidUTF8(line[:maxLine], "") + "…"
 			}
 			if r.bot != nil {
 				r.bot.say(line, name == "error" || name == "warn")
@@ -431,14 +493,6 @@ func (r *run) shown(v goja.Value) string {
 		return s.String()
 	}
 	return o.String()
-}
-
-// countSend counts a message the script is about to send.
-func (r *run) countSend() error {
-	if r.sends++; r.bot == nil && r.sends > maxSends {
-		return fmt.Errorf("over %d messages in one run", maxSends)
-	}
-	return nil
 }
 
 // args are the options' values: for the script, and as text for a
@@ -500,7 +554,20 @@ func (r *run) member(m model.Member) fields {
 	case m.Admin:
 		admin = "admin"
 	}
-	return fields{"id", m.ID, "name", strings.TrimPrefix(m.Name, "~"), "mention", r.mention(m.ID), "admin", admin, "me", m.Me}
+	f := fields{"id", m.ID, "name", strings.TrimPrefix(m.Name, "~"), "mention", r.mention(m.ID), "admin", admin, "me", m.Me}
+	alt := m.AltID
+	if alt == "" {
+		alt = r.c.Backend.AltID(m.ID)
+	}
+	for _, id := range []string{m.ID, alt} {
+		switch {
+		case strings.HasSuffix(id, "@lid"):
+			f = append(f, "lid", id)
+		case strings.HasSuffix(id, "@s.whatsapp.net"):
+			f = append(f, "phoneNumber", id)
+		}
+	}
+	return f
 }
 
 func (r *run) members(ms []model.Member) []any {
@@ -582,12 +649,7 @@ func (r *run) object(ctx *goja.Object) {
 		}
 		return r.message(m), nil
 	})
-	add("send", func(args []goja.Value) (task, error) {
-		if err := r.countSend(); err != nil {
-			return nil, err
-		}
-		return send(args)
-	})
+	add("send", send)
 	add("note", text(func(s string) (any, error) {
 		r.c.Note(&command.Note{Title: r.c.Input, Text: s})
 		return nil, nil
@@ -665,6 +727,10 @@ func (r *run) askButtons(args []goja.Value) (task, error) {
 		n.Dismissed = func() {
 			r.asking = nil
 			answer(nil, nil)
+			if r.unshown && !r.over {
+				r.unshown = false
+				r.showBusy()
+			}
 		}
 		r.c.Note(n)
 	}, nil

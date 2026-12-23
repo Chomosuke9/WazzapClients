@@ -26,23 +26,23 @@ import (
 // account's preferences, so it goes on after a restart.
 
 const (
-	prefWaits  = "bot_waits"  // the runs that wait
+	prefWaits  = "bot_waits" // the runs that wait: their numbers, each kept as prefWait and its own
+	prefWait   = "bot_wait:"
 	prefClocks = "bot_clocks" // when each At a time last ran, or was first seen
 
 	// pressable is how long a message's buttons lead on.
 	pressable = 24 * time.Hour
-	// maxWaits is how many runs may wait, the oldest going first.
-	maxWaits = 300
-	// maxAnswers is how many answers a flow takes in a chat within a minute.
-	maxAnswers = 30
+	// breath is how many blocks run in a row before the app gets a turn, and
+	// long how many until the log says that nobody was waited for: a flow may
+	// go around for good, and the window mustn't stand still for it.
+	breath = 50
+	long   = 1000
 	// lateClock is how late an At a time may still run, when the app was
 	// closed at its time.
 	lateClock = 10 * time.Minute
 	// maxWeb is how much of a page is read, and webTime how long it may take.
-	maxWeb  = 2 << 20
-	webTime = 20 * time.Second
-	// maxPeople is how many people and chats a flow remembers values of.
-	maxPeople = 20000
+	maxWeb  = 256 << 20
+	webTime = 2 * time.Minute
 )
 
 // asked is what a run waits for.
@@ -86,8 +86,10 @@ type flowRun struct {
 	Tries   int              `json:"tries,omitempty"`
 
 	m      *model.Message // Said, whole when it's still there
-	steps  int            // blocks run since someone answered
+	steps  int            // blocks run since it last waited
 	edited bool           // stopped, as the flow was saved anew
+	slot   int            // its number in the preferences, 0 until it's kept
+	dirty  bool           // it changed since
 }
 
 // memory is what a flow's values are kept in (its folder's values.json).
@@ -104,20 +106,41 @@ type flows struct {
 	parked  []*flowRun // waiting for the web, code or a group, in memory only
 	mem     map[string]*memory
 	clocks  map[string]int64
-	dirty   bool // waits are to be kept
+	slots   map[int]*flowRun // the waits as they're kept, by number; nil for a free one
+	dirty   bool             // waits are to be kept
 	timer   *time.Timer
 	timerAt time.Time
 }
 
 // loadFlows reads what waited when the app closed.
 func (b *Backend) loadFlows() {
-	b.flows.mem, b.flows.clocks = map[string]*memory{}, map[string]int64{}
+	b.flows.mem, b.flows.clocks, b.flows.slots = map[string]*memory{}, map[string]int64{}, map[int]*flowRun{}
 	_ = json.Unmarshal([]byte(b.Pref(prefClocks)), &b.flows.clocks)
 	if b.flows.clocks == nil {
 		b.flows.clocks = map[string]int64{}
 	}
+	var slots []int
 	var waits []*flowRun
-	_ = json.Unmarshal([]byte(b.Pref(prefWaits)), &waits)
+	kept := []byte(b.Pref(prefWaits))
+	if json.Unmarshal(kept, &slots) != nil {
+		slots = nil
+		_ = json.Unmarshal(kept, &waits) // they used to be kept together
+		b.flows.dirty = len(waits) > 0
+	}
+	for _, n := range slots {
+		for i := len(b.flows.slots) + 1; i <= n; i++ {
+			b.flows.slots[i] = nil // so the numbers have no gaps
+		}
+	}
+	for _, n := range slots {
+		r := &flowRun{}
+		if n < 1 || json.Unmarshal([]byte(b.Pref(prefWait+strconv.Itoa(n))), r) != nil {
+			b.flows.dirty = true
+			continue
+		}
+		r.slot, b.flows.slots[n] = n, r
+		waits = append(waits, r)
+	}
 	for _, r := range waits {
 		x := b.Find(r.Flow)
 		if x == nil || x.Flow == nil || x.Flow.Block(r.At) == nil {
@@ -142,11 +165,7 @@ func (b *Backend) loadFlows() {
 func (b *Backend) keepFlows() {
 	if b.flows.dirty {
 		b.flows.dirty = false
-		s, _ := json.Marshal(b.flows.waits)
-		if len(b.flows.waits) == 0 {
-			s = nil
-		}
-		b.SetPref(prefWaits, string(s))
+		b.keepWaits()
 	}
 	for id, m := range b.flows.mem {
 		if !m.dirty {
@@ -165,6 +184,52 @@ func (b *Backend) keepFlows() {
 			b.say(id, "What it remembers wasn't saved: "+err.Error(), true)
 		}
 	}
+}
+
+// keepWaits writes down the runs that wait. Each has a preference of its
+// own, so only those that changed are written, however many wait; the number
+// of one that's gone is used again.
+func (b *Backend) keepWaits() {
+	f := &b.flows
+	here := make(map[*flowRun]bool, len(f.waits))
+	for _, r := range f.waits {
+		here[r] = true
+	}
+	var free []int
+	changed := false
+	for n, r := range f.slots {
+		if r != nil && !here[r] {
+			b.SetPref(prefWait+strconv.Itoa(n), "")
+			f.slots[n], r.slot, changed = nil, 0, true
+		}
+		if f.slots[n] == nil {
+			free = append(free, n)
+		}
+	}
+	slots := make([]int, 0, len(f.waits))
+	for _, r := range f.waits {
+		if r.slot == 0 {
+			r.slot = len(f.slots) + 1
+			if n := len(free); n > 0 {
+				r.slot, free = free[n-1], free[:n-1]
+			}
+			f.slots[r.slot], r.dirty, changed = r, true, true
+		}
+		if r.dirty {
+			r.dirty = false
+			s, _ := json.Marshal(r)
+			b.SetPref(prefWait+strconv.Itoa(r.slot), string(s))
+		}
+		slots = append(slots, r.slot)
+	}
+	if !changed {
+		return
+	}
+	s := []byte(nil)
+	if len(slots) > 0 {
+		s, _ = json.Marshal(slots)
+	}
+	b.SetPref(prefWaits, string(s))
 }
 
 // memory is what a flow remembers.
@@ -204,26 +269,22 @@ func (r *flowRun) remember(b *Block) error {
 		return nil
 	}
 	m, k := r.b.memory(r.Flow), b.Saves()
-	of := func(all map[string]map[string]string, id string) error {
+	of := func(all map[string]map[string]string, id string) {
 		if all[id] == nil {
-			if len(all) >= maxPeople {
-				return errors.New("it remembers too many people already")
-			}
 			all[id] = map[string]string{}
 		}
 		all[id][k] = r.Vars[k]
-		return nil
 	}
 	m.dirty = true
 	switch {
 	case b.Keep == KeepAll:
 		m.All[k] = r.Vars[k]
 	case b.Keep == KeepChat:
-		return of(m.Chat, r.Chat)
+		of(m.Chat, r.Chat)
 	case r.Who == "":
 		return errors.New("there's no person here to remember it for")
 	default:
-		return of(m.Person, r.Who)
+		of(m.Person, r.Who)
 	}
 	return nil
 }
@@ -267,7 +328,7 @@ func (b *Backend) who(m *model.Message) string {
 
 // begin runs a flow from one of its starts.
 func (b *Backend) begin(x *Bot, start *Block, r *flowRun, about string) {
-	if !b.mayRun(x.ID, r.Chat, start.Cooldown, maxRuns) {
+	if !b.mayRun(x.ID, r.Chat, start.Cooldown) {
 		return
 	}
 	name, _ := b.chatOf(r.Chat)
@@ -630,7 +691,7 @@ func (r *flowRun) about(m *model.Message) {
 
 func (r *flowRun) answer(m *model.Message, text string) {
 	b := r.b
-	if !b.mayRun(r.Flow, "answer:"+r.Chat, 0, maxAnswers) {
+	if !b.mayRun(r.Flow, "answer:"+r.Chat, 0) {
 		return
 	}
 	s := b.Find(r.Flow).Flow.Block(r.At)
@@ -648,7 +709,7 @@ func (r *flowRun) answer(m *model.Message, text string) {
 				})
 			}
 			r.Until = b.now().Add(s.patience())
-			b.flows.dirty = true
+			r.dirty, b.flows.dirty = true, true
 			return
 		}
 		r.unwait()
@@ -657,7 +718,7 @@ func (r *flowRun) answer(m *model.Message, text string) {
 	}
 	r.unwait()
 	if k := s.Saves(); k != "" {
-		r.Vars[k] = short(text)
+		r.Vars[k] = text
 	}
 	b.post(func() { r.resume(0) })
 }
@@ -666,12 +727,13 @@ func (r *flowRun) answer(m *model.Message, text string) {
 // another.
 func (r *flowRun) press(m *model.Message, port int) {
 	b := r.b
-	if !b.mayRun(r.Flow, "answer:"+r.Chat, 0, maxAnswers) {
+	if !b.mayRun(r.Flow, "answer:"+r.Chat, 0) {
 		return
 	}
-	r.Pressed, b.flows.dirty = true, true
+	r.Pressed, r.dirty, b.flows.dirty = true, true, true
 	r.Until = b.now().Add(pressable)
 	n := *r
+	n.slot, n.dirty = 0, false
 	n.Vars, n.Turns = maps.Clone(r.Vars), maps.Clone(r.Turns)
 	n.For, n.Sent, n.Answers, n.Pressed, n.Until, n.Tries = "", "", nil, false, time.Time{}, 0
 	n.about(m)
@@ -701,11 +763,9 @@ func (r *flowRun) wait(what asked, d time.Duration) {
 		m := r.m
 		r.Said = &said{ID: m.ID, Sender: m.Sender, SenderID: m.SenderID, FromMe: m.FromMe, Text: cutTo(usercmd.PlainText(m), 500), Time: m.Time}
 	}
-	if len(b.flows.waits) >= maxWaits {
-		b.flows.waits = slices.Delete(b.flows.waits, 0, 1)
-	}
+	r.steps = 0
 	b.flows.waits = append(b.flows.waits, r)
-	b.flows.dirty = true
+	r.dirty, b.flows.dirty = true, true
 }
 
 func cutTo(s string, n int) string {
@@ -755,7 +815,12 @@ func (r *flowRun) resume(port int) {
 // comes, up to a block that takes time.
 func (r *flowRun) follow(port int) {
 	b := r.b
-	for {
+	for n := 0; ; n++ {
+		if n == breath {
+			back := r.park()
+			time.AfterFunc(10*time.Millisecond, func() { b.post(func() { back(func() { r.follow(port) }) }) })
+			return
+		}
 		f, err := r.live()
 		if err != nil {
 			return
@@ -768,9 +833,8 @@ func (r *flowRun) follow(port int) {
 			return
 		}
 		r.At = s.ID
-		if r.steps++; r.steps > MaxSteps {
-			b.say(r.Flow, "It led back to itself "+strconv.Itoa(MaxSteps)+" times without waiting for anyone, so it was stopped.", true)
-			return
+		if r.steps++; r.steps == long {
+			b.say(r.Flow, "It went through "+strconv.Itoa(long)+" blocks without waiting for anyone, and goes on. Turn it off if it isn't meant to.", true)
 		}
 		if miss := s.Missing(); miss != "" { // Save lets none through
 			b.say(r.Flow, BlockName(s.Kind)+": "+miss, true)
@@ -1011,7 +1075,7 @@ func (s *Block) read(at, body string) (string, error) {
 	if err == nil {
 		text, err = Take(text, s.Part)
 	}
-	return short(text), err
+	return text, err
 }
 
 func fetch(at string, post bool, body string) (string, error) {
@@ -1083,6 +1147,8 @@ func (r *flowRun) code(s *Block) error {
 		})
 	}
 	run = usercmd.StartBot(o)
-	b.steps[run] = true
+	b.steps[run] = step{bot: r.Flow, drop: func() {
+		b.flows.parked = slices.DeleteFunc(b.flows.parked, func(o *flowRun) bool { return o == r })
+	}}
 	return nil
 }

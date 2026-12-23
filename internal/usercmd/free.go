@@ -3,42 +3,32 @@ package usercmd
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/md5"
 	"crypto/rand"
-	"crypto/sha1"
-	"crypto/sha256"
-	"crypto/sha512"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"hash"
 	"io"
 	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	stdtime "time"
 
 	"github.com/dop251/goja"
-	"github.com/dop251/goja_nodejs/buffer"
 	"github.com/dop251/goja_nodejs/require"
-	nodeurl "github.com/dop251/goja_nodejs/url"
-	_ "github.com/dop251/goja_nodejs/util" // require("util")
 
 	"github.com/chomosuke9/wazzapclients/internal/model"
 	"github.com/chomosuke9/wazzapclients/internal/sticker"
 )
 
-// What a bot has and a command doesn't: files, the network, programs,
-// require, and media of its own making. Go gives the pieces, and
-// node/prelude.js makes Node's names of them.
+// What a bot has and a command doesn't: files, the network, programs and
+// any module. node/node.js makes Node's names of these pieces.
 
 const (
 	// maxFetch is how much a fetch reads.
@@ -47,38 +37,48 @@ const (
 	mediaWait = 2 * stdtime.Minute
 )
 
-// free sets up what a bot has besides a command's, and gives the prelude's
-// hooks. file is the bot's own path.
+// free sets up what a bot has besides a command's, and gives the hooks that
+// run it (node/bot.js). file is the bot's own path.
 func (b *Bot) free(sock *goja.Object, file string) (*goja.Object, error) {
 	r := b.r
+	again := map[string]int{} // files to read again, by how often
 	reg := require.NewRegistry(require.WithLoader(func(path string) ([]byte, error) {
 		src, err := require.DefaultSourceLoader(path)
-		if err == nil && filepath.Ext(path) != ".json" {
+		switch {
+		case err != nil:
+		case filepath.Base(path) == "package.json":
+			src = packageJSON(src)
+		case filepath.Ext(path) != ".json":
 			src = []byte(commonJS(strings.TrimPrefix(string(src), "\ufeff")))
 		}
 		return src, err
+	}), require.WithPathResolver(func(base, path string) string {
+		p := require.DefaultPathResolver(base, path)
+		for _, x := range []string{"", ".js", ".cjs", ".mjs", ".json", string(filepath.Separator) + "index.js"} {
+			// The engine loads .js, and .json, without being told.
+			if x == ".cjs" || x == ".mjs" {
+				if _, err := os.Stat(p); err == nil {
+					break
+				}
+				if _, err := os.Stat(p + x); err == nil && filepath.Ext(p) != x {
+					p, x = p+x, ""
+				}
+			}
+			if n := again[p+x]; n > 0 {
+				// Another name for the same file, which isn't loaded yet.
+				return filepath.Dir(p) + strings.Repeat(string(filepath.Separator)+".", n) + string(filepath.Separator) + filepath.Base(p)
+			}
+		}
+		return p
 	}))
 	reg.Enable(r.vm)
-	buffer.Enable(r.vm)
-	nodeurl.Enable(r.vm)
-	_ = sock.Set("downloadMedia", r.async("sock.downloadMedia", r.sockDownload))
-	_ = sock.Set("sendPresenceUpdate", r.async("sock.sendPresenceUpdate", r.sockPresence))
-	_ = sock.Set("profilePictureUrl", r.async("sock.profilePictureUrl", r.sockPicture))
-	fn, err := r.vm.RunScript("prelude.js", prelude)
+	native := b.native(file)
+	r.setter(native)("forget", func(c goja.FunctionCall) any { again[filepath.Clean(c.Argument(0).String())]++; return nil })
+	hooks, err := r.env(sock, botParts, native, reg, b.o.Dir)
 	if err != nil {
 		return nil, fmt.Errorf("prelude: %w", err)
 	}
-	call, _ := goja.AssertFunction(fn)
-	define := func(name string, exports goja.Value) {
-		load := func(_ *goja.Runtime, module *goja.Object) { _ = module.Set("exports", exports) }
-		reg.RegisterNativeModule(name, load)
-		reg.RegisterNativeModule(require.NodePrefix+name, load)
-	}
-	v, err := call(goja.Undefined(), b.native(file), sock, r.vm.GlobalObject(), r.vm.Get("require"), r.vm.ToValue(define))
-	if err != nil {
-		return nil, fmt.Errorf("prelude: %w", err)
-	}
-	return v.(*goja.Object), nil
+	return hooks, nil
 }
 
 // path is a path of the script's, from its folder.
@@ -104,21 +104,7 @@ func fail(p string, err error) any {
 	return fields{"failed", err.Error(), "code", code, "path", p}
 }
 
-// bytesArg copies an argument's bytes, nil for null.
-func bytesArg(v goja.Value) []byte {
-	if none(v) {
-		return nil
-	}
-	switch d := v.Export().(type) {
-	case []byte:
-		return append([]byte{}, d...)
-	case goja.ArrayBuffer:
-		return append([]byte{}, d.Bytes()...)
-	}
-	return nil
-}
-
-// native is what the prelude builds on.
+// native is what the parts are built on, for a bot.
 func (b *Bot) native(file string) *goja.Object {
 	r := b.r
 	home, _ := os.UserHomeDir()
@@ -139,17 +125,14 @@ func (b *Bot) native(file string) *goja.Object {
 			env = append(env, k, v)
 		}
 	}
-	o := r.value(fields{"sep", string(filepath.Separator), "dir", b.o.Dir, "data", b.o.Data, "home", home, "tmp", os.TempDir(),
-		"host", host, "env", env, "platform", platform, "arch", arch, "file", file, "id", b.o.ID, "name", b.o.Name}).(*goja.Object)
-	set := func(name string, f func(c goja.FunctionCall) any) {
-		_ = o.Set(name, func(c goja.FunctionCall) goja.Value {
-			v := f(c)
-			if v, ok := v.(goja.Value); ok {
-				return v
-			}
-			return r.value(v)
-		})
+	o := r.native()
+	cpu, total := machine()
+	for kv := (fields{"sep", string(filepath.Separator), "dir", b.o.Dir, "data", b.o.Data, "home", home, "tmp", os.TempDir(), "pid", os.Getpid(),
+		"host", host, "env", env, "platform", platform, "arch", arch, "file", file, "id", b.o.ID, "name", b.o.Name,
+		"system", fields{"cpus", runtime.NumCPU(), "cpu", cpu, "total", total}}); len(kv) > 0; kv = kv[2:] {
+		_ = o.Set(kv[0].(string), r.value(kv[1]))
 	}
+	set := r.setter(o)
 	// files is a function of a path that may fail.
 	files := func(name string, f func(p string, c goja.FunctionCall) (any, error)) {
 		set(name, func(c goja.FunctionCall) any {
@@ -214,26 +197,6 @@ func (b *Bot) native(file string) *goja.Object {
 	files("rename", func(p string, c goja.FunctionCall) (any, error) {
 		return nil, os.Rename(p, b.path(c.Argument(1).String()))
 	})
-	set("random", func(c goja.FunctionCall) any {
-		d := make([]byte, min(max(c.Argument(0).ToInteger(), 0), 1<<24))
-		_, _ = rand.Read(d)
-		return uint8s(d)
-	})
-	set("hash", func(c goja.FunctionCall) any {
-		name := strings.ToLower(strings.ReplaceAll(c.Argument(0).String(), "-", ""))
-		f := map[string]func() hash.Hash{"md5": md5.New, "sha1": sha1.New, "sha256": sha256.New, "sha512": sha512.New, "sha384": sha512.New384}[name]
-		if f == nil {
-			r.throw("there's no hash " + name + "; there are md5, sha1, sha256, sha384 and sha512")
-		}
-		h := f()
-		if key := c.Argument(1); !none(key) {
-			h = hmac.New(f, bytesArg(key))
-		}
-		h.Write(bytesArg(c.Argument(2)))
-		return uint8s(h.Sum(nil))
-	})
-	set("show", func(c goja.FunctionCall) any { return r.shown(c.Argument(0)) })
-	set("fail", func(c goja.FunctionCall) any { b.say(r.describe(c.Argument(0)), true); return goja.Undefined() })
 	set("exit", func(goja.FunctionCall) any {
 		b.exited = true
 		r.vm.Interrupt(errStopped)
@@ -241,20 +204,40 @@ func (b *Bot) native(file string) *goja.Object {
 	})
 	set("listen", func(c goja.FunctionCall) any {
 		b.mu.Lock()
-		b.wants[c.Argument(0).String()] = true
+		name := c.Argument(0).String()
+		b.wants[name] = true
 		b.mu.Unlock()
+		if !b.o.Trial { // the backend tells of these only while someone listens
+			_, _ = r.c.Backend.ScriptCall(r.ctx, "listen", []any{name})
+		}
 		return goja.Undefined()
 	})
-	set("fetch", func(c goja.FunctionCall) any {
-		req := request{url: c.Argument(0).String(), method: c.Argument(1).String(), body: bytesArg(c.Argument(3))}
-		hs, _ := items(c.Argument(2))
-		for _, h := range hs {
-			if kv, _ := items(h); len(kv) == 2 {
-				req.headers = append(req.headers, [2]string{kv[0].String(), kv[1].String()})
-			}
+	set("phones", func(goja.FunctionCall) any { b.phones.Store(true); return nil })
+	set("memory", func(goja.FunctionCall) any {
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		free, up := idle()
+		return fields{"rss", m.Sys, "heapTotal", m.HeapSys, "heapUsed", m.HeapAlloc, "external", 0, "arrayBuffers", 0, "free", free, "uptime", up}
+	})
+	set("zip", func(c goja.FunctionCall) any {
+		d, err := zip(c.Argument(0).String(), bytesArg(c.Argument(1)))
+		if err != nil {
+			return fail("", err)
 		}
-		return b.off("fetch", func() (any, error) {
-			a, err := fetch(r.ctx, req)
+		return uint8s(d)
+	})
+	set("fetch", func(c goja.FunctionCall) any {
+		req := request{url: c.Argument(0).String(), method: c.Argument(1).String(), body: bytesArg(c.Argument(3)), redirect: c.Argument(4).String(), insecure: c.Argument(6).ToBoolean()}
+		req.headers = pairs(c.Argument(2))
+		limit := stdtime.Duration(c.Argument(5).ToInteger()) * stdtime.Millisecond
+		return r.off("fetch", func() (any, error) {
+			ctx := r.ctx
+			if limit > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, limit)
+				defer cancel()
+			}
+			a, err := fetch(ctx, req)
 			if err != nil {
 				return nil, err
 			}
@@ -268,80 +251,40 @@ func (b *Bot) native(file string) *goja.Object {
 		})
 	})
 	set("exec", func(c goja.FunctionCall) any {
-		name := c.Argument(0).String()
-		vs, _ := items(c.Argument(1))
-		var args []string
-		for _, v := range vs {
-			args = append(args, v.String())
-		}
-		if name == "" { // the shell's
-			if name, args = "/bin/sh", append([]string{"-c"}, args...); runtime.GOOS == "windows" {
-				name, args[0] = "cmd", "/c"
-			}
-		}
-		opts := c.Argument(2).ToObject(r.vm)
-		dir, input := b.o.Dir, bytesArg(opts.Get("input"))
-		if s := opts.Get("cwd"); !none(s) && s.String() != "" {
-			dir = b.path(s.String())
-		}
-		var env []string
-		if e, ok := opts.Get("env").(*goja.Object); ok {
-			for _, k := range e.Keys() {
-				env = append(env, k+"="+e.Get(k).String())
-			}
-		}
-		limit := stdtime.Duration(opts.Get("timeout").ToInteger()) * stdtime.Millisecond
-		return b.off(name, func() (any, error) {
-			ctx, cancel := r.ctx, context.CancelFunc(func() {})
-			if limit > 0 {
-				ctx, cancel = context.WithTimeout(ctx, limit)
-			}
-			defer cancel()
-			cmd := exec.CommandContext(ctx, name, args...)
-			hideWindow(cmd)
-			var out, bad bytes.Buffer
-			cmd.Dir, cmd.Env, cmd.Stdin, cmd.Stdout, cmd.Stderr = dir, env, bytes.NewReader(input), &out, &bad
-			cmd.WaitDelay = stdtime.Second // a child of its own may hold its output
-			err := cmd.Run()
-			var ex *exec.ExitError
-			if err != nil && !errors.As(err, &ex) {
-				return nil, err
-			}
-			return fields{"code", cmd.ProcessState.ExitCode(), "stdout", uint8s(out.Bytes()), "stderr", uint8s(bad.Bytes())}, nil
-		})
+		cmd, cancel := b.command(c)
+		return r.off(c.Argument(0).String(), func() (any, error) { defer cancel(); return output(cmd) })
 	})
+	set("execSync", func(c goja.FunctionCall) any {
+		cmd, cancel := b.command(c)
+		defer cancel()
+		v, err := output(cmd)
+		if err != nil {
+			return fail("", err)
+		}
+		return v
+	})
+	set("spawn", b.spawn)
+	set("serve", b.serve)
 	return o
 }
 
-// off runs work off the script's goroutine and gives a promise of its
-// answer.
-func (b *Bot) off(name string, work func() (any, error)) goja.Value {
-	r := b.r
-	p, resolve, reject := r.vm.NewPromise()
-	e := r.newError("") // where it was called
-	r.waiting++
-	go func() {
-		v, err := work()
-		b.post(func() {
-			r.waiting--
-			if err != nil {
-				_ = e.Set("message", name+": "+err.Error())
-				err = reject(e)
-			} else {
-				err = resolve(r.value(v))
-			}
-			if err != nil {
-				panic(err)
-			}
-		})
-	}()
-	return r.vm.ToValue(p)
+// pairs reads a list of names and values.
+func pairs(v goja.Value) (out [][2]string) {
+	hs, _ := items(v)
+	for _, h := range hs {
+		if kv, _ := items(h); len(kv) == 2 {
+			out = append(out, [2]string{kv[0].String(), kv[1].String()})
+		}
+	}
+	return out
 }
 
 type request struct {
 	url, method string
 	headers     [][2]string
 	body        []byte
+	redirect    string // "manual" and "error" don't follow
+	insecure    bool   // takes any certificate
 }
 
 type answer struct {
@@ -389,7 +332,17 @@ func fetch(ctx context.Context, q request) (*answer, error) {
 		}
 		req.Header.Set(h[0], h[1])
 	}
-	res, err := http.DefaultClient.Do(req)
+	client := *http.DefaultClient
+	switch q.redirect {
+	case "manual":
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	case "error":
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return errors.New("it redirects") }
+	}
+	if q.insecure {
+		client.Transport = insecure
+	}
+	res, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -404,6 +357,9 @@ func fetch(ctx context.Context, q request) (*answer, error) {
 	text := strings.TrimSpace(strings.TrimPrefix(res.Status, fmt.Sprint(res.StatusCode)))
 	return &answer{status: res.StatusCode, text: text, url: res.Request.URL.String(), headers: res.Header, body: d}, nil
 }
+
+// insecure takes any certificate, for scripts that ask for it.
+var insecure = &http.Transport{Proxy: http.ProxyFromEnvironment, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
 
 // UserAgent is what bots call themselves unless they say otherwise: some
 // sites, Wikipedia among them, refuse Go's own.
@@ -422,7 +378,7 @@ type mediaSource struct {
 // media reads the media of a sendMessage, as Baileys takes it: bytes, or
 // {url} with a path or an address. It gives nil for what read reads: a
 // picked file, a sticker's message and what's no media.
-func (b *Bot) media(s *sending, v goja.Value, c *goja.Object) (*mediaSource, error) {
+func (r *run) media(s *sending, v goja.Value, c *goja.Object) (*mediaSource, error) {
 	switch s.kind {
 	case "image", "video", "audio", "document", "sticker":
 	default:
@@ -440,6 +396,9 @@ func (b *Bot) media(s *sending, v goja.Value, c *goja.Object) (*mediaSource, err
 	case *file:
 		return nil, nil
 	case string:
+		if r.bot == nil {
+			return nil, errors.New("give a file from sock.pickFile(), or bytes" + forgot(v))
+		}
 		src.from = x
 		return src, nil
 	}
@@ -452,20 +411,26 @@ func (b *Bot) media(s *sending, v goja.Value, c *goja.Object) (*mediaSource, err
 	}
 	u := o.Get("url")
 	if none(u) {
+		if r.bot == nil {
+			return nil, nil // read says what a command gives
+		}
 		return nil, errors.New("give a Buffer, or { url: a path or an address }" + forgot(v))
 	}
 	src.from = u.String()
+	if r.bot == nil && !strings.HasPrefix(src.from, "data:") {
+		return nil, errors.New("a command opens no files or addresses: give bytes, or a file from sock.pickFile()")
+	}
 	return src, nil
 }
 
 // get gets the file, off the UI goroutine: its path, or a sticker's bytes.
-func (b *Bot) get(src *mediaSource) (path string, webp []byte, err error) {
+func (r *run) get(src *mediaSource) (path string, webp []byte, err error) {
 	data, mime := src.data, ""
 	if src.from != "" {
 		scheme, _, _ := strings.Cut(src.from, ":")
 		switch strings.ToLower(scheme) {
 		case "http", "https", "data", "file":
-			a, err := fetch(b.r.ctx, request{url: src.from, method: "GET"})
+			a, err := fetch(r.ctx, request{url: src.from, method: "GET"})
 			if err != nil {
 				return "", nil, err
 			}
@@ -477,7 +442,7 @@ func (b *Bot) get(src *mediaSource) (path string, webp []byte, err error) {
 				src.name = filepath.Base(u.Path)
 			}
 		default:
-			p := b.path(src.from)
+			p := r.bot.path(src.from)
 			if _, err := os.Stat(p); err != nil {
 				return "", nil, err
 			}
@@ -502,14 +467,29 @@ func (b *Bot) get(src *mediaSource) (path string, webp []byte, err error) {
 	if src.name == "" {
 		src.name = src.mediaKind + extOf(src.mediaKind, data, mime)
 	}
-	var id [8]byte
-	_, _ = rand.Read(id[:])
-	dir := filepath.Join(b.o.Data, "tmp", hex.EncodeToString(id[:]))
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	dir, err := r.tempDir()
+	if err != nil {
 		return "", nil, err
 	}
 	path = filepath.Join(dir, src.name)
 	return path, nil, os.WriteFile(path, data, 0o600)
+}
+
+// tempDir is a new folder for a file being sent. A bot's are in its own
+// folder, and package bot clears them; a command's go after an hour, once
+// they're uploaded.
+func (r *run) tempDir() (string, error) {
+	if r.bot == nil {
+		dir, err := os.MkdirTemp("", "wazzap-command-")
+		if err == nil {
+			stdtime.AfterFunc(stdtime.Hour, func() { _ = os.RemoveAll(dir) })
+		}
+		return dir, err
+	}
+	var id [8]byte
+	_, _ = rand.Read(id[:])
+	dir := filepath.Join(r.bot.o.Data, "tmp", hex.EncodeToString(id[:]))
+	return dir, os.MkdirAll(dir, 0o700)
 }
 
 // extOf is the extension of a file without a name.
@@ -527,12 +507,11 @@ func extOf(kind string, data []byte, mime string) string {
 	return map[string]string{"image": ".jpg", "video": ".mp4", "audio": ".mp3"}[kind]
 }
 
-// sendMedia sends a file the bot made or named.
-func (b *Bot) sendMedia(jid string, s *sending, src *mediaSource) task {
-	r := b.r
+// sendMedia sends a file the script made or named.
+func (r *run) sendMedia(jid string, s *sending, src *mediaSource) task {
 	return func(answer func(any, error)) {
 		r.c.Do(func() func() {
-			path, webp, err := b.get(src)
+			path, webp, err := r.get(src)
 			voice, secs := false, 0
 			if err == nil && src.mediaKind == "audio" && src.voice {
 				voice, secs = opus(path)

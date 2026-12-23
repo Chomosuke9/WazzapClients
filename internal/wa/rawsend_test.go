@@ -41,7 +41,7 @@ func TestDecodePayload(t *testing.T) {
 	for body, want := range map[string]string{
 		``: "Invalid", `{}`: "empty", `[]`: "Invalid", `{"nope":1}`: "nope", `{"conversation":1}`: "Invalid",
 		`{"extendedTextMessage":{"contextInfo":` + strings.Repeat(`{"quotedMessage":{"extendedTextMessage":{"contextInfo":`, 50) + `{}` + strings.Repeat("}}}", 50) + `}}`: "Invalid",
-		`"` + strings.Repeat("x", model.MaxSnippetBytes) + `"`: "1 MB",
+		`"` + strings.Repeat("x", maxPayload) + `"`: "8 MB",
 	} {
 		if _, err := decodePayload(body); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%.60s: %v, want %s", body, err, want)
@@ -51,13 +51,13 @@ func TestDecodePayload(t *testing.T) {
 
 func TestSendPayload(t *testing.T) {
 	b := testBackend(t)
-	if _, _, err := b.SendPayload("123@g.us", `{"conversation":"x"}`, "", nil); err == nil {
+	if _, _, err := b.SendPayload("123@g.us", `{"conversation":"x"}`, model.PayloadOptions{}); err == nil {
 		t.Fatal("sent without a client")
 	}
 	b.onMessage(snippetEvent("q", &waE2E.Message{Conversation: proto.String("question")}))
 	b.cli = whatsmeow.NewClient(&store.Device{}, waLog.Noop) // unlinked: sends fail offline
 	reply, _ := b.store.message(b.ctx, "123@g.us", "q")
-	m, shown, err := b.SendPayload("123@g.us", `{"conversation":"answer"}`, "", reply.Message)
+	m, shown, err := b.SendPayload("123@g.us", `{"conversation":"answer"}`, model.PayloadOptions{Reply: reply.Message})
 	if err != nil || !shown || m.Text != "answer" || m.Quote == nil || m.Quote.ID != "q" {
 		t.Fatalf("%+v %v", m, err)
 	}
@@ -65,17 +65,17 @@ func TestSendPayload(t *testing.T) {
 	if err != nil || raw.GetExtendedTextMessage().GetContextInfo().GetStanzaID() != "q" {
 		t.Fatal(raw, err)
 	}
-	m, shown, err = b.SendPayload("123@g.us", `{"locationMessage":{"degreesLatitude":-6.2,"degreesLongitude":106.8,"name":"Monas"}}`, "", nil)
+	m, shown, err = b.SendPayload("123@g.us", `{"locationMessage":{"degreesLatitude":-6.2,"degreesLongitude":106.8,"name":"Monas"}}`, model.PayloadOptions{})
 	if err != nil || !shown || m.Location == nil || m.Media != model.MediaLocation {
 		t.Fatalf("%+v %v", m, err)
 	}
 	// What doesn't show needs the connection, and stores nothing.
-	if m, _, err = b.SendPayload("123@g.us", `{"reactionMessage":{"text":"👍","key":{"remoteJid":"123@g.us","id":"q"}}}`, "", nil); err == nil || m != nil {
+	if m, _, err = b.SendPayload("123@g.us", `{"reactionMessage":{"text":"👍","key":{"remoteJid":"123@g.us","id":"q"}}}`, model.PayloadOptions{}); err == nil || m != nil {
 		t.Fatal(m, err)
 	}
 	b.cli = nil // its store knows no phone numbers
 	b.SetPref(model.PrefGhost, "on")
-	if _, _, err = b.SendPayload("123@g.us", `{"conversation":"x"}`, "", nil); err == nil {
+	if _, _, err = b.SendPayload("123@g.us", `{"conversation":"x"}`, model.PayloadOptions{}); err == nil {
 		t.Fatal("sent in ghost mode")
 	}
 	for id, want := range map[string]string{"123@g.us": "123@g.us", "62812@s.whatsapp.net": "62812@s.whatsapp.net",

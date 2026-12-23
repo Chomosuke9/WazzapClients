@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"os"
 	"slices"
@@ -14,13 +15,14 @@ import (
 
 	"github.com/chomosuke9/wazzapclients/internal/auto"
 	"github.com/chomosuke9/wazzapclients/internal/model"
+	"github.com/chomosuke9/wazzapclients/internal/protojs"
 )
 
 // ctx.sock is the whole account: what has one of Baileys' names takes what
-// Baileys' takes. It goes through model.Backend, so ghost mode, the message
-// store and the window know of all it does. Logging out, the app's
-// preferences (what keeps the added commands, and App lock) and the privacy
-// settings aren't in it.
+// Baileys' takes, with node/baileys.js on top. It goes through model.Backend,
+// so ghost mode, the message store and the window know of what it does; what
+// only WhatsApp answers goes there through ScriptCall. The app's preferences
+// (what keeps the added commands, and App lock) aren't in it.
 
 // sock puts sock's functions in it.
 func (r *run) sock(o *goja.Object) {
@@ -45,9 +47,102 @@ func (r *run) sock(o *goja.Object) {
 		"groupInviteCode":         r.inviteCode(false),
 		"groupRevokeInvite":       r.inviteCode(true),
 		"groupLeave":              r.sockLeave,
+		"downloadMedia":           r.sockDownload,
+		"sendPresenceUpdate":      r.sockPresence,
+		"profilePictureUrl":       r.sockPicture,
+		"uploadMedia":             r.remote("upload"),
+		"downloadPart":            r.remote("download"),
 	} {
 		_ = o.Set(name, r.async("sock."+name, f))
 	}
+	for _, name := range model.ScriptCalls {
+		_ = o.Set(name, r.async("sock."+name, r.remote(name)))
+	}
+}
+
+// remote is a function WhatsApp itself answers (Backend.ScriptCall).
+func (r *run) remote(name string) func([]goja.Value) (task, error) {
+	return func(args []goja.Value) (task, error) {
+		p := plain{max: 1 << 30} // files are in some
+		vs := make([]any, len(args))
+		for i, a := range args {
+			if none(a) {
+				continue
+			}
+			var err error
+			if vs[i], err = p.value(a.Export(), 0); err != nil {
+				return nil, err
+			}
+		}
+		b, ctx := r.c.Backend, r.ctx
+		return func(answer func(any, error)) {
+			go func() { answer(b.ScriptCall(ctx, name, vs)) }()
+		}, nil
+	}
+}
+
+// sockApp does what Baileys sends messages for and the app has a way of its
+// own for: (what, about, value).
+func (r *run) sockApp(args []goja.Value) (task, error) {
+	what, about, v := arg(args, 0).String(), arg(args, 1), arg(args, 2)
+	// done is a task about a message.
+	done := func(f func(m *model.Message) error) (task, error) {
+		return r.keyArg(args[1:], func(m *model.Message) (any, error) {
+			if err := r.visible(); err != nil {
+				return nil, err
+			}
+			if err := f(m); err != nil {
+				return nil, err
+			}
+			return r.message(m), nil
+		})
+	}
+	switch what {
+	case "keep":
+		on := v.ToBoolean()
+		return done(func(m *model.Message) error { r.c.Backend.KeepInChat(m, on); return nil })
+	case "option":
+		name := v.String()
+		return done(func(m *model.Message) error { r.c.Backend.AddPollOption(m, name); return nil })
+	case "vote":
+		names, err := stringList(v)
+		if err != nil {
+			return nil, err
+		}
+		return done(func(m *model.Message) error {
+			if m.Poll == nil {
+				return errors.New("that message isn't a poll")
+			}
+			var chosen []int
+			for _, n := range names {
+				i := slices.IndexFunc(m.Poll.Options, func(o model.PollOption) bool { return o.Name == n })
+				if i < 0 {
+					return fmt.Errorf("the poll has no option %q", n)
+				}
+				chosen = append(chosen, i)
+			}
+			r.c.Backend.VotePoll(m, chosen)
+			return nil
+		})
+	}
+	jid, err := jidArg([]goja.Value{about}, 0)
+	if err != nil {
+		return nil, err
+	}
+	return r.in(jid, func(chat string) (any, error) {
+		if err := r.visible(); err != nil {
+			return nil, err
+		}
+		switch what {
+		case "disappearing":
+			r.c.Backend.SetDisappearing(chat, stdtime.Duration(v.ToInteger())*stdtime.Second)
+		case "unschedule":
+			if !r.c.Backend.Unschedule(chat, v.String()) {
+				return nil, errors.New("that message isn't scheduled any more")
+			}
+		}
+		return nil, nil
+	}), nil
 }
 
 var mediaNames = map[model.Media]string{model.MediaImage: "image", model.MediaVideo: "video", model.MediaGIF: "gif",
@@ -243,38 +338,104 @@ var contentKinds = []struct {
 	{"pin", []string{"type", "time"}},
 }
 
-// sendOptions reads the options sendMessage and relayMessage take last:
-// {quoted: message}, and {messageId} too when allowID (relayMessage's).
-func (r *run) sendOptions(v goja.Value, allowID bool) (quoted *ref, messageID string, err error) {
+// options are what sendMessage and relayMessage take last.
+type options struct {
+	quoted *ref
+	at     stdtime.Time // sendMessage's: when WhatsApp is to post it
+	// relayMessage's.
+	id      string
+	nodes   []model.Node
+	to      []string
+	expires uint32
+}
+
+// sendOptions reads them: {quoted}, and what else relayMessage takes
+// (relay), or sendMessage.
+func (r *run) sendOptions(v goja.Value, relay bool) (out options, err error) {
 	if none(v) {
-		return nil, "", nil
+		return out, nil
 	}
 	o, ok := v.(*goja.Object)
 	if !ok {
-		return nil, "", errors.New("the options are an object, as { quoted: message }")
+		return out, errors.New("the options are an object, as { quoted: message }")
 	}
-	keys := []string{"quoted"}
-	if allowID {
-		keys = append(keys, "messageId")
+	keys := []string{"quoted", "scheduledTimestamp"}
+	if relay {
+		keys = []string{"quoted", "messageId", "additionalNodes", "statusJidList", "ephemeralExpiration"}
 	}
 	if err = r.only(o, "options", keys...); err != nil {
-		return nil, "", err
+		return out, err
 	}
 	if q := o.Get("quoted"); !none(q) {
 		k, err := refOf(q)
 		if err != nil {
-			return nil, "", fmt.Errorf("quoted: %w", err)
+			return out, fmt.Errorf("quoted: %w", err)
 		}
-		quoted = &k
+		out.quoted = &k
 	}
-	if allowID {
-		if id := o.Get("messageId"); !none(id) {
-			if messageID, err = messageIDOf(id); err != nil {
-				return nil, "", err
-			}
+	if at := o.Get("scheduledTimestamp"); !relay && !none(at) {
+		out.at = stdtime.UnixMilli(at.ToInteger())
+	}
+	if !relay {
+		return out, nil
+	}
+	if id := o.Get("messageId"); !none(id) {
+		if out.id, err = messageIDOf(id); err != nil {
+			return out, err
 		}
 	}
-	return quoted, messageID, nil
+	if out.to, err = stringList(o.Get("statusJidList")); err != nil {
+		return out, fmt.Errorf("statusJidList: %w", err)
+	}
+	if e := o.Get("ephemeralExpiration"); !none(e) {
+		out.expires = uint32(max(e.ToInteger(), 0))
+	}
+	ns, err := items(o.Get("additionalNodes"))
+	if err != nil {
+		return out, fmt.Errorf("additionalNodes: %w", err)
+	}
+	for _, n := range ns {
+		x, err := (&plain{max: maxSize}).value(n.Export(), 0)
+		if err != nil {
+			return out, fmt.Errorf("additionalNodes: %w", err)
+		}
+		node, err := nodeOf(x)
+		if err != nil {
+			return out, fmt.Errorf("additionalNodes: %w", err)
+		}
+		out.nodes = append(out.nodes, node)
+	}
+	return out, nil
+}
+
+// nodeOf reads a stanza's node: { tag, attrs, content }.
+func nodeOf(v any) (model.Node, error) {
+	m, _ := v.(map[string]any)
+	n := model.Node{Attrs: map[string]string{}}
+	if n.Tag, _ = m["tag"].(string); n.Tag == "" {
+		return n, errors.New("a node is { tag, attrs, content }")
+	}
+	as, _ := m["attrs"].(map[string]any)
+	for k, x := range as {
+		if x != nil {
+			n.Attrs[k] = fmt.Sprint(x)
+		}
+	}
+	l, ok := m["content"].([]any)
+	if !ok {
+		n.Content = m["content"]
+		return n, nil
+	}
+	kids := []model.Node{}
+	for _, x := range l {
+		k, err := nodeOf(x)
+		if err != nil {
+			return n, err
+		}
+		kids = append(kids, k)
+	}
+	n.Content = kids
+	return n, nil
 }
 
 // only is only for a command. A bot may be Baileys code that gives options
@@ -327,7 +488,7 @@ func (r *run) sockSend(args []goja.Value) (task, error) {
 	if !ok {
 		return nil, errors.New(`give the content as an object, as { text: "..." }`)
 	}
-	quoted, _, err := r.sendOptions(arg(args, 2), false)
+	o, err := r.sendOptions(arg(args, 2), false)
 	if err != nil {
 		return nil, err
 	}
@@ -353,7 +514,7 @@ func (r *run) sockSend(args []goja.Value) (task, error) {
 		// The one the backend has no method for.
 		msg := r.vm.NewObject()
 		_ = msg.Set("locationMessage", v)
-		return r.relay(jid, msg, quoted, "")
+		return r.relay(jid, msg, options{quoted: o.quoted})
 	}
 	mentions, err := stringList(c.Get("mentions"))
 	if err != nil {
@@ -367,26 +528,21 @@ func (r *run) sockSend(args []goja.Value) (task, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(text) > 65536 {
+	if len(text) > maxText {
 		return nil, errors.New("the text is too long")
 	}
-	s := sending{kind: kind, text: text, mentions: mentions, viewOnce: flag(c, "viewOnce"), quoted: quoted}
-	var src *mediaSource
-	if r.bot != nil {
-		if src, err = r.bot.media(&s, v, c); err != nil {
-			return nil, fmt.Errorf("%s: %w", kind, err)
-		}
+	s := sending{kind: kind, text: text, mentions: mentions, viewOnce: flag(c, "viewOnce"), quoted: o.quoted, at: o.at}
+	src, err := r.media(&s, v, c)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", kind, err)
 	}
 	if src == nil {
 		if err := s.read(v, c); err != nil {
 			return nil, fmt.Errorf("%s: %w", kind, err)
 		}
 	}
-	if err := r.countSend(); err != nil {
-		return nil, err
-	}
 	if src != nil {
-		return r.bot.sendMedia(jid, &s, src), nil
+		return r.sendMedia(jid, &s, src), nil
 	}
 	return r.in(jid, func(chat string) (any, error) { return r.sendKind(chat, &s) }), nil
 }
@@ -397,6 +553,7 @@ type sending struct {
 	mentions   []string
 	viewOnce   bool
 	quoted     *ref
+	at         stdtime.Time // scheduled for then, zero for now
 
 	file   model.Attachment // a file's
 	target ref              // the message of sticker, react, delete, edit, forward and pin
@@ -498,6 +655,9 @@ func (r *run) sendKind(chat string, s *sending) (any, error) {
 	if d.Reply, err = r.reply(s.quoted); err != nil {
 		return nil, err
 	}
+	if !s.at.IsZero() {
+		return r.schedule(chat, s, d)
+	}
 	sent := func(m *model.Message) (any, error) {
 		if m == nil {
 			return nil, errors.New("the message wasn't sent")
@@ -551,6 +711,49 @@ func (r *run) sendKind(chat string, s *sending) (any, error) {
 	}
 	return r.message(m), nil
 }
+
+// schedule has WhatsApp post s at its time. The message gets its ID as it
+// goes out, so what names it comes once it's on the backend's list.
+func (r *run) schedule(chat string, s *sending, d model.Draft) (any, error) {
+	b := r.c.Backend
+	had := map[string]bool{}
+	for _, x := range b.Scheduled(chat) {
+		had[x.ID] = true
+	}
+	switch s.kind {
+	case "text":
+		if err := b.Schedule(chat, d, s.text, s.at); err != nil {
+			return nil, err
+		}
+	case "image", "video":
+		if err := b.ScheduleFile(chat, s.file, d, s.text, s.at); err != nil {
+			return nil, err
+		}
+	default:
+		return nil, errors.New("only a text, a photo or a video can be scheduled")
+	}
+	return later(func(answer func(any, error)) {
+		tries := 0
+		var look func()
+		look = func() {
+			for _, x := range b.Scheduled(chat) {
+				if !had[x.ID] {
+					answer(fields{"key", fields{"remoteJid", chat, "id", x.ID, "fromMe", true}, "scheduledFor", x.At.Unix()}, nil)
+					return
+				}
+			}
+			if tries++; tries > 120 {
+				answer(nil, errors.New("WhatsApp didn't take the message"))
+				return
+			}
+			stdtime.AfterFunc(500*stdtime.Millisecond, func() { r.ask(look) })
+		}
+		look()
+	}), nil
+}
+
+// later is what a task gives when its answer isn't there yet.
+type later func(answer func(any, error))
 
 // delete takes a message back for everyone, or, when the key names a group
 // status (kept with the statuses, not among chat messages) rather than a
@@ -647,15 +850,15 @@ func (r *run) sockRelay(args []goja.Value) (task, error) {
 	if !ok {
 		return nil, errors.New("give the message as an object")
 	}
-	quoted, messageID, err := r.sendOptions(arg(args, 2), true)
+	o, err := r.sendOptions(arg(args, 2), true)
 	if err != nil {
 		return nil, err
 	}
-	return r.relay(jid, msg, quoted, messageID)
+	return r.relay(jid, msg, o)
 }
 
-func (r *run) relay(jid string, msg *goja.Object, quoted *ref, messageID string) (task, error) {
-	v, err := new(plain).value(msg.Export(), 0)
+func (r *run) relay(jid string, msg *goja.Object, o options) (task, error) {
+	v, err := (&plain{max: maxSize}).value(msg.Export(), 0)
 	if err != nil {
 		return nil, err
 	}
@@ -663,15 +866,12 @@ func (r *run) relay(jid string, msg *goja.Object, quoted *ref, messageID string)
 	if err != nil {
 		return nil, err
 	}
-	if err := r.countSend(); err != nil {
-		return nil, err
-	}
-	return r.in(jid, func(chat string) (any, error) {
-		reply, err := r.reply(quoted)
+	send := func(chat string) (any, error) {
+		reply, err := r.reply(o.quoted)
 		if err != nil {
 			return nil, err
 		}
-		m, shown, err := r.c.Backend.SendPayload(chat, string(body), messageID, reply)
+		m, shown, err := r.c.Backend.SendPayload(chat, string(body), model.PayloadOptions{ID: o.id, Reply: reply, Nodes: o.nodes, To: o.to, Expires: o.expires})
 		if err != nil {
 			return nil, err
 		}
@@ -679,7 +879,11 @@ func (r *run) relay(jid string, msg *goja.Object, quoted *ref, messageID string)
 			r.c.Sent(m)
 		}
 		return r.message(m), nil
-	}), nil
+	}
+	if jid == model.StatusChat { // not a chat, but it's sent to
+		return now(func() (any, error) { return send(jid) }), nil
+	}
+	return r.in(jid, send), nil
 }
 
 // keyArg is an argument that names a message.
@@ -697,10 +901,14 @@ func (r *run) keyArg(args []goja.Value, f func(m *model.Message) (any, error)) (
 	}), nil
 }
 
-// sockPayload is getMessage(message): its protobuf as an object.
+// sockPayload is getMessage(message): its protobuf as an object. A command's
+// is as JSON has it, and a bot's as Baileys' has.
 func (r *run) sockPayload(args []goja.Value) (task, error) {
 	return r.keyArg(args, func(m *model.Message) (any, error) {
 		s, err := r.c.Backend.MessagePayload(m.ChatID, m.ID)
+		if r.bot != nil && err == nil {
+			return protojs.Message(s)
+		}
 		return jsonText(s), err
 	})
 }
@@ -714,9 +922,10 @@ func (r *run) sockMessages(args []goja.Value) (task, error) {
 	if v := arg(args, 1); !none(v) {
 		limit = v.ToInteger()
 	}
-	if limit < 1 || limit > 500 {
-		return nil, errors.New("limit is 1 to 500")
+	if limit < 1 {
+		return nil, errors.New("limit is 1 or more")
 	}
+	limit = min(limit, math.MaxInt32)
 	return r.in(jid, func(chat string) (any, error) {
 		vs := []any{}
 		for _, m := range r.c.Backend.Messages(chat, int(limit)) {
@@ -806,9 +1015,6 @@ func (r *run) sockPhones(args []goja.Value) (task, error) {
 		}
 		phones = append(phones, s)
 	}
-	if len(phones) > 50 {
-		return nil, errors.New("over 50 numbers at once")
-	}
 	return func(answer func(any, error)) {
 		found := []any{}
 		var next func()
@@ -827,7 +1033,10 @@ func (r *run) sockPhones(args []goja.Value) (task, error) {
 				}
 				f := fields{"jid", nil, "exists", false, "name", ""}
 				if e.ID != "" {
-					f = fields{"jid", e.ID, "exists", true, "name", e.Name}
+					f = fields{"jid", e.ID, "exists", true, "name", e.Name, "phone", phones[len(found)] + "@s.whatsapp.net"}
+					if strings.HasSuffix(e.ID, "@lid") {
+						f = append(f, "lid", e.ID)
+					}
 				}
 				found = append(found, f)
 				next()
@@ -845,9 +1054,19 @@ func (r *run) sockRead(args []goja.Value) (task, error) {
 		return nil, err
 	}
 	var jids []string
+	var statuses []ref // by who posted them
 	for _, v := range vs {
 		if k, err := refOf(v); err == nil {
-			jids = append(jids, k.chat)
+			if k.chat != model.StatusChat {
+				jids = append(jids, k.chat)
+			} else if o := v.(*goja.Object); true {
+				if x, ok := o.Get("key").(*goja.Object); ok {
+					o = x
+				}
+				if who := o.Get("participant"); !none(who) {
+					statuses = append(statuses, ref{who.String(), k.id})
+				}
+			}
 			continue
 		}
 		jid, err := jidArg([]goja.Value{v}, 0)
@@ -867,7 +1086,12 @@ func (r *run) sockRead(args []goja.Value) (task, error) {
 				chats = append(chats, id)
 			}
 		}
-		r.c.Backend.MarkRead(chats)
+		for _, s := range statuses {
+			r.c.Backend.ViewStatus(r.c.Backend.ChatID(s.chat), s.id)
+		}
+		if len(chats) > 0 || len(statuses) == 0 {
+			r.c.Backend.MarkRead(chats)
+		}
 		return nil, nil
 	}), nil
 }
@@ -884,7 +1108,7 @@ func (r *run) sockChatModify(args []goja.Value) (task, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := only(c, "chatModify", "archive", "pin", "markRead", "mute", "star", "lastMessages"); err != nil {
+	if err := only(c, "chatModify", "archive", "pin", "markRead", "mute", "star", "delete", "clear", "keepStarred", "deleteForMe", "lastMessages"); err != nil {
 		return nil, err
 	}
 	b := r.c.Backend
@@ -908,14 +1132,39 @@ func (r *run) sockChatModify(args []goja.Value) (task, error) {
 					b.SetUnread(chat, true)
 				}
 			})
+		case "delete":
+			if on {
+				add(b.DeleteChat)
+			}
+		case "clear":
+			keep := flag(c, "keepStarred")
+			if on || !none(v) {
+				add(func(chat string) { b.ClearChat(chat, keep) })
+			}
+		case "deleteForMe":
+			k, err := refOf(v)
+			if err != nil {
+				return nil, fmt.Errorf("deleteForMe: %w", err)
+			}
+			todo = append(todo, func(string) error {
+				m, err := r.find(k)
+				if err == nil {
+					b.Delete(m, false)
+				}
+				return err
+			})
 		case "mute":
+			// For how long, or, as Baileys has it now, until when; -1 is
+			// for good.
 			ms := int64(0)
 			if !none(v) {
-				if ms, ok = v.Export().(int64); !ok || ms < 0 || ms > 1e12 {
-					return nil, errors.New("mute is in milliseconds, or null")
+				if ms = v.ToInteger(); ms > 1e12 {
+					ms = max(ms-r.c.Now.UnixMilli(), 1)
+				} else if ms < -1 {
+					return nil, errors.New("mute is in milliseconds, -1 for good, or null")
 				}
 			}
-			add(func(chat string) { b.SetMuted(chat, ms > 0, stdtime.Duration(ms)*stdtime.Millisecond) })
+			add(func(chat string) { b.SetMuted(chat, ms != 0, stdtime.Duration(max(ms, 0))*stdtime.Millisecond) })
 		case "star":
 			o, ok := v.(*goja.Object)
 			if !ok {
@@ -1024,9 +1273,14 @@ func (r *run) sockGroup(args []goja.Value) (task, error) {
 			case !info.IsGroup:
 				answer(nil, fmt.Errorf("%q isn't a group", jid))
 			default:
-				answer(fields{"id", chat, "subject", info.Name, "desc", info.About, "announce", info.Announce,
+				f := fields{"id", chat, "subject", info.Name, "desc", info.About, "announce", info.Announce,
 					"restrict", info.Locked, "creation", info.Created.Unix(), "size", len(info.Members),
-					"participants", r.members(info.Members)}, nil)
+					"joinApprovalMode", info.Approval, "memberAddMode", !info.AdminsAdd, "ephemeralDuration", info.Disappearing,
+					"participants", r.members(info.Members)}
+				if i := slices.IndexFunc(info.Members, func(m model.Member) bool { return m.SuperAdmin }); i >= 0 {
+					f = append(f, "owner", info.Members[i].ID)
+				}
+				answer(f, nil)
 			}
 		}
 		try()
@@ -1082,12 +1336,12 @@ func (r *run) sockGroupSetting(args []goja.Value) (task, error) {
 // they nest, and how much they hold, as one can be in them many times.
 const (
 	maxDepth = 64
-	maxSize  = model.MaxSnippetBytes
+	maxSize  = 8 << 20
 )
 
 // plain copies an exported value as JSON can hold it. Bytes (a Uint8Array)
 // become base64, as protobuf's JSON has them.
-type plain struct{ size int }
+type plain struct{ size, max int }
 
 func (t *plain) value(v any, depth int) (any, error) {
 	t.size++
@@ -1097,15 +1351,20 @@ func (t *plain) value(v any, depth int) (any, error) {
 	case []byte:
 		t.size += len(v)
 	}
-	if depth > maxDepth || t.size > maxSize {
+	if depth > maxDepth || t.size > t.max {
 		return nil, errors.New("the message is too big")
 	}
 	switch v := v.(type) {
 	case nil, bool, string, int64, float64, []byte, *big.Int:
 		return v, nil
+	case stdtime.Time:
+		return v.Unix(), nil
 	case goja.ArrayBuffer:
 		return t.value(v.Bytes(), depth)
 	case map[string]any:
+		if x, ok := unlong(v); ok {
+			return x, nil
+		}
 		m := make(map[string]any, len(v))
 		for k, x := range v {
 			g, err := t.value(x, depth+1)
@@ -1117,17 +1376,45 @@ func (t *plain) value(v any, depth int) (any, error) {
 		}
 		return m, nil
 	case []any:
-		l := make([]any, len(v))
-		for i, x := range v {
+		l := make([]any, 0, len(v))
+		for _, x := range v {
+			if x == nil && t.max == maxSize {
+				continue // a message's lists have no holes, as [m.key.participant] may
+			}
 			g, err := t.value(x, depth+1)
 			if err != nil {
 				return nil, err
 			}
-			l[i] = g
+			l = append(l, g)
 		}
 		return l, nil
 	case *goja.Promise:
 		return nil, errors.New("a message can't hold a promise (put await before it)")
 	}
 	return nil, errors.New("a message can't hold that")
+}
+
+// unlong reads the two objects JavaScript has for values: a 64-bit number of
+// protobuf.js' (low and high), and what JSON made of a Buffer.
+func unlong(m map[string]any) (any, bool) {
+	low, ok1 := m["low"].(int64)
+	high, ok2 := m["high"].(int64)
+	if ok1 && ok2 && len(m) <= 3 {
+		return high<<32 | low&0xffffffff, true
+	}
+	if m["type"] != "Buffer" || len(m) != 2 {
+		return nil, false
+	}
+	switch d := m["data"].(type) {
+	case string: // base64, as a message's JSON has bytes
+		return d, true
+	case []any:
+		b := make([]byte, len(d))
+		for i, x := range d {
+			n, _ := x.(int64)
+			b[i] = byte(n)
+		}
+		return b, true
+	}
+	return nil, false
 }

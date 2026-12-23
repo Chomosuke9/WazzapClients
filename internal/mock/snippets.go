@@ -1,6 +1,7 @@
 package mock
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -208,26 +209,37 @@ func payloadText(body string) (string, error) {
 	return m.Conversation, nil
 }
 
-func (b *Backend) SendPayload(chat, payload, messageID string, reply *model.Message) (*model.Message, bool, error) {
+func (b *Backend) SendPayload(chat, payload string, o model.PayloadOptions) (*model.Message, bool, error) {
 	text, err := payloadText(payload)
 	if err != nil {
 		return nil, false, err
 	}
 	if strings.Contains(payload, `"albumMessage"`) { // has no bubble
-		id := messageID
+		id := o.ID
 		if id == "" {
 			id = "album"
 		}
 		return &model.Message{ID: id, ChatID: chat, FromMe: true, Time: b.now()}, false, nil
 	}
-	m := b.Send(chat, model.Draft{Text: text, Reply: reply})
-	if m != nil && messageID != "" {
-		m.ID = messageID
+	m := b.Send(chat, model.Draft{Text: text, Reply: o.Reply})
+	if m != nil && o.ID != "" {
+		m.ID = o.ID
 	}
 	return m, true, nil
 }
 
 func (b *Backend) ChatID(id string) string { return id }
+
+// ScriptCall implements model.Backend: the demo has no WhatsApp to ask.
+func (b *Backend) ScriptCall(_ context.Context, name string, _ []any) (any, error) {
+	if name == "listen" {
+		return nil, nil
+	}
+	return nil, errors.New("The demo isn't connected to WhatsApp.")
+}
+
+// AltID implements model.Backend.
+func (b *Backend) AltID(string) string { return "" }
 
 // messageJSON writes a demo message the way the protocol's JSON would
 // carry it; demo messages have no real payload.

@@ -30,10 +30,7 @@ const (
 	// that came while the app was closed are history.
 	fresh = 5 * time.Minute
 	// echo is how old one of yours may be, sent from another device.
-	echo = time.Minute
-	// maxRuns is how often a rule may run in a chat within a minute: two
-	// bots answering each other would go on for good.
-	maxRuns = 10
+	echo    = time.Minute
 	maxLog  = 300
 	maxSeen = 2000
 	// keepTemp is how long the files a script made to send stay.
@@ -63,8 +60,7 @@ type live struct {
 	state  State
 	runs   int // since the app started
 	last   time.Time
-	rest   map[string]time.Time   // when a rule last ran in a chat
-	recent map[string][]time.Time // its runs there within the last minute
+	rest   map[string]time.Time // when a rule last ran in a chat
 }
 
 // Backend is a model.Backend with the bots of its account.
@@ -80,9 +76,9 @@ type Backend struct {
 	online  bool
 	meID    string
 	chats   map[string]*model.Chat
-	seen    map[string]bool // messages dispatched, or sent by a bot
-	steps   map[*usercmd.Bot]bool
-	flows   flows // flowrun.go
+	seen    map[string]bool       // messages dispatched, or sent by a bot
+	steps   map[*usercmd.Bot]step // the code of rules and flows, running
+	flows   flows                 // flowrun.go
 	groups  map[string]func(model.GroupEvent)
 	phones  map[string][]func(model.PhoneEvent)
 	seq     int
@@ -95,13 +91,20 @@ type Backend struct {
 	logs map[string][]Line
 }
 
+// step is a rule's or a flow's code that runs: whose it is, and what to
+// forget when it's stopped, nil for nothing.
+type step struct {
+	bot  string
+	drop func()
+}
+
 // Media is how a file goes out, by its name.
 var Media = func(path string) model.Media { return model.MediaDocument }
 
 // Wrap returns a with the account's bots. dir is where bots keep files.
 func Wrap(a *auto.Backend, dir string, now func() time.Time) *Backend {
 	b := &Backend{Backend: a, now: now, dir: dir, live: map[string]*live{}, chats: map[string]*model.Chat{}, seen: map[string]bool{},
-		steps: map[*usercmd.Bot]bool{}, groups: map[string]func(model.GroupEvent){}, phones: map[string][]func(model.PhoneEvent){}, logs: map[string][]Line{}}
+		steps: map[*usercmd.Bot]step{}, groups: map[string]func(model.GroupEvent){}, phones: map[string][]func(model.PhoneEvent){}, logs: map[string][]Line{}}
 	_ = json.Unmarshal([]byte(a.Pref(PrefBots)), &b.bots)
 	b.bots = slices.DeleteFunc(b.bots, func(x *Bot) bool { return x == nil || x.ID == "" })
 	b.on = a.Pref(PrefOn) == "on"
@@ -301,11 +304,23 @@ func (b *Backend) post(f func()) {
 	b.wake()
 }
 
-// stop ends a bot's script, if it has one.
+// stop ends a bot's script, if it has one, and the code its rule or flow
+// is running.
 func (b *Backend) stop(id string) {
-	if l := b.live[id]; l != nil && l.script != nil {
-		l.script.Stop()
-		l.script = nil
+	for run, s := range b.steps {
+		if s.bot == id {
+			run.Stop()
+			delete(b.steps, run)
+			if s.drop != nil {
+				s.drop()
+			}
+		}
+	}
+	if l := b.live[id]; l != nil {
+		if l.script != nil {
+			l.script.Stop()
+			l.script = nil
+		}
 	}
 }
 
@@ -314,7 +329,7 @@ func (b *Backend) run(x *Bot) {
 	b.stop(x.ID)
 	l := b.live[x.ID]
 	if l == nil {
-		l = &live{rest: map[string]time.Time{}, recent: map[string][]time.Time{}}
+		l = &live{rest: map[string]time.Time{}}
 		b.live[x.ID] = l
 	}
 	l.state = Off
@@ -471,8 +486,19 @@ func (b *Backend) hear(ev model.Event) bool {
 	case model.TypingEvent:
 		b.scripts(func(s *usercmd.Bot) { s.Typing(e) })
 	case model.ReactionNoticeEvent:
-		b.scripts(func(s *usercmd.Bot) { s.Reaction(e) })
 		b.reacted(e)
+	case model.ScriptEvent:
+		var v any // made for the first that wants it
+		b.scripts(func(s *usercmd.Bot) {
+			if !s.Wants(e.Name) {
+				return
+			}
+			if v == nil {
+				v = e.Value()
+			}
+			s.Event(e.Name, v)
+		})
+		return false
 	case model.MessageEvent:
 		m := e.Msg
 		switch {
@@ -499,7 +525,7 @@ func (b *Backend) scripts(f func(*usercmd.Bot)) {
 // arrived gives the bots a message that just came, or that you sent.
 func (b *Backend) arrived(m *model.Message) {
 	switch m.Kind {
-	case model.KindSystem, model.KindWaiting, model.KindDeleted, model.KindUnsupported:
+	case model.KindSystem, model.KindWaiting, model.KindDeleted:
 		return
 	}
 	if !b.see(m.ID) {
@@ -511,7 +537,7 @@ func (b *Backend) arrived(m *model.Message) {
 		typ = "append" // as Baileys' for what came while offline
 	}
 	b.scripts(func(s *usercmd.Bot) { s.Messages("messages.upsert", typ, m) })
-	if late || strings.HasSuffix(m.ChatID, "@newsletter") || strings.HasSuffix(m.ChatID, "@broadcast") || b.Backend.Ghost() {
+	if late || m.Kind == model.KindUnsupported || strings.HasSuffix(m.ChatID, "@newsletter") || strings.HasSuffix(m.ChatID, "@broadcast") || b.Backend.Ghost() {
 		return
 	}
 	if b.answered(m) {
@@ -542,7 +568,7 @@ func (b *Backend) try(x *Bot, m *model.Message) {
 		return
 	}
 	hit := x.Rule.Matches(usercmd.PlainText(m))
-	if hit == nil || !b.mayRun(x.ID, m.ChatID, x.Rule.Cooldown, maxRuns) {
+	if hit == nil || !b.mayRun(x.ID, m.ChatID, x.Rule.Cooldown) {
 		return
 	}
 	b.say(x.ID, "Ran for “"+cut(usercmd.PlainText(m))+"” in "+name, false)
@@ -551,9 +577,9 @@ func (b *Backend) try(x *Bot, m *model.Message) {
 }
 
 // mayRun reports whether a rule or a flow may run in a chat now, and counts
-// it: it rests there for cooldown seconds, and runs most times a minute at
-// most.
-func (b *Backend) mayRun(id, chat string, cooldown, most int) bool {
+// it: it rests there for cooldown seconds, which its user chose. Nothing else
+// holds it back.
+func (b *Backend) mayRun(id, chat string, cooldown int) bool {
 	l := b.live[id]
 	if l == nil || l.state != Running {
 		return false
@@ -562,16 +588,6 @@ func (b *Backend) mayRun(id, chat string, cooldown, most int) bool {
 	if at, ok := l.rest[chat]; ok && now.Sub(at) < time.Duration(cooldown)*time.Second {
 		return false
 	}
-	recent := slices.DeleteFunc(l.recent[chat], func(t time.Time) bool { return now.Sub(t) >= time.Minute })
-	if len(recent) >= most {
-		l.recent[chat] = recent
-		if len(recent) == most { // said once
-			l.recent[chat] = append(recent, now)
-			b.say(id, "It ran "+strconv.Itoa(most)+" times within a minute in a chat, so it takes a break there.", true)
-		}
-		return false
-	}
-	l.recent[chat] = append(recent, now)
 	l.rest[chat] = now
 	l.runs++
 	l.last = now
@@ -674,17 +690,17 @@ func (f *flow) code(s Step) bool {
 	}
 	o.Source, o.Given, o.Args = s.Text, f.m, f.hit.Args
 	var run *usercmd.Bot
-	step := f.i
+	at := f.i
 	o.Ended = func(err error) {
 		delete(b.steps, run)
 		if err != nil {
-			b.say(f.id, "Step "+strconv.Itoa(step)+": "+err.Error(), true)
+			b.say(f.id, "Step "+strconv.Itoa(at)+": "+err.Error(), true)
 			return // what follows may need what it did
 		}
 		f.next()
 	}
 	run = usercmd.StartBot(o)
-	b.steps[run] = true
+	b.steps[run] = step{bot: f.id}
 	return true
 }
 

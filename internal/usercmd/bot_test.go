@@ -16,6 +16,7 @@ import (
 
 	"github.com/chomosuke9/wazzapclients/internal/command"
 	"github.com/chomosuke9/wazzapclients/internal/model"
+	"github.com/chomosuke9/wazzapclients/internal/protojs"
 )
 
 // botHost runs work on goroutines, and what it gives on the test's.
@@ -286,7 +287,7 @@ func TestCheckBot(t *testing.T) {
 func TestCamel(t *testing.T) {
 	for s, want := range map[string]string{"mentionedJID": "mentionedJid", "URL": "url", "fileSHA256": "fileSha256", "JPEGThumbnail": "jpegThumbnail", "PTT": "ptt",
 		"extendedTextMessage": "extendedTextMessage", "stanzaID": "stanzaId"} {
-		if got := camel(s); got != want {
+		if got := protojs.Spelled(s); got != want {
 			t.Errorf("%s: %s, want %s", s, got, want)
 		}
 	}

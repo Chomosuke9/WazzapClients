@@ -2,43 +2,40 @@ package usercmd
 
 import (
 	"context"
-	_ "embed"
 	"errors"
 	"fmt"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	stdtime "time"
-	"unicode"
 
 	"github.com/dop251/goja"
 	"github.com/dop251/goja/parser"
 
 	"github.com/chomosuke9/wazzapclients/internal/command"
 	"github.com/chomosuke9/wazzapclients/internal/model"
+	"github.com/chomosuke9/wazzapclients/internal/protojs"
 )
 
 // A bot (package bot, docs/bots.md) is a script that goes on: it hears what
 // arrives, as Baileys' sock.ev tells it, and answers. It runs on the same
 // engine as a command and has the same sock, without a command's limits,
-// and with what Node has (free.go, node/prelude.js): files, the network,
+// and with what Node has (free.go, node/node.js): files, the network,
 // other programs and require. Whoever adds one is told it can do anything.
 
 const (
 	// MaxBotSource is the size of a bot's file.
 	MaxBotSource = 4 << 20
-	// botBusy is how long a bot may go on without waiting for anything: it
-	// has no other limit, but a loop without end would take a core for good.
+	// botBusy is how long a bot goes on without waiting for anything until
+	// its log says so: a loop without end takes a core until it's turned off.
 	botBusy = stdtime.Minute
 	// maxPending is how many events may wait for a bot that is busy.
 	maxPending = 10_000
 	// maxKnown is how many messages a bot is remembered to have been given.
 	maxKnown = 2000
 )
-
-//go:embed node/prelude.js
-var prelude string
 
 // BotOptions are what a bot runs with. Its functions are called on the UI
 // goroutine, but for Log.
@@ -73,15 +70,17 @@ type Bot struct {
 	o BotOptions
 	r *run
 
+	queue inbox // for the script's goroutine
+
 	mu     sync.Mutex
-	queue  []func() // for the script's goroutine
-	full   bool     // events were dropped
+	full   bool // events were dropped
 	wants  map[string]bool
-	signal chan struct{}
-	emit   goja.Callable // the prelude's
-	loaded bool          // the file ran as far as it goes without waiting
-	begun  bool          // the file's top level is done
-	exited bool          // it called process.exit
+	emit   goja.Callable     // node/bot.js's
+	phones atomic.Bool       // it made a socket, which names people by phone
+	alts   map[string]string // the phone numbers' jids known, for jids
+	loaded bool              // the file ran as far as it goes without waiting
+	begun  bool              // the file's top level is done
+	exited bool              // it called process.exit
 	failed error
 
 	value string // what a step's code returned, when given
@@ -123,7 +122,7 @@ var trials = map[string]bool{"sock.sendMessage": true, "sock.relayMessage": true
 
 // StartBot starts a bot, from the UI goroutine.
 func StartBot(o BotOptions) *Bot {
-	b := &Bot{o: o, wants: map[string]bool{}, signal: make(chan struct{}, 1)}
+	b := &Bot{o: o, wants: map[string]bool{}, queue: newInbox()}
 	r := &run{c: o.Context, bot: b, people: map[string]string{}, known: map[ref]*model.Message{},
 		reqs: make(chan func(), 64), timers: make(chan func()), timeouts: map[int64]*stdtime.Timer{},
 		done: make(chan error, 1), ended: make(chan struct{})}
@@ -131,7 +130,6 @@ func StartBot(o BotOptions) *Bot {
 	r.ctx, r.cancel = context.WithCancel(context.Background())
 	var given fields
 	if o.Given != nil {
-		r.ctx, r.cancel = context.WithTimeout(context.Background(), runTime)
 		given = b.message(o.Given)
 	}
 	// Read here, on the UI goroutine.
@@ -158,7 +156,7 @@ func (b *Bot) Stop() {
 func (b *Bot) Wants(event string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return !b.loaded || b.wants[event]
+	return !b.loaded || b.wants[event] || b.wants["*"]
 }
 
 // Messages gives the bot messages: Baileys' messages.upsert, of type
@@ -171,6 +169,12 @@ func (b *Bot) Messages(event, typ string, ms ...*model.Message) {
 	for _, m := range ms {
 		f := b.message(m)
 		if event == "messages.update" {
+			switch gone := m.Kind == model.KindDeleted || !m.Revoked.IsZero(); {
+			case gone: // Baileys': a stub that says so
+				f = append(f, "message", nil, "messageStubType", 1)
+			case !m.Edited.IsZero():
+				f = append(f, "message", fields{"editedMessage", fields{"message", fields{"extendedTextMessage", fields{"text", PlainText(m)}}}})
+			}
 			f = fields{"key", f[1], "update", f}
 		}
 		list = append(list, f)
@@ -206,18 +210,55 @@ func (b *Bot) Typing(e model.TypingEvent) {
 	b.event("presence.update", fields{"id", e.ChatID, "presences", fields{who, fields{"lastKnownPresence", state}}})
 }
 
-// Reaction tells the bot of a reaction to a message of yours.
-func (b *Bot) Reaction(e model.ReactionNoticeEvent) {
-	if e.Status || !b.Wants("messages.reaction") {
-		return
+// Event tells the bot of anything else that happened, by Baileys' name.
+func (b *Bot) Event(name string, v any) { b.event(name, v) }
+
+// jids are the phone numbers' jids of the LIDs in v, for the sockets that
+// name people by them (node/bot.js). On the UI goroutine.
+func (b *Bot) jids(v any) any {
+	if !b.phones.Load() {
+		return nil
 	}
-	b.event("messages.reaction", []any{fields{"key", fields{"remoteJid", e.ChatID, "id", e.MsgID, "fromMe", true},
-		"reaction", fields{"text", e.Emoji, "senderName", e.From, "senderTimestampMs", e.Time.UnixMilli()}}})
+	found := map[string]any{}
+	var look func(v any)
+	look = func(v any) {
+		switch v := v.(type) {
+		case string:
+			if !strings.HasSuffix(v, "@lid") {
+				return
+			}
+			alt, known := b.alts[v]
+			if !known {
+				alt = b.r.c.Backend.AltID(v)
+				if b.alts == nil || len(b.alts) > maxKnown {
+					b.alts = map[string]string{}
+				}
+				if alt != "" { // learned later, perhaps
+					b.alts[v] = alt
+				}
+			}
+			if alt != "" {
+				found[v] = alt
+			}
+		case fields:
+			for i, x := range v {
+				if s, ok := x.(string); !ok || i%2 == 1 || strings.HasSuffix(s, "@lid") {
+					look(x)
+				}
+			}
+		case []any:
+			for _, x := range v {
+				look(x)
+			}
+		}
+	}
+	look(v)
+	return found
 }
 
 func (b *Bot) event(name string, v any) {
+	drop := b.queue.len() >= maxPending
 	b.mu.Lock()
-	drop := len(b.queue) >= maxPending
 	first := drop && !b.full
 	b.full = drop
 	b.mu.Unlock()
@@ -227,25 +268,28 @@ func (b *Bot) event(name string, v any) {
 		}
 		return
 	}
+	jids := b.jids(v)
 	b.post(func() {
 		if b.emit == nil {
 			return
 		}
-		if _, err := b.emit(goja.Undefined(), b.r.vm.ToValue(name), b.r.value(v)); err != nil {
+		if _, err := b.emit(goja.Undefined(), b.r.vm.ToValue(name), b.r.value(v), b.r.value(jids)); err != nil {
 			panic(err)
 		}
 	})
 }
 
 // post has the script's goroutine run f. It never blocks.
-func (b *Bot) post(f func()) {
-	b.mu.Lock()
-	b.queue = append(b.queue, f)
-	b.mu.Unlock()
-	select {
-	case b.signal <- struct{}{}:
-	default:
-	}
+func (b *Bot) post(f func()) { b.queue.put(f) }
+
+// guard runs f, which uses the engine, and has the log say when it goes on
+// and on.
+func (b *Bot) guard(f func() error) error {
+	t := stdtime.AfterFunc(botBusy, func() {
+		b.say("It has run for a minute without waiting for anything, and goes on. Turn it off if it isn't meant to.", true)
+	})
+	defer t.Stop()
+	return b.r.guard(0, f)
 }
 
 func (b *Bot) say(line string, bad bool) { b.o.Log(line, bad) }
@@ -266,7 +310,9 @@ func (b *Bot) message(m *model.Message) fields {
 	var payload any
 	if m.Kind != model.KindViewOnce {
 		if s, err := r.c.Backend.MessagePayload(m.ChatID, m.ID); err == nil {
-			payload = spelled(s)
+			if v, err := protojs.Message(s); err == nil {
+				payload = v
+			}
 		}
 	}
 	name, group := "", strings.HasSuffix(m.ChatID, "@g.us")
@@ -355,7 +401,7 @@ func (b *Bot) script(user any, given fields) (err error) {
 		}
 	}()
 	r.globals()
-	if err := r.guard(botBusy, func() error { return b.begin(user, given, file) }); err != nil && !b.exited {
+	if err := b.guard(func() error { return b.begin(user, given, file) }); err != nil && !b.exited {
 		return err
 	}
 	b.mu.Lock()
@@ -369,9 +415,9 @@ func (b *Bot) script(user any, given fields) (err error) {
 			return b.failed
 		}
 		if r.ctx.Err() != nil {
-			return b.stopped()
+			return errStopped
 		}
-		if b.o.Given != nil && r.waiting == 0 && len(r.timeouts) == 0 && !b.pending() {
+		if b.o.Given != nil && r.waiting == 0 && len(r.timeouts) == 0 && b.queue.len() == 0 {
 			if !b.begun {
 				return errors.New("It waits for something that never comes.")
 			}
@@ -379,23 +425,21 @@ func (b *Bot) script(user any, given fields) (err error) {
 		}
 		var fs []func()
 		select {
-		case <-b.signal:
-			b.mu.Lock()
-			fs, b.queue = b.queue, nil
-			b.mu.Unlock()
+		case <-b.queue.signal:
+			fs = b.queue.take()
 		case f := <-r.timers:
 			fs = []func(){f}
 		case <-r.ctx.Done():
-			return b.stopped()
+			return errStopped
 		}
 		for _, f := range fs {
 			if b.exited {
 				return nil
 			}
 			if r.ctx.Err() != nil {
-				return b.stopped()
+				return errStopped
 			}
-			if err := r.guard(botBusy, func() error { f(); return nil }); err != nil && !b.exited && !errors.Is(err, errStopped) {
+			if err := b.guard(func() error { f(); return nil }); err != nil && !b.exited && !errors.Is(err, errStopped) {
 				b.say(err.Error(), true) // and it goes on
 			}
 			if b.exited {
@@ -410,20 +454,6 @@ func (b *Bot) script(user any, given fields) (err error) {
 			}
 		}
 	}
-}
-
-// stopped is why the script was stopped: a rule's code may take too long.
-func (b *Bot) stopped() error {
-	if errors.Is(b.r.ctx.Err(), context.DeadlineExceeded) {
-		return errors.New("It took too long.")
-	}
-	return errStopped
-}
-
-func (b *Bot) pending() bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return len(b.queue) > 0
 }
 
 // begin runs the prelude, then the bot's file.
@@ -562,34 +592,4 @@ func CheckBot(src string) error {
 		return errors.New((&engine{file: fileName, lines: lineRe}).explain(err))
 	}
 	return nil
-}
-
-// keyRe finds the keys of a payload's JSON, which protojson writes one to a
-// line.
-var keyRe = regexp.MustCompile(`(?m)^(\s*)"(\w+)":`)
-
-// spelled is a payload with its keys as Baileys spells them: mentionedJid
-// where whatsmeow has mentionedJID, and url for URL.
-func spelled(payload string) jsonText {
-	return jsonText(keyRe.ReplaceAllStringFunc(payload, func(s string) string {
-		m := keyRe.FindStringSubmatch(s)
-		return m[1] + `"` + camel(m[2]) + `":`
-	}))
-}
-
-// camel writes a run of capitals as a word: JPEGThumbnail is jpegThumbnail.
-func camel(s string) string {
-	rs := []rune(s)
-	out := make([]rune, len(rs))
-	for i, c := range rs {
-		out[i] = c
-		if !unicode.IsUpper(c) {
-			continue
-		}
-		starts := i+1 < len(rs) && unicode.IsLower(rs[i+1]) // a word
-		if i == 0 || unicode.IsUpper(rs[i-1]) && !starts {
-			out[i] = unicode.ToLower(c)
-		}
-	}
-	return string(out)
 }

@@ -185,5 +185,5 @@ func (b *Backend) uploadInteractive(cli *whatsmeow.Client, jid types.JID, m *mod
 		b.sendFailed(m.ChatID, m.ID, "Couldn't upload the message's files.")
 		return
 	}
-	b.sendAsyncThen(cli, m.ChatID, jid, m.ID, msg, nil, nil, "", nil) // stores it as it goes
+	b.sendAsyncThen(cli, m.ChatID, jid, m.ID, msg, nil, nil, whatsmeow.SendRequestExtra{}, nil) // stores it as it goes
 }

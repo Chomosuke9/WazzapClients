@@ -184,12 +184,17 @@ func (b *Backend) storeStatus(st storedStatus) bool {
 // sendStatus sends a status update to the audience your status privacy
 // chose (statusAudience).
 func (b *Backend) sendStatus(cli *whatsmeow.Client, id string, msg *waE2E.Message, group string) {
+	b.sendStatusExtra(cli, whatsmeow.SendRequestExtra{ID: id}, msg, group)
+}
+
+// sendStatusExtra is sendStatus with what else extra says of the stanza.
+func (b *Backend) sendStatusExtra(cli *whatsmeow.Client, extra whatsmeow.SendRequestExtra, msg *waE2E.Message, group string) {
+	id := extra.ID
 	if !cli.IsConnected() {
 		b.statusFailed(id, errors.New("offline"))
 		return
 	}
 	to := types.StatusBroadcastJID
-	extra := whatsmeow.SendRequestExtra{ID: id}
 	if group != "" {
 		to, _ = types.ParseJID(group) // validated by PostStatus
 		msg, extra = groupStatusMessage(msg)

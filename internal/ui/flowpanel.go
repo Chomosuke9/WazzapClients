@@ -850,7 +850,7 @@ func (t *flowTry) follow(f *flowForm, b *flowBlock, port int) {
 	f.reveal(f.block(l.to))
 	if t.runs++; t.runs > maxFlowTry {
 		t.at, t.next = 0, time.Time{}
-		t.warn("It leads back to itself without waiting for anyone, so it's stopped here.")
+		t.warn("It leads back to itself without waiting for anyone, so Try it stops here. Turned on, it goes on until you turn it off.")
 	}
 }
 

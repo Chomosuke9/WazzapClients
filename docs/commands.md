@@ -62,10 +62,10 @@ member has `id`, `name`, `mention` (put it in a message to mention them), `admin
 
 | `ctx` | |
 | --- | --- |
-| `await ctx.send(text)` | Sends a message in this chat, as a reply if you were replying, and gives it; at most 4096 bytes (`sock.sendMessage` takes 64 KB) |
+| `await ctx.send(text)` | Sends a message in this chat, as a reply if you were replying, and gives it; at most 64 KB |
 | `await ctx.members()` | The group's members |
 | `await ctx.ask(text, buttons)` | Shows a note with 1 to 5 buttons; the one clicked, or `null` when dismissed |
-| `await ctx.readFile(file, encoding)` | What a file from `sock.pickFile()` holds, at most 16 MB: a `Uint8Array`, or text with `"base64"` or `"utf8"` |
+| `await ctx.readFile(file, encoding)` | What a file from `sock.pickFile()` holds, at most 256 MB: a `Uint8Array`, or text with `"base64"` or `"utf8"` |
 | `await ctx.note(text)` | Shows a note only you see |
 | `await ctx.copy(text)` | Puts text on the clipboard |
 | `ctx.quoted` | The message you reply to (`text`, `sender`, `fromMe`...), or `null` |
@@ -81,11 +81,12 @@ The engine is [goja](https://github.com/dop251/goja), not Node: modern JavaScrip
 and `await`, private fields, `BigInt`, `Proxy` and Unicode regular expressions included. It
 doesn't have:
 
-- `require`, `import` and `export`, `await` outside a function, or async generators (`async function*`).
-- Anything of Node's or a browser's: `fetch`, `Buffer`, `process`, `crypto`, `URL`, `atob`,
-  `TextEncoder`, `structuredClone`, `setInterval`, `setImmediate`, `queueMicrotask`.
-- `Intl`. Don't give a number's `toLocaleString` a locale: it takes it for a radix and throws
-  a `RangeError` (a date's ignores it). Use `String(n).replace(/\B(?=(\d{3})+$)/g, ".")` for 1.234.567.
+- `await` outside a function, or async generators (`async function*`).
+- Files, the network and other programs: no `fs`, `fetch` or `child_process`. A [bot](bots.md#javascript-bots) has them.
+
+What it has besides: `Buffer`, `crypto`, `URL`, `atob`, `TextEncoder`, `structuredClone`, `setInterval`,
+`AbortController`, and `Intl` and `toLocaleString` in Indonesian, English, Spanish, Portuguese and German.
+`require` and `import` give `baileys`, `crypto`, `events`, `stream`, `util` and other modules that need nothing else.
 
 ## The whole account: `ctx.sock`
 
@@ -105,28 +106,30 @@ All but `user` need `await`.
 | | |
 | --- | --- |
 | `sendMessage(jid, content, { quoted })` | Sends a message (below) and gives it. `react`, `edit`, `delete` and `pin` give the message they were done to |
-| `relayMessage(jid, message, { quoted, messageId })` | Sends any `waE2E.Message`, in Baileys' spelling or whatsmeow's; bytes are base64 or a `Uint8Array` |
+| `relayMessage(jid, message, { quoted, messageId, additionalNodes, statusJidList, ephemeralExpiration })` | Sends any `waE2E.Message`, in Baileys' spelling or whatsmeow's; bytes are base64 or a `Uint8Array` |
 | `getMessage(message)` | A message's raw protobuf, as JSON has it |
-| `fetchMessages(jid, limit)` | A chat's newest stored messages, oldest first: 20, or `limit` (at most 500) |
+| `fetchMessages(jid, limit)` | A chat's newest stored messages, oldest first: 20, or `limit` |
 | `chats()`, `contacts()`, `user` | Your chats, your contacts, and you (`id`, `lid`, `name`) |
-| `onWhatsApp(...phones)` | `[{ jid, exists, name }]`, for at most 50 numbers |
+| `onWhatsApp(...phones)` | `[{ jid, exists, name }]`, one number after another |
 | `pickFile(title)` | Asks you for a file to send or to read (`ctx.readFile`), or `null` |
 | `readMessages(keys)` | Marks the chats they're in as read; takes jids too |
-| `chatModify(changes, jid)` | `{ archive: true }`, `pin`, `markRead`, `mute` (milliseconds, or `null`) and `star` |
+| `chatModify(changes, jid)` | `{ archive: true }`, `pin`, `markRead`, `mute` (milliseconds, or until when; `-1` for good, `null` to unmute), `star`, `clear`, `delete` and `deleteForMe` |
 | `star(jid, messages, star)` | Stars messages |
 | `updateBlockStatus(jid, action)` | `"block"` or `"unblock"` |
-| `groupMetadata(jid)` | `id`, `subject`, `desc`, `announce`, `restrict`, `creation`, `size`, `participants` |
+| `groupMetadata(jid)` | `id`, `subject`, `desc`, `owner`, `announce`, `restrict`, `creation`, `size`, `joinApprovalMode`, `memberAddMode`, `ephemeralDuration`, `participants` |
 | `groupParticipantsUpdate(jid, participants, action)` | `"add"`, `"remove"`, `"promote"` or `"demote"`; gives `[{ jid, name, status, error }]` |
 | `groupUpdateSubject(jid, text)`, `groupUpdateDescription(jid, text)` | |
 | `groupSettingUpdate(jid, setting)` | `"announcement"`, `"not_announcement"`, `"locked"`, `"unlocked"` |
 | `groupInviteCode(jid)`, `groupRevokeInvite(jid)`, `groupLeave(jid)` | |
+| `downloadMedia(message)` | What a message's file holds |
+| Baileys' others | Making and joining groups, communities, channels, your profile and privacy, receipts, raw nodes (`query`): those [bots](bots.md#baileys-bots) have |
 
 `sendMessage`'s content is one of these:
 
 | Content | |
 | --- | --- |
 | `{ text }` | With `mentions` (a list of jids) and `viewOnce` |
-| `{ image: file }`, `video`, `audio`, `document` | A file from `pickFile()`. `caption` and `mentions` with all but `audio`; `viewOnce` with `image` and `video`; `gifPlayback` with `video` |
+| `{ image: file }`, `video`, `audio`, `document` | A file from `pickFile()`, or bytes. `caption` and `mentions` with all but `audio`; `viewOnce` with `image` and `video`; `gifPlayback` with `video` |
 | `{ sticker: message }` | A sticker that was sent before |
 | `{ react: { text: "🔥", key: m.key } }` | Empty text takes it back |
 | `{ edit: m.key, text }`, `{ delete: m.key }` | `edit` takes `mentions`; `delete` is for everyone |
@@ -135,6 +138,7 @@ All but `user` need `await`.
 | `{ location: { degreesLatitude: -6.2, degreesLongitude: 106.8 } }` | |
 | `{ contacts: [jid, ...] }` | |
 | `{ pin: m.key, type: 1, time: seconds }` | `type` 2 unpins; 7 days unless you give `time` |
+| Buttons, lists, cards, albums, events, `contextInfo`... | As [bots](bots.md#baileys-bots) send them |
 
 A message has `key` (`remoteJid`, `id`, `fromMe`, `participant`), `text`, `sender`,
 `senderId`, `fromMe`, `time` (Unix seconds), `media` and `fileName`. `media` is `""`,
@@ -144,20 +148,16 @@ Where a message is wanted, its key does too.
 
 ## What differs from Baileys
 
-- **No events.** A command runs when you type it, and ends. There are no raw nodes, no
-  `sock.ev`, no downloads, and no logging out.
+- **No events.** A command runs when you type it, and ends: nothing comes from `sock.ev`. `logout` fails.
 - **Messages aren't `WAMessage`s.** They have the fields above, not `message`, `pushName` or
   `messageTimestamp`. `getMessage` gives the protobuf, whose enums are names (`"REVOKE"`),
   64-bit numbers strings and bytes base64. `relayMessage` takes those back as they are, and
   enums as numbers too.
 - **`relayMessage` gives a message**, where Baileys gives the ID: it's `.key.id`, even of one
-  without a bubble, such as an album's header. Besides `quoted` it takes `messageId` (1 to 64
-  printable characters, no spaces), but no `additionalNodes`, `participant` or `statusJidList`.
-- **Media comes only from `pickFile()`**: no `{ url }`, buffer or stream. The app works out
-  the type, name and thumbnail, so `mimetype`, `fileName`, `jpegThumbnail`, `ptt` and `ptv`
-  are errors, and so is any other key that isn't listed above. What `ctx.readFile` gives goes
-  into `relayMessage`'s bytes (a `jpegThumbnail` of your own), not into `sendMessage`.
-- **`contacts` is a list of jids**, not vCards. For a vCard of your own, relay a `contactMessage`.
+  without a bubble, such as an album's header. `messageId` is 1 to 64 printable characters, no spaces.
+- **Media is a file from `pickFile()`, or bytes**: no path or `{ url }` but a `data:` one, as a command opens
+  nothing by itself. The app works out the type and thumbnail. A key that isn't Baileys' is an error, which finds typos.
+- **`contacts` is a list of jids** too, besides Baileys' vCards.
 - **A send resolves once it's queued**, not once WhatsApp has it. A message can be edited only
   after that, so editing one right after sending it fails: `await sleep(1000)` first, or more
   on a slow connection.
@@ -174,10 +174,11 @@ Where a message is wanted, its key does too.
 - **`onWhatsApp`** gives numbers that aren't on WhatsApp too, with `exists: false` and `jid: null`.
 - **`readMessages`** reads whole chats, as the app does.
 - **`groupParticipantsUpdate`** gives `status` `"200"` or `"error"`, and why in `error`.
-- **`chatModify`** takes no `delete` or `clear`, and needs no `lastMessages`.
+- **`chatModify`** needs no `lastMessages`.
 - **Only known messages** can be quoted, edited, reacted to and so on: ones stored here, or
   that this run was given. A key made up for another throws.
-- **`status@broadcast`** isn't a chat here.
+- **`status@broadcast`** isn't a chat here, but it's sent to: a status goes to `statusJidList`, or else to the
+  audience chosen in Status privacy.
 
 ## Group statuses
 
@@ -193,9 +194,12 @@ REVOKE for one: WhatsApp takes it for a chat message's, and the status stays up.
 
 ## Limits
 
-A file is at most 64 KB. A run sends at most 30 messages (`ctx.send`, `relayMessage` and every
-`sendMessage`, even a `react`, `edit`, `delete` or `pin`, or one that fails later), makes at
-most 500 calls, goes on at most 10 seconds without waiting for anything, and stops after 5
-minutes, the time you take to answer `ask` or `pickFile` included. Scripts reach no network,
-and no files but those you pick: `pickFile` gives a file's name, never its path. Their memory
-isn't capped: a hostile one could use enough to crash the app.
+Nothing counts what a run sends or asks for, or how long it takes. While it goes on, a note in the
+chat has **Stop**, and closing the window stops it too. Sending a lot can get your account banned; that's up to you.
+What's left:
+
+- A file is at most 4 MB, and what it does as it's read, outside `run`, takes at most 10 seconds.
+- A run that adds more than 512 MB to the app's memory is stopped, and a regular expression fails after
+  searching for 5 seconds. Both say so in the chat.
+
+Scripts reach no network but WhatsApp, and no files but those you pick: `pickFile` gives a file's name, never its path.

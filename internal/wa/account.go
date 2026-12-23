@@ -246,18 +246,24 @@ func (b *Backend) SetProfileName(name string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(b.ctx, 30*time.Second)
 		defer cancel()
-		if err := cli.SendAppState(ctx, appstate.BuildSettingPushName(name)); err != nil {
+		if err := b.setPushName(ctx, cli, name); err != nil {
 			b.log.Warnf("set push name: %v", err)
 			b.emit(model.NoticeEvent{Text: "Couldn't change your name."})
-			return
 		}
-		cli.Store.PushName = name
-		if err := cli.Store.Save(ctx); err != nil {
-			b.log.Warnf("save push name: %v", err)
-		}
-		b.names.clear()
-		b.emit(model.AccountEvent{})
 	}()
+}
+
+func (b *Backend) setPushName(ctx context.Context, cli *whatsmeow.Client, name string) error {
+	if err := cli.SendAppState(ctx, appstate.BuildSettingPushName(name)); err != nil {
+		return err
+	}
+	cli.Store.PushName = name
+	if err := cli.Store.Save(ctx); err != nil {
+		b.log.Warnf("save push name: %v", err)
+	}
+	b.names.clear()
+	b.emit(model.AccountEvent{})
+	return nil
 }
 
 // SetAbout implements model.Backend.

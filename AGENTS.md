@@ -1219,10 +1219,19 @@ internal/usercmd/  slash commands the user adds from JavaScript files (docs/comm
                    (sock.go) is the whole account with Baileys' names: any message of any kind
                    (wa/rawsend.go), chats and groups, but not logging out or the preferences,
                    which hold the added commands. docs/commands.md lists what differs from Baileys,
-                   and docs/commands/wazzap.d.ts types it all: change both with the functions
+                   and docs/commands/wazzap.d.ts types it all: change both with the functions.
+                   What scripts have besides is JavaScript in node/, compiled once, on pieces Go gives (env.go, free.go,
+                   programs.go): core, streams, intl and baileys.js for commands too; node.js, modules.js (stand-ins for the npm
+                   packages bots load, which one in node_modules replaces) and bot.js for bots. baileys.js makes sendMessage's
+                   content into messages, and leaves to Go what the app sends its own way. Its proto is internal/protojs over
+                   hypermeow's descriptors: Object.keys(message)[0] must be the message's type. What only WhatsApp answers is a
+                   name in model.ScriptCalls, done in wa/script.go; events are model.ScriptEvents, made in wa/scriptevents.go
+                   only while a script listens. makeWASocket's socket names people by phone number (bots compare those), the
+                   global sock and ctx by LID (flows keep those). testdata/baileys has a bot for each thing people do: add one
+                   with whatever you add
                    A bot (bot.go, docs/bots.md) is a script that goes on, on the same engine and sock but with no limits:
-                   free.go gives it files, fetch, programs and media, node/prelude.js Node's modules, Baileys' facade
-                   (makeWASocket, sock.ev) and the bot helper. Commands get none of that
+                   free.go gives it files, fetch, programs and media, node/node.js Node's modules, node/bot.js the bot
+                   helper. Commands get none of that
 internal/bot/      the Bot builder's bots: rules (rule.go: when, where, who, steps), flows and JavaScript bots, run by a
                    wrapper of the Backend over auto's (`withAuto`), so they go on without a window and in the
                    background. Kept in the backend's prefs (`bots`, `bots_on`; a logout keeps the first), each with
@@ -1234,13 +1243,17 @@ internal/bot/      the Bot builder's bots: rules (rule.go: when, where, who, ste
                    its paths, so what adds or takes out one moves the wires (`flowForm.rewire`, `dropLine`, `addLine`).
                    Flows go to and from files in file.go (.flow.json, or a zip of them): chats, paths and snippets are left out
                    both ways, so someone's file can't name yours, and a new kind of block needs its place in `blockKinds` and,
-                   if it can do harm, in `Powers`. The flows in docs/flows (khodam, games, group tools...) are written here, in
-                   Indonesian, never copied from those bots; flows_test.go plays each from its file (kora_test.go the
+                   if it can do harm, in `Powers`. The flows in docs/flows (a few examples) are written here, in
+                   Indonesian, never copied from other bots; flows_test.go plays each from its file (kora_test.go the
                    assistant, whose code is in the file alone), and all-flows.zip has to hold the same ones
                    Try it runs code and opens pages for real, through a `Trial` (trial.go): the code's Backend is a stand-in
                    around a nil one, and `usercmd`'s `trials` has the functions of sock that may use it, so a function added
                    there needs its methods here. A value nothing gave is emptied and noted (`Blanks`), never sent as {name}.
-                   Runs that wait are kept in the prefs (`bot_waits`, `bot_clocks`), values to remember in the bot's
+                   Nothing limits flows, bots or commands, on purpose (the user's choice: limits that hold them back unseen
+                   made them seem broken): don't add one. `flowRun.follow` only gives the app a turn every `breath` blocks,
+                   and what still stops a script (memory, a regular expression) says so.
+                   Runs that wait are kept in the prefs, each under a number of its own (`bot_wait:<n>`, listed in `bot_waits`),
+                   so only those that changed are written; times are in `bot_clocks`, and values to remember in the bot's
                    folder. An answer is known by its button's ID (`InteractiveDraft.Answers`), which the message keeps
 internal/auto/     AFK replies (/afk), and the /schedule jobs earlier versions queued: wraps the
                    Backend (`withAuto`; the host's, so they go on without a window), sees its events
@@ -1335,6 +1348,8 @@ internal/klipy/    searches KLIPY's GIFs (trending, search, the share count) and
 internal/linkpreview/ reads a page's Open Graph tags (or title) for the preview of a link you
                    send; Settings > Privacy > Disable link previews turns it off
 internal/osclip/   files and pictures on the system clipboard (Gio's carries only text)
+internal/protojs/  WhatsApp's protobufs as Baileys' JavaScript has them: by the names of its proto object, their
+                   fields in its spelling, read from and written to JSON and scripts' values
 internal/remote/   the HTTP API the watch app (github.com/Chomosuke9/WazzapWatch, Amazfit, Zepp OS)
                    reads the open account through: chats, messages, sending, reactions, read, search,
                    and a long-polled list of changes, and pictures (profile pictures and a

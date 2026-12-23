@@ -43,7 +43,6 @@ func (r *rig) writes(chat, text string) {
 // tells writes in a private chat, and gives what comes back.
 func (r *rig) tells(text string) string {
 	r.t.Helper()
-	r.roll()
 	was := len(r.f.sent)
 	r.writes("rina", text)
 	r.wait("answer to "+text, func() bool { return len(r.f.sent) > was })
@@ -65,6 +64,16 @@ func (r *rig) silent(chat, text string) {
 	}
 }
 
+// quiet settles until nothing more happens by itself: a code that just ended
+// has the run go on only with the next poll.
+func (r *rig) quiet() {
+	for range 3 {
+		if r.settle(); len(r.b.flows.parked) > 0 {
+			return
+		}
+	}
+}
+
 // passes lets time go by until n more messages were sent.
 func (r *rig) passes(most time.Duration, n int) []string {
 	r.t.Helper()
@@ -72,7 +81,7 @@ func (r *rig) passes(most time.Duration, n int) []string {
 	end := now.Add(most)
 	r.b.now = func() time.Time { return now }
 	for range 4000 {
-		r.settle()
+		r.quiet()
 		if len(r.f.sent) >= was+n && len(r.b.flows.parked) == 0 {
 			return r.texts()[was:]
 		}

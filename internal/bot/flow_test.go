@@ -130,6 +130,47 @@ func (r *rig) pressed(chat, who, to, id, label string) {
 	r.f.payload = ""
 }
 
+// TestFlowManyWait: however many wait, none is dropped, each is kept apart,
+// and a restart finds them all.
+func TestFlowManyWait(t *testing.T) {
+	r := startFlow(t, wired("1>2 2>3 4>5 5>5", on("remind me"), Block{Kind: DoWait, Num: 1, Unit: 2}, send("it's time"),
+		on("play"), Block{Kind: DoButtons, Text: "Again?", Lines: []string{"Yes"}}))
+	r.says("rina", "remind me")
+	r.says("rina", "play")
+	const many = 700
+	for range many {
+		r.pressed("rina", "rina", "sent"+string(rune('a'+r.f.n)), "1", "Yes")
+	}
+	if n := len(r.b.flows.waits); n != many+2 || len(r.f.sent) != many+1 {
+		t.Fatalf("%d wait, %d sent", n, len(r.f.sent))
+	}
+	r.restart()
+	if n := len(r.b.flows.waits); n != many+2 {
+		t.Fatalf("%d wait after a restart", n)
+	}
+	now := time.Now().Add(time.Hour + time.Minute)
+	r.b.now = func() time.Time { return now }
+	r.b.due()
+	r.settle()
+	if got := r.texts(); got[len(got)-1] != "it's time" {
+		t.Errorf("the reminder is gone: %q", got[len(got)-1])
+	}
+	// Those that are over leave nothing, and their numbers are used again.
+	now = now.Add(48 * time.Hour)
+	r.b.due()
+	r.settle()
+	for k, v := range r.f.prefs {
+		if strings.HasPrefix(k, prefWait) && v != "" {
+			t.Fatalf("%s is still kept", k)
+		}
+	}
+	r.b.now = time.Now
+	r.says("rina", "play")
+	if len(r.b.flows.slots) > many+2 || r.f.prefs[prefWaits] == "" {
+		t.Errorf("%d numbers, kept %q", len(r.b.flows.slots), r.f.prefs[prefWaits])
+	}
+}
+
 func TestFlowInteractive(t *testing.T) {
 	d := &model.InteractiveDraft{Type: model.IxTypeButtons, Body: "Hi {first}", Buttons: []model.IxButton{
 		{Kind: model.IxQuickReply, Label: "Yes"}, {Kind: model.IxURL, Label: "Site", URL: "https://example.com/{text}"},
@@ -220,11 +261,25 @@ func TestFlowLogic(t *testing.T) {
 	r.gets(&model.Message{ID: "other", ChatID: "g@g.us", SenderID: "9@lid", Text: "go", Time: time.Now()})
 	r.want("1", "2", "two") // another person's own
 
-	// A loop without end stops.
+	// A loop without end goes on, a piece at a time, until it's turned off.
 	r = startFlow(t, wired("1>2 2>3 3>2", on("go"), Block{Kind: DoRead}, Block{Kind: DoRead}))
 	r.says("rina", "go")
-	if len(r.f.did) != MaxSteps {
-		t.Errorf("%d blocks ran", len(r.f.did))
+	r.wait("loop", func() bool { return len(r.f.did) > 3*long })
+	id, said := r.b.List()[0].ID, 0
+	for _, l := range r.b.Log(id) {
+		if strings.Contains(l.Text, "and goes on") {
+			said++
+		}
+	}
+	if said != 1 {
+		t.Errorf("the log says %d times that it goes on", said)
+	}
+	_ = r.b.SetOn(id, false)
+	r.settle()
+	n := len(r.f.did)
+	time.Sleep(40 * time.Millisecond)
+	if r.settle(); len(r.f.did) != n {
+		t.Error("it goes on though it's off")
 	}
 	v := map[string]string{"a": "10", "t": "Rp5", "e": " "}
 	for _, c := range []struct {
