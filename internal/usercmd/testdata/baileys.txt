@@ -1,0 +1,734 @@
+-- abort --
+// load: only
+// want: log ok
+const c = new AbortController(); setTimeout(() => c.abort(), 10); const s = AbortSignal.timeout(50); console.log('ok')
+
+-- actions --
+// say: go
+// want: log ok
+import makeWASocket from 'baileys'
+const sock = makeWASocket({})
+sock.ev.on('messages.upsert', async ({ messages: [m] }) => {
+  const jid = m.key.remoteJid
+  await sock.sendMessage(jid, { react: { text: '💖', key: m.key } })
+  const sent = await sock.sendMessage(jid, { text: 'hello' }, { quoted: m })
+  if (!sent.key.id) throw new Error('no key.id')
+  await sock.sendMessage(jid, { delete: sent.key })
+  console.log('ok')
+})
+
+-- ai-rich-table --
+// say: go
+// want: payload .*tableMetadata.*codeMetadata
+const { default: makeWASocket } = require("@whiskeysockets/baileys")
+const sock = makeWASocket({})
+sock.ev.on('messages.upsert', async ({ messages: [m] }) => {
+  await sock.relayMessage(m.key.remoteJid, { botForwardedMessage: { message: { richResponseMessage: { messageType: 1, submessages: [
+    { messageType: 2, messageText: 'Harga' },
+    { messageType: 4, tableMetadata: { title: 'Prices', rows: [{ items: ['Item', 'Price'], isHeading: true }, { items: ['Pro', '$49'] }] } },
+    { messageType: 5, codeMetadata: { codeLanguage: 'python', codeBlocks: [{ highlightType: 1, codeContent: 'print' }, { highlightType: 0, codeContent: '("Hello")' }] } }] } } } }, {})
+})
+
+-- ai-rich --
+// say: go
+// want: payload .*richResponseMessage
+const { default: makeWASocket } = require("@whiskeysockets/baileys")
+const crypto = require('crypto')
+const sock = makeWASocket({})
+sock.ev.on('messages.upsert', async ({ messages: [m] }) => {
+  const data = Buffer.from(JSON.stringify({ response_id: crypto.randomUUID(), sections: [{ view_model: { __typename: 'GenAISingleLayoutViewModel', primitive: { __typename: 'GenAIMarkdownTextUXPrimitive', text: '# Halo' } } }] })).toString('base64')
+  await sock.relayMessage(m.key.remoteJid, { messageContextInfo: { deviceListMetadata: {}, deviceListMetadataVersion: 2, botMetadata: { messageDisclaimerText: '', botResponseId: crypto.randomUUID() } },
+    botForwardedMessage: { message: { richResponseMessage: { messageType: 1, submessages: [{ messageType: 2, messageText: '# Halo' }], unifiedResponse: { data },
+      contextInfo: { forwardingScore: 1, isForwarded: true, forwardedAiBotMessageInfo: { botJid: '867051314767696@bot' }, forwardOrigin: 4 } } } } }, {})
+})
+
+-- album-array --
+// say: go
+// want: ^payload 22@lid .*"associationType":1,"parentMessageKey":\{.*"id":"OUT1"
+const { default: makeWASocket } = require("@whiskeysockets/baileys")
+const sock = makeWASocket({})
+const photo = Buffer.from("/9j/4AAQSkZJRgABAQ==", "base64")
+sock.ev.on("messages.upsert", async ({ messages: [m] }) => { await sock.sendMessage(m.key.remoteJid, { album: [{ image: photo, caption: "1" }, { image: photo }] }, { quoted: m }) })
+
+-- album --
+// say: go
+// want: albumMessage|MEDIA_ALBUM
+import makeWASocket from 'baileys'
+const sock = makeWASocket({})
+sock.ev.on('messages.upsert', async ({ messages: [m] }) => {
+  const album = await sock.sendMessage(m.key.remoteJid, { album: { expectedImageCount: 2 } })
+  await sock.sendMessage(m.key.remoteJid, { image: Buffer.from('/9j/4AAQSkZJRgABAQ==', 'base64'), association: { type: 'MEDIA_ALBUM', parent: album } })
+})
+
+-- anticall --
+// load: only
+// want: log ok
+import makeWASocket from 'baileys'
+const sock = makeWASocket({})
+sock.ev.on('call', async (calls) => { for (const c of calls) if (c.status === 'offer') await sock.rejectCall(c.id, c.from) })
+if (typeof sock.rejectCall !== 'function') throw new Error('sock.rejectCall is ' + typeof sock.rejectCall)
+console.log('ok')
+
+-- auto-read-status --
+// event: status
+// want: ^log story from 62822 22@lid
+import makeWASocket from "baileys"
+const sock = makeWASocket({})
+sock.ev.on("messages.upsert", ({ messages: [m], type }) => {
+  if (type === "notify" && m.key.remoteJid === "status@broadcast") console.log(m.message.extendedTextMessage.text, "from", m.key.participant.split("@")[0], m.key.participantAlt)
+})
+
+-- axios-server --
+// load: only
+// want: ^log ok 200 q=1 b=\{"x":1\} form=file:hi\.txt:hi 404 stream=11 timeout
+const http = require("http"), axios = require("axios"), FormData = require("form-data"), express = require("express")
+const app = express()
+app.use(express.json())
+app.get("/q", (req, res) => res.json({ q: req.query.a }))
+app.post("/b", (req, res) => res.send(req.body))
+app.post("/f", async (req, res) => { const b = []; for await (const c of req) b.push(c); const t = Buffer.concat(b).toString(); res.send(/name="(\w+)"; filename="([^"]+)"[\s\S]*?\r\n\r\n(\w+)/.exec(t).slice(1).join(":")) })
+app.get("/slow", () => {})
+app.get("/text/:n", (req, res) => res.type("txt").send("hello " + req.params.n))
+const server = app.listen(0, "127.0.0.1", async () => {
+  const api = axios.create({ baseURL: "http://127.0.0.1:" + server.address().port, timeout: 5000 })
+  const a = await api.get("/q", { params: { a: 1 } }), b = await api.post("/b", { x: 1 })
+  const f = new FormData(); f.append("file", Buffer.from("hi"), "hi.txt")
+  const c = await api.post("/f", f, { headers: f.getHeaders() })
+  const d = await api.get("/none").catch((e) => e.response.status)
+  const s = await axios({ url: api.defaults.baseURL + "/text/world", responseType: "stream" })
+  let n = 0; for await (const x of s.data) n += x.length
+  const t = await api.get("/slow", { timeout: 100 }).catch((e) => (e.code === "ECONNABORTED" ? "timeout" : e.message))
+  console.log("ok", a.status, "q=" + a.data.q, "b=" + JSON.stringify(b.data), "form=" + c.data, d, "stream=" + n, t)
+  server.close()
+})
+
+-- base-main --
+// say: .ping
+// want: send .*pong
+const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, makeInMemoryStore, jidDecode, proto, Browsers } = require("@whiskeysockets/baileys")
+const pino = require('pino')
+const { Boom } = require('@hapi/boom')
+const fs = require('fs')
+const readline = require("readline")
+const question = (text) => { const rl = readline.createInterface({ input: process.stdin, output: process.stdout }); return new Promise((resolve) => { rl.question(text, resolve) }) }
+const store = makeInMemoryStore({ logger: pino().child({ level: 'silent', stream: 'store' }) })
+async function startBot() {
+  const { state, saveCreds } = await useMultiFileAuthState('./session')
+  const sock = makeWASocket({ logger: pino({ level: "silent" }), printQRInTerminal: false, auth: state, browser: ["Ubuntu", "Chrome", "20.0.04"] })
+  if (!sock.authState.creds.registered) { const n = await question('Nomor: '); console.log(await sock.requestPairingCode(n)) }
+  store.bind(sock.ev)
+  sock.decodeJid = (jid) => { if (!jid) return jid; if (/:\d+@/gi.test(jid)) { let d = jidDecode(jid) || {}; return d.user && d.server && d.user + '@' + d.server || jid } else return jid }
+  sock.public = true
+  sock.ev.on('connection.update', async (update) => { const { connection, lastDisconnect } = update
+    if (connection === 'close') { let reason = new Boom(lastDisconnect?.error)?.output.statusCode; if (reason === DisconnectReason.loggedOut) process.exit(); else startBot() } })
+  sock.ev.on('creds.update', saveCreds)
+  sock.ev.on('messages.upsert', async chatUpdate => { try {
+    mek = chatUpdate.messages[0]
+    if (!mek.message) return
+    mek.message = (Object.keys(mek.message)[0] === 'ephemeralMessage') ? mek.message.ephemeralMessage.message : mek.message
+    if (mek.key && mek.key.remoteJid === 'status@broadcast') return
+    const body = mek.message.conversation || mek.message.extendedTextMessage?.text || ''
+    if (body === '.ping') await sock.sendMessage(mek.key.remoteJid, { text: 'pong' }, { quoted: mek })
+  } catch (err) { console.log(err) } })
+  return sock
+}
+startBot()
+
+-- build-relay --
+// say: go
+// want: payload .*imageMessage
+import makeWASocket, { generateWAMessageFromContent, prepareWAMessageMedia, proto } from 'baileys'
+import fs from 'fs'
+fs.writeFileSync('photo.jpg', Buffer.from('/9j/4AAQSkZJRgABAQ==', 'base64'))
+const sock = makeWASocket({})
+sock.ev.on('messages.upsert', async ({ messages }) => {
+  const jid = messages[0].key.remoteJid
+  const content = await prepareWAMessageMedia({ image: { url: './photo.jpg' }, caption: 'Built by hand' }, { upload: sock.waUploadToServer, jid })
+  const copy = proto.Message.decode(proto.Message.encode(content).finish())
+  const msg = generateWAMessageFromContent(jid, copy, { userJid: sock.user.id })
+  await sock.relayMessage(jid, msg.message, { messageId: msg.key.id })
+})
+
+-- button-reply --
+// say: @button
+// want: send .*size_l
+import makeWASocket, { getInteractiveResponse } from 'baileys'
+const sock = makeWASocket({})
+sock.ev.on('messages.upsert', async ({ messages }) => {
+  for (const msg of messages) { const r = getInteractiveResponse(msg); if (r) await sock.sendMessage(msg.key.remoteJid, { text: r.type + ' ' + r.id }) }
+})
+
+-- buttons-media --
+// say: go
+// want: payload .*imageMessage.*nativeFlowMessage|payload .*nativeFlowMessage.*imageMessage
+const { default: makeWASocket, proto, generateWAMessageFromContent, prepareWAMessageMedia } = require("@whiskeysockets/baileys")
+const sock = makeWASocket({})
+sock.ev.on('messages.upsert', async ({ messages: [m] }) => {
+  const media = await prepareWAMessageMedia({ image: Buffer.from('/9j/4AAQSkZJRgABAQ==', 'base64') }, { upload: sock.waUploadToServer })
+  const msg = generateWAMessageFromContent(m.key.remoteJid, { viewOnceMessage: { message: { interactiveMessage: { header: { hasMediaAttachment: true, ...media }, body: { text: 'Halo' }, nativeFlowMessage: { buttons: [{ name: 'quick_reply', buttonParamsJson: '{"display_text":"A","id":"a"}' }] } } } } }, {})
+  await sock.relayMessage(m.key.remoteJid, msg.message, { messageId: msg.key.id })
+})
+
+-- carousel --
+// say: go
+// want: payload .*carouselMessage
+const { default: makeWASocket } = require('baileys')
+const sock = makeWASocket({})
+sock.ev.on('messages.upsert', async ({ messages }) => {
+  await sock.sendMessage(messages[0].key.remoteJid, { interactive: { body: 'Our picks', carousel: { cards: [
+    { header: { image: Buffer.from('/9j/4AAQSkZJRgABAQ==', 'base64') }, body: 'Blue mug', buttons: [{ type: 'quick_reply', id: 'mug_blue', text: 'I want this' }] },
+    { header: { image: Buffer.from('/9j/4AAQSkZJRgABAQ==', 'base64') }, body: 'Red mug', buttons: [{ type: 'cta_url', text: 'Details', url: 'https://example.com/red' }] } ] } } })
+})
+
+-- cron-cache --
+// load: only
+// want: ^log tick v undefined true
+const cron = require("node-cron"), NodeCache = require("node-cache"), chalk = require("chalk"), fs = require("fs")
+const cache = new NodeCache({ stdTTL: 0.05 })
+cache.set("k", "v")
+const first = cache.get("k")
+if (chalk.bold.hex("#fff")("x") !== "x" || chalk.green.bold("a", "b") !== "a b") throw new Error("chalk")
+const job = cron.schedule("* * * * * *", () => { job.stop(); console.log("tick", first, cache.get("k"), cron.validate("*/5 * * * *")) }, { timezone: "Asia/Jakarta" })
+
+-- crypto-node --
+// load: only
+// want: ^log secret 7d5dc1dc hello 6162 true tag=16 plain
+const crypto = require("node:crypto"), zlib = require("zlib"), { EventEmitter, once } = require("events"), util = require("util")
+const key = Buffer.alloc(32, 1), iv = Buffer.alloc(16, 2)
+const c = crypto.createCipheriv("aes-256-cbc", key, iv), sealed = c.update("secret", "utf8", "hex") + c.final("hex")
+const d = crypto.createDecipheriv("aes-256-cbc", key, iv), open = d.update(sealed, "hex", "utf8") + d.final("utf8")
+const g = crypto.createCipheriv("aes-256-gcm", key, iv.subarray(0, 12)); const body = Buffer.concat([g.update("plain"), g.final()])
+const o = crypto.createDecipheriv("aes-256-gcm", key, iv.subarray(0, 12)); o.setAuthTag(g.getAuthTag())
+const pb = crypto.pbkdf2Sync("p", "s", 1000, 32, "sha256")
+console.log(open, crypto.createHash("sha1").update("wazzap").digest("hex").length === 40 ? "7d5dc1dc" : "", zlib.gunzipSync(zlib.gzipSync("hello")).toString(), Buffer.from("ab").toString("hex"), pb.length === 32 && Buffer.from("a-_", "base64url").length === 2, "tag=" + g.getAuthTag().length, Buffer.concat([o.update(body), o.final()]).toString())
+
+-- download-buffer --
+// say: @image
+// want: log saved
+import fs from 'fs'
+import makeWASocket, { downloadMediaMessage } from 'baileys'
+const sock = makeWASocket({})
+sock.ev.on('messages.upsert', async ({ messages: [m] }) => { fs.writeFileSync('./a.jpg', await downloadMediaMessage(m, 'buffer', {})); console.log('saved') })
+
+-- download-stream --
+// say: @image
+// want: log saved
+import { createWriteStream, statSync } from 'fs'
+import { pipeline } from 'stream/promises'
+import makeWASocket, { downloadMediaMessage, extractMessageContent, getContentType } from 'baileys'
+const sock = makeWASocket({})
+sock.ev.on('messages.upsert', async ({ messages }) => { for (const m of messages) {
+  const t = getContentType(extractMessageContent(m.message))
+  if (t === 'imageMessage') { await pipeline(await downloadMediaMessage(m, 'stream', {}, { reuploadRequest: sock.updateMediaMessage }), createWriteStream('./my-download.jpeg')); console.log('saved') }
+} })
+
+-- ev-process --
+// event: leave
+// want: ^log remove 62822 62822@s.whatsapp.net
+import makeWASocket from "baileys"
+const sock = makeWASocket({})
+sock.ev.process(async (events) => {
+  if (events["group-participants.update"]) { const { action, participants: [p] } = events["group-participants.update"]; console.log(action, p.split("@")[0], p.id) }
+})
+
+-- eval-owner --
+// say: => 1+1
+// want: send .*2
+const { default: makeWASocket } = require("@whiskeysockets/baileys"); const util = require('util')
+const sock = makeWASocket({})
+sock.ev.on('messages.upsert', async ({ messages: [m] }) => { const budy = m.message.conversation || m.message.extendedTextMessage?.text
+  if (budy.startsWith('=>')) { const e = await eval(`(async () => { return ${budy.slice(3)} })()`); await sock.sendMessage(m.key.remoteJid, { text: util.format(e) }) } })
+
+-- event --
+// say: go
+// want: eventMessage|event
+import makeWASocket from 'baileys'
+const sock = makeWASocket({})
+sock.ev.on('messages.upsert', async ({ messages: [m] }) => { await sock.sendMessage(m.key.remoteJid, { event: { name: 'Sync', startDate: new Date('2027-01-10T15:00:00Z') } }) })
+
+-- exec --
+// load: only
+// want: log hi
+const { exec } = require('child_process'); exec('echo hi', (err, stdout) => console.log(stdout.trim()))
+
+-- external-ad --
+// say: go
+// want: externalAdReply
+const { default: makeWASocket } = require("@whiskeysockets/baileys")
+const sock = makeWASocket({})
+sock.ev.on('messages.upsert', async ({ messages: [m] }) => { await sock.sendMessage(m.key.remoteJid, { text: 'Menu', contextInfo: { mentionedJid: [m.key.participant], forwardingScore: 999, isForwarded: true,
+  forwardedNewsletterMessageInfo: { newsletterJid: '120363@newsletter', newsletterName: 'Bot', serverMessageId: 1 },
+  externalAdReply: { title: 'My Bot', body: 'v1', thumbnailUrl: 'https://example.com/a.jpg', sourceUrl: 'https://example.com', mediaType: 1, renderLargerThumbnail: true } } }, { quoted: m }) })
+
+-- fake-quoted --
+// say: go
+// want: (send|payload) .*halo
+const { default: makeWASocket } = require("@whiskeysockets/baileys")
+const sock = makeWASocket({})
+const fkontak = { key: { fromMe: false, participant: '0@s.whatsapp.net', remoteJid: 'status@broadcast' }, message: { conversation: 'My Bot' } }
+sock.ev.on('messages.upsert', async ({ messages: [m] }) => { await sock.sendMessage(m.key.remoteJid, { text: 'halo' }, { quoted: fkontak }) })
+
+-- for-await-only --
+// load: only
+// want: log 3
+const it = { [Symbol.asyncIterator]() { let i = 0; return { next: async () => (++i > 2 ? { done: true } : { value: i, done: false }) } } }
+let n = 0; for await (const v of it) n += v; console.log(n)
+
+-- for-await --
+// say: @image
+// want: log got [1-9]
+const { default: makeWASocket, downloadContentFromMessage } = require("@whiskeysockets/baileys")
+const sock = makeWASocket({})
+sock.ev.on('messages.upsert', async ({ messages: [m] }) => {
+  const stream = await downloadContentFromMessage(m.message.imageMessage, 'image')
+  let buffer = Buffer.from([])
+  for await (const chunk of stream) { buffer = Buffer.concat([buffer, chunk]) }
+  console.log('got', buffer.length)
+})
+
+-- fork-ai-flag --
+// say: go
+// want: biz_bot
+const { default: makeWASocket } = require("@whiskeysockets/baileys")
+const sock = makeWASocket({})
+sock.ev.on('messages.upsert', async ({ messages: [m] }) => { await sock.sendMessage(m.key.remoteJid, { text: 'Hi' }, { ai: true }) })
+
+-- fork-interactive-buttons --
+// say: go
+// want: payload .*nativeFlowMessage
+const { default: makeWASocket } = require("@whiskeysockets/baileys")
+const sock = makeWASocket({})
+sock.ev.on('messages.upsert', async ({ messages: [m] }) => { await sock.sendMessage(m.key.remoteJid, { text: 'Pilih', title: 'Menu', footer: 'Bot', interactiveButtons: [{ name: 'quick_reply', buttonParamsJson: JSON.stringify({ display_text: 'A', id: 'a' }) }] }) })
+
+-- fork-rich --
+// say: go
+// want: payload .*richResponseMessage
+const { default: makeWASocket } = require("@whiskeysockets/baileys")
+const sock = makeWASocket({})
+sock.ev.on('messages.upsert', async ({ messages: [m] }) => { await sock.sendMessage(m.key.remoteJid, { richResponse: { text: '*Hello!*', code: 'console.log(1)', language: 'javascript' } }) })
+
+-- formdata --
+// load: only
+// want: log ok
+const f = new FormData(); f.append('reqtype', 'fileupload'); f.append('fileToUpload', new Blob([Buffer.from('x')]), 'a.jpg'); console.log('ok')
+
+-- group-admin --
+// load: only
+// want: log ok
+import makeWASocket from 'baileys'
+const sock = makeWASocket({})
+const need = ['groupMetadata','groupParticipantsUpdate','groupSettingUpdate','groupUpdateSubject','groupUpdateDescription','groupInviteCode','groupRevokeInvite','groupLeave','groupCreate','groupAcceptInvite','groupGetInviteInfo','groupRequestParticipantsList','groupRequestParticipantsUpdate','groupToggleEphemeral','groupMemberAddMode','groupJoinApprovalMode']
+const miss = need.filter((n) => typeof sock[n] !== 'function'); if (miss.length) throw new Error('missing ' + miss.join(', '))
+console.log('ok')
+
+-- handler-files --
+// say: .hai
+// want: send .*dari handler
+// file: handler.js = module.exports = async (sock, m) => { const t = m.message.conversation || m.message.extendedTextMessage?.text; if (t === '.hai') await sock.sendMessage(m.key.remoteJid, { text: 'dari handler' }) }
+const { default: makeWASocket } = require("@whiskeysockets/baileys")
+const sock = makeWASocket({})
+sock.ev.on('messages.upsert', async (u) => { require('./handler')(sock, u.messages[0], u) })
+
+-- hot-reload --
+// load: only
+// file: handler.js = module.exports = () => "one"
+// want: ^log one two
+const fs = require("fs"), path = require("path")
+const a = require("./handler")()
+fs.writeFileSync(path.join(__dirname, "handler.js"), 'module.exports = () => "two"')
+delete require.cache[require.resolve("./handler.js")]
+console.log(a, require("./handler")())
+
+-- http --
+// load: only
+// want: log listening
+const http = require('http'); http.createServer((q, s) => s.end('ok')).listen(0, () => { console.log('listening'); })
+
+-- interactive --
+// say: go
+// want: payload .*nativeFlowMessage
+const { default: makeWASocket } = require('baileys')
+const sock = makeWASocket({})
+sock.ev.on('messages.upsert', async ({ messages }) => {
+  await sock.sendMessage(messages[0].key.remoteJid, { interactive: { header: { title: 'Sizes' }, body: 'Pick a size', footer: 'Shop',
+    nativeFlow: { buttons: [{ type: 'quick_reply', id: 'size_s', text: 'Small' }, { type: 'quick_reply', id: 'size_l', text: 'Large' }] } } })
+})
+
+-- is-admin --
+// chat: group
+// say: go
+// want: log admins 1
+const { default: makeWASocket } = require("@whiskeysockets/baileys")
+const sock = makeWASocket({})
+sock.ev.on('messages.upsert', async ({ messages: [m] }) => { const g = await sock.groupMetadata(m.key.remoteJid)
+  const admins = g.participants.filter(v => v.admin !== null).map(v => v.id); console.log('admins', admins.length) })
+
+-- kick --
+// load: only
+// want: log function
+const { default: makeWASocket } = require("@whiskeysockets/baileys"); const sock = makeWASocket({})
+console.log(typeof sock.groupParticipantsUpdate)
+
+-- list --
+// say: go
+// want: payload .*listMessage
+const { default: makeWASocket } = require('baileys')
+const sock = makeWASocket({})
+sock.ev.on('messages.upsert', async ({ messages }) => {
+  await sock.sendMessage(messages[0].key.remoteJid, { list: { title: 'Menu', body: 'Choose a drink', footer: 'Cafe', buttonText: 'Open menu',
+    sections: [{ title: 'Hot', rows: [{ id: 'tea', title: 'Tea' }, { id: 'coffee', title: 'Coffee' }] }] } })
+})
+
+-- locale --
+// load: only
+// want: log 10\.000 .*(Senin|Selasa|Rabu|Kamis|Jumat|Sabtu|Minggu)
+console.log((10000).toLocaleString('id-ID'), new Date(0).toLocaleDateString('id-ID', { weekday: 'long', timeZone: 'Asia/Jakarta' }), new Intl.NumberFormat('id-ID').format(10000))
+
+-- media --
+// say: go
+// want: log ok
+import makeWASocket from 'baileys'
+import fs from 'fs'
+fs.writeFileSync('a.jpg', Buffer.from('/9j/4AAQSkZJRgABAQ==', 'base64')); fs.writeFileSync('v.mp4', 'x'); fs.writeFileSync('v.ogg', 'OggSxxxxxxxxxxxxxxxx'); fs.writeFileSync('d.pdf', '%PDF')
+const sock = makeWASocket({})
+sock.ev.on('messages.upsert', async ({ messages: [m] }) => { const jid = m.key.remoteJid
+  await sock.sendMessage(jid, { image: { url: './a.jpg' }, caption: 'hello' })
+  await sock.sendMessage(jid, { video: fs.readFileSync('v.mp4'), caption: 'x', gifPlayback: true })
+  await sock.sendMessage(jid, { document: { url: './d.pdf' }, mimetype: 'application/pdf', fileName: 'report.pdf' })
+  await sock.sendMessage(jid, { audio: { url: './v.ogg' }, mimetype: 'audio/ogg; codecs=opus', ptt: true })
+  await sock.sendMessage(jid, { sticker: Buffer.from('UklGRhIAAABXRUJQVlA4TAYAAAAvQWxvAGs=', 'base64') })
+  console.log('ok') })
+
+-- mention-all --
+// say: go
+// want: (nonJidMentions|MentionAll|@all.*mentionAll)
+import makeWASocket from 'baileys'
+const sock = makeWASocket({})
+sock.ev.on('messages.upsert', async ({ messages: [m] }) => { await sock.sendMessage(m.key.remoteJid, { text: '@all rapat', mentionAll: true }) })
+
+-- moment --
+// load: only
+// want: ^log Kamis, 24 Desember 2026 07\.05\.09 WIB \| 2 hari yang lalu \| 24/12/2026, 07\.05\.09 \| 31 \| 1d 2h \| 2026-12-24T00:00:00\+07:00 \| Rp\s15\.000 \| siang
+const moment = require("moment-timezone")
+moment.locale("id")
+const t = moment.tz("2026-12-24T00:05:09Z", "Asia/Jakarta")
+const d = moment.duration(26 * 3600e3)
+console.log([t.format("dddd, D MMMM YYYY HH.mm.ss z"), moment.duration(moment(t).subtract(2, "days").diff(t)).humanize(true), t.toDate().toLocaleString("id-ID", { timeZone: "Asia/Jakarta" }),
+  t.clone().endOf("month").date(), `${d.days()}d ${d.hours()}h`, t.clone().startOf("day").format(), (15000).toLocaleString("id-ID", { style: "currency", currency: "IDR", minimumFractionDigits: 0 }), t.clone().hour(12).format("A")].join(" | "))
+
+-- newsletter --
+// load: only
+// want: log ok
+import makeWASocket from 'baileys'
+const sock = makeWASocket({})
+const need = ['newsletterMetadata','newsletterFollow','newsletterUnfollow','newsletterCreate','newsletterReactMessage']
+const miss = need.filter((n) => typeof sock[n] !== 'function'); if (miss.length) throw new Error('missing ' + miss.join(', '))
+console.log('ok')
+
+-- old-buttons --
+// say: go
+// want: payload .*(buttonsMessage|nativeFlowMessage)
+const { default: makeWASocket } = require("@whiskeysockets/baileys")
+const sock = makeWASocket({})
+sock.ev.on('messages.upsert', async ({ messages: [m] }) => { await sock.sendMessage(m.key.remoteJid, { text: 'Pilih', footer: 'Bot', buttons: [{ buttonId: 'a', buttonText: { displayText: 'A' }, type: 1 }], headerType: 1, viewOnce: true }) })
+
+-- owner-number --
+// chat: group
+// say: .kick @22
+// want: ^log owner true member 62822@s.whatsapp.net 22@lid admin false$
+const { default: makeWASocket, jidNormalizedUser } = require("@whiskeysockets/baileys")
+const owner = ["62822"]
+const sock = makeWASocket({})
+sock.ev.on('messages.upsert', async ({ messages: [m] }) => {
+  const sender = m.key.participant || m.key.remoteJid
+  const isOwner = owner.map((v) => v.replace(/[^0-9]/g, '') + '@s.whatsapp.net').includes(sender)
+  const { participants } = await sock.groupMetadata(m.key.remoteJid)
+  const who = participants.find((p) => p.id === sender)
+  console.log('owner', isOwner, 'member', who.id, who.lid, 'admin', who.admin !== null)
+})
+
+-- packages --
+// load: only
+// file: node_modules/chalk/index.js = module.exports = "mine"
+// want: ^log new:default esm:7 mine data 3
+const fs = require("fs")
+const put = (f, s) => { fs.mkdirSync(f.replace(/\/[^/]+$/, ""), { recursive: true }); fs.writeFileSync(f, s) }
+put("node_modules/newer/package.json", JSON.stringify({ name: "newer", type: "module", exports: { ".": { types: "./x.d.ts", import: "./lib/main.mjs" } } }))
+put("node_modules/newer/lib/main.mjs", 'import { n } from "./n.js"\nexport default function f() { return "default" }\nexport const seven = n + 1')
+put("node_modules/newer/lib/n.js", "export const n = 6")
+put("lib/data.json", '{"n":3}')
+put("lib/index.js", "module.exports = require('./data').n")
+const { default: f, seven } = require("newer")
+console.log("new:" + f(), "esm:" + seven, require("chalk"), "data", require("./lib"))
+
+-- perf-os --
+// load: only
+// want: log speed
+const { performance } = require('perf_hooks'); const os = require('os')
+let t = performance.now(); console.log('speed', (performance.now() - t).toFixed(2), os.totalmem() - os.freemem(), os.cpus().length, process.uptime())
+
+-- pin-enum --
+// load: only
+// want: log 1 2
+import { proto } from 'baileys'
+console.log(proto.PinInChat.Type.PIN_FOR_ALL, proto.PinInChat.Type.UNPIN_FOR_ALL)
+
+-- poll-count --
+// event: vote
+// want: ^log A 62822@s.whatsapp.net B 0$
+const { default: makeWASocket, getAggregateVotesInPollMessage } = require("baileys")
+const sock = makeWASocket({})
+const poll = { pollCreationMessageV3: { name: "?", options: [{ optionName: "A" }, { optionName: "B" }] } }
+sock.ev.on("messages.update", async (updates) => {
+  for (const { key, update } of updates) if (update.pollUpdates && key.id === "POLL") {
+    const [a, b] = getAggregateVotesInPollMessage({ message: poll, pollUpdates: update.pollUpdates })
+    console.log(a.name, a.voters.join(), b.name, b.voters.length)
+  }
+})
+
+-- poll-votes --
+// load: only
+// want: log ok
+import makeWASocket, { getAggregateVotesInPollMessage } from 'baileys'
+if (typeof getAggregateVotesInPollMessage !== 'function') throw new Error('getAggregateVotesInPollMessage is ' + typeof getAggregateVotesInPollMessage)
+console.log('ok')
+
+-- poll --
+// say: go
+// want: ^poll 
+import makeWASocket from 'baileys'
+const sock = makeWASocket({})
+sock.ev.on('messages.upsert', async ({ messages: [m] }) => { await sock.sendMessage(m.key.remoteJid, { poll: { name: 'My Poll', values: ['A', 'B'], selectableCount: 1, toAnnouncementGroup: false } }) })
+
+-- profile --
+// load: only
+// want: log ok
+import makeWASocket from 'baileys'
+const sock = makeWASocket({})
+const need = ['profilePictureUrl','updateProfilePicture','removeProfilePicture','updateProfileStatus','updateProfileName','fetchStatus','getBusinessProfile','updateBlockStatus','fetchBlocklist']
+const miss = need.filter((n) => typeof sock[n] !== 'function'); if (miss.length) throw new Error('missing ' + miss.join(', '))
+console.log('ok')
+
+-- proto-bytes --
+// say: @image
+// want: ^log abcdef 12 imageMessage
+import makeWASocket, { proto, getContentType } from "baileys"
+const sock = makeWASocket({})
+sock.ev.on("messages.upsert", ({ messages: [m] }) => {
+  const i = m.message.imageMessage, copy = proto.Message.decode(proto.Message.encode(m.message).finish())
+  if (!Buffer.from(copy.imageMessage.mediaKey).equals(i.mediaKey)) throw new Error("the copy differs")
+  console.log(Buffer.from(i.fileSha256).toString("hex"), i.fileLength.toNumber(), getContentType(m.message))
+})
+
+-- ptv --
+// say: go
+// want: ptvMessage
+import makeWASocket from 'baileys'
+const sock = makeWASocket({})
+sock.ev.on('messages.upsert', async ({ messages: [m] }) => { await sock.sendMessage(m.key.remoteJid, { video: Buffer.from('xxxxxxxx'), ptv: true }) })
+
+-- quickstart --
+// say: ping
+// want: send .*pong
+import makeWASocket, { DisconnectReason, isLidUser, isPnUser, normalizeMessageContent, useMultiFileAuthState } from 'baileys'
+import { Boom } from '@hapi/boom'
+import qrcode from 'qrcode-terminal'
+async function main() {
+    const { state, saveCreds } = await useMultiFileAuthState('auth_info_baileys')
+    const sock = makeWASocket({ auth: state, autoConnect: false })
+    sock.ev.on('creds.update', saveCreds)
+    sock.ev.on('connection.update', ({ connection, lastDisconnect, qr }) => {
+        if (qr) qrcode.generate(qr, { small: true })
+        if (connection === 'open') console.log('opened connection')
+    })
+    sock.ev.on('messages.upsert', async ({ messages, type }) => {
+        if (type !== 'notify') return
+        for (const m of messages) {
+            const jid = m.key.remoteJid
+            const isDirectChat = !!jid && (isPnUser(jid) || isLidUser(jid))
+            if (!isDirectChat || m.key.fromMe) continue
+            const content = normalizeMessageContent(m.message)
+            const text = content?.conversation ?? content?.extendedTextMessage?.text
+            if (text?.toLowerCase() !== 'ping') continue
+            try { await sock.sendMessage(jid, { text: 'pong' }) } catch (error) { console.error('could not reply:', error) }
+        }
+    })
+    await sock.connect()
+}
+main().catch(error => console.error('could not connect:', error))
+
+-- quoted-media --
+// load: only
+// want: ^log got 11 image
+const { downloadContentFromMessage, getContentType, downloadMediaMessage } = require("@whiskeysockets/baileys")
+const quoted = { imageMessage: { mimetype: "image/jpeg", url: "https://mmg.whatsapp.net/v/x", directPath: "/v/x", mediaKey: Buffer.from("k") } }
+const type = getContentType(quoted), chunks = []
+for await (const c of await downloadContentFromMessage(quoted[type], type.replace("Message", ""))) chunks.push(c)
+const again = await downloadMediaMessage({ message: { viewOnceMessage: { message: quoted } } }, "buffer", {})
+if (!again.equals(Buffer.concat(chunks))) throw new Error("not the same")
+console.log("got", again.length, type.replace("Message", ""))
+
+-- raw-query --
+// load: only
+// want: log ok
+import makeWASocket from 'baileys'
+const sock = makeWASocket({})
+sock.ws.on('CB:edge_routing', () => {})
+const miss = ['query','sendNode','generateMessageTag'].filter((n) => typeof sock[n] !== 'function'); if (miss.length) throw new Error('missing ' + miss.join(', '))
+console.log('ok')
+
+-- reject-call --
+// event: call
+// want: ^call rejectCall \[C1 62822@s.whatsapp.net\]
+import makeWASocket from "baileys"
+const sock = makeWASocket({})
+sock.ev.on("call", async ([c]) => { if (c.status === "offer" && c.date instanceof Date) await sock.rejectCall(c.id, c.from) })
+
+-- relay-nodes --
+// say: go
+// want: payload .*biz_bot
+const { default: makeWASocket } = require("@whiskeysockets/baileys")
+const sock = makeWASocket({})
+sock.ev.on('messages.upsert', async ({ messages: [m] }) => {
+  await sock.relayMessage(m.key.remoteJid, { extendedTextMessage: { text: 'Hi' } }, { additionalNodes: [{ tag: 'bot', attrs: { biz_bot: '1' } }] })
+  console.log('sent without a word about additionalNodes')
+})
+
+-- relay-plain --
+// say: go
+// want: payload .*nativeFlowMessage
+const { default: makeWASocket } = require("@whiskeysockets/baileys")
+const sock = makeWASocket({})
+sock.ev.on('messages.upsert', async ({ messages: [m] }) => {
+  await sock.relayMessage(m.key.remoteJid, { interactiveMessage: { body: { text: 'Halo' }, footer: { text: 'x' }, nativeFlowMessage: { buttons: [{ name: 'single_select', buttonParamsJson: JSON.stringify({ title: 'Pilih', sections: [{ title: 'A', rows: [{ title: 'Satu', id: '1' }] }] }) }], messageParamsJson: '{}' } } }, {})
+})
+
+-- replybuttons --
+// say: go
+// want: payload .*nativeFlowMessage
+const { default: makeWASocket } = require('baileys')
+const sock = makeWASocket({})
+sock.ev.on('messages.upsert', async ({ messages }) => {
+  await sock.sendMessage(messages[0].key.remoteJid, { replyButtons: { header: { title: 'Confirm' }, body: 'Continue?', footer: 'Shop', buttons: [{ id: 'yes', text: 'Yes' }, { id: 'no', text: 'No' }] } })
+})
+
+-- schedule --
+// say: go
+// want: ^schedule
+import makeWASocket from 'baileys'
+const sock = makeWASocket({})
+sock.ev.on('messages.upsert', async ({ messages: [m] }) => { await sock.sendMessage(m.key.remoteJid, { text: 'nanti' }, { scheduledTimestamp: new Date(Date.now() + 3600e3) }) })
+
+-- smsg --
+// say: .tes
+// want: send .*jalan
+const { default: makeWASocket, proto, jidDecode, getContentType, areJidsSameUser, downloadContentFromMessage } = require("@whiskeysockets/baileys")
+const sock = makeWASocket({})
+sock.decodeJid = (jid) => jid
+const smsg = (conn, m, store) => {
+  if (!m) return m
+  let M = proto.WebMessageInfo
+  if (m.key) { m.id = m.key.id; m.isBaileys = m.id.startsWith('BAE5') && m.id.length === 16; m.chat = m.key.remoteJid; m.fromMe = m.key.fromMe; m.isGroup = m.chat.endsWith('@g.us')
+    m.sender = conn.decodeJid(m.fromMe && conn.user.id || m.participant || m.key.participant || m.chat || '') }
+  if (m.message) { m.mtype = getContentType(m.message); m.msg = (m.mtype == 'viewOnceMessage' ? m.message[m.mtype].message[getContentType(m.message[m.mtype].message)] : m.message[m.mtype])
+    m.body = m.message.conversation || m.msg.caption || m.msg.text || ''
+    let quoted = m.quoted = m.msg.contextInfo ? m.msg.contextInfo.quotedMessage : null
+    m.mentionedJid = m.msg.contextInfo ? m.msg.contextInfo.mentionedJid : [] }
+  m.text = m.msg.text || m.msg.caption || m.message.conversation || ''
+  m.reply = (text, chatId = m.chat, options = {}) => conn.sendMessage(chatId, { text: text, ...options }, { quoted: m })
+  m.copy = () => exports.smsg(conn, M.fromObject(M.toObject(m)))
+  return m
+}
+sock.ev.on('messages.upsert', async ({ messages }) => { const m = smsg(sock, messages[0]); if (m.text === '.tes') m.reply('jalan ' + m.mtype) })
+
+-- spawn-ffmpeg --
+// load: only
+// want: log done 0
+const { spawn } = require('child_process')
+const p = spawn('sh', ['-c', 'echo hi']); let out = ''
+p.stdout.on('data', (d) => out += d); p.on('close', (code) => console.log('done', code, out.trim()))
+
+-- status --
+// say: go
+// want: payload status@broadcast.*to=1@s
+import makeWASocket from 'baileys'
+const sock = makeWASocket({})
+sock.ev.on('messages.upsert', async ({ messages: [m] }) => { await sock.sendMessage('status@broadcast', { text: 'halo' }, { statusJidList: ['1@s.whatsapp.net'], backgroundColor: '#ff0000', font: 1 }) })
+
+-- store --
+// load: only
+// want: log ok
+const { makeInMemoryStore } = require("@whiskeysockets/baileys"); const store = makeInMemoryStore({})
+Object.keys(store.contacts); store.messages; store.chats.all?.(); console.log('ok')
+
+-- streams --
+// load: only
+// want: log hello
+const fs = require('fs'); const { PassThrough } = require('stream')
+const w = fs.createWriteStream('x.txt'); w.write('hel'); w.end('lo'); w.on('finish', () => fs.createReadStream('x.txt').on('data', (d) => console.log(d.toString())))
+
+-- syntax-core --
+// load: only
+// want: log ok
+class A { #x = 1; static y = 2; static { this.z = 3 } get x() { return this.#x } }
+let a = null; a ??= 5; const o = { ...{ b: 1 } }; const [q, ...r] = [1, 2, 3]
+if ('a1'.replace(/(?<=a)\d/, '') !== 'a' || [1, 2].at(-1) !== 2 || [1, 2, 3].findLast((v) => v < 3) !== 2) throw new Error('lib')
+if ('2024-01'.match(/(?<y>\d+)-(?<m>\d+)/).groups.y !== '2024' || !/\p{L}/u.test('é') || 10n ** 2n !== 100n) throw new Error('re')
+console.log('ok')
+
+-- tagall --
+// chat: group
+// say: go
+// want: send .*22@lid
+const { default: makeWASocket } = require("@whiskeysockets/baileys")
+const sock = makeWASocket({})
+sock.ev.on('messages.upsert', async ({ messages: [m] }) => { const g = await sock.groupMetadata(m.key.remoteJid); await sock.sendMessage(m.key.remoteJid, { text: 'halo semua', mentions: g.participants.map(a => a.id) }, { quoted: m }) })
+
+-- user-id --
+// load: only
+// want: log 628
+const { default: makeWASocket } = require("@whiskeysockets/baileys"); const sock = makeWASocket({})
+console.log(sock.user.id.split(':')[0])
+
+-- user-jid --
+// load: only
+// want: log 628111222333@s.whatsapp.net$
+const { default: makeWASocket } = require("@whiskeysockets/baileys"); const sock = makeWASocket({})
+console.log(sock.user.id.split(':')[0] + '@s.whatsapp.net')
+
+-- watchfile --
+// load: only
+// want: log loaded
+const fs = require('fs')
+let file = require.resolve(__filename)
+fs.watchFile(file, () => { fs.unwatchFile(file); delete require.cache[file]; require(file) })
+console.log('loaded')
+
+-- welcome --
+// event: join
+// want: send .*Welcome
+import makeWASocket from 'baileys'
+const sock = makeWASocket({})
+sock.ev.on('group-participants.update', async ({ id, participants, action }) => {
+  if (action === 'add') await sock.sendMessage(id, { text: 'Welcome @' + (participants[0].id ?? participants[0]).split('@')[0], mentions: [participants[0].id ?? participants[0]] })
+})
+
+-- wrapper-buttons --
+// say: go
+// want: payload .*nativeFlowMessage
+const { default: makeWASocket, proto, generateWAMessageFromContent } = require("@whiskeysockets/baileys")
+const sock = makeWASocket({})
+sock.ev.on('messages.upsert', async ({ messages: [m] }) => {
+  let msg = generateWAMessageFromContent(m.key.remoteJid, { viewOnceMessage: { message: {
+    messageContextInfo: { deviceListMetadata: {}, deviceListMetadataVersion: 2 },
+    interactiveMessage: proto.Message.InteractiveMessage.create({
+      body: proto.Message.InteractiveMessage.Body.create({ text: "Halo" }),
+      footer: proto.Message.InteractiveMessage.Footer.create({ text: "Bot" }),
+      header: proto.Message.InteractiveMessage.Header.create({ title: "Menu", subtitle: "", hasMediaAttachment: false }),
+      nativeFlowMessage: proto.Message.InteractiveMessage.NativeFlowMessage.create({ buttons: [
+        { name: "quick_reply", buttonParamsJson: JSON.stringify({ display_text: "Menu", id: ".menu" }) },
+        { name: "cta_url", buttonParamsJson: JSON.stringify({ display_text: "Web", url: "https://example.com", merchant_url: "https://example.com" }) }] }),
+    }) } } }, { userJid: m.sender, quoted: m })
+  await sock.relayMessage(msg.key.remoteJid, msg.message, { messageId: msg.key.id })
+})
+

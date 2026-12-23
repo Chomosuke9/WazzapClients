@@ -19,9 +19,10 @@ import (
 	"github.com/chomosuke9/wazzapclients/internal/protojs"
 )
 
-// The files in testdata/baileys are bots as people write them for Baileys:
-// from its documentation (the first ones it shows), and the ways of its
-// forks and of the scripts that go around. Each says what it's sent (say, in
+// testdata/baileys.txt has bots as people write them for Baileys: from its
+// documentation (the first ones it shows), and the ways of its forks and of
+// the scripts that go around. Each comes after a line with its name
+// (-- poll --), and says what it's sent (say, in
 // chat) or told (event), and what it must do (want), one of the lines
 // baileysBackend keeps. One with "load: only" just has to run.
 
@@ -180,26 +181,30 @@ var happenings = map[string]struct {
 	"reaction": {"messages.reaction", []any{model.Fields{"key", model.Fields{"remoteJid", "22@lid", "id", "OUT", "fromMe", true}, "reaction", model.Fields{"text", "👍"}}}},
 }
 
+// botRe begins a bot in testdata/baileys.txt.
+var botRe = regexp.MustCompile(`(?m)^-- (\S+) --\n`)
+
 var headRe = regexp.MustCompile(`(?m)^// (\w+): (.*)$`)
 
 func TestBaileysBots(t *testing.T) {
-	files, _ := filepath.Glob("testdata/baileys/*.js")
-	if len(files) < 74 {
-		t.Fatalf("%d bots", len(files))
+	all, err := os.ReadFile("testdata/baileys.txt")
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, path := range files {
-		t.Run(strings.TrimSuffix(filepath.Base(path), ".js"), func(t *testing.T) {
+	text := strings.ReplaceAll(string(all), "\r\n", "\n") // a Windows checkout
+	names, bots := botRe.FindAllStringSubmatch(text, -1), botRe.Split(text, -1)[1:]
+	if len(names) < 74 {
+		t.Fatalf("%d bots", len(names))
+	}
+	for i, d := range bots {
+		t.Run(names[i][1], func(t *testing.T) {
 			t.Parallel()
-			d, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
 			head := map[string]string{}
-			for _, m := range headRe.FindAllStringSubmatch(string(d), -1) {
+			for _, m := range headRe.FindAllStringSubmatch(d, -1) {
 				head[m[1]] = m[2]
 			}
 			b := &baileysBackend{payloads: map[string]string{}, known: map[string]*model.Message{}}
-			if err := CheckBot(string(d)); err != nil {
+			if err := CheckBot(d); err != nil {
 				t.Fatal(err)
 			}
 			dir := t.TempDir()
@@ -211,7 +216,7 @@ func TestBaileysBots(t *testing.T) {
 			}
 			h := &botHost{fs: make(chan func(), 1000)}
 			ended := false
-			bot := StartBot(BotOptions{ID: "x", Name: "bot.js", Source: string(d), Dir: dir, Data: dir, Now: time.Now,
+			bot := StartBot(BotOptions{ID: "x", Name: "bot.js", Source: d, Dir: dir, Data: dir, Now: time.Now,
 				Context: &command.Context{Backend: b, Host: h, Input: "test"}, Mine: func(string) {},
 				Log: func(s string, bad bool) {
 					if bad {

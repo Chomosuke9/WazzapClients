@@ -1228,7 +1228,7 @@ internal/usercmd/  slash commands the user adds from JavaScript files (docs/comm
                    hypermeow's descriptors: Object.keys(message)[0] must be the message's type. What only WhatsApp answers is a
                    name in model.ScriptCalls, done in wa/script.go; events are model.ScriptEvents, made in wa/scriptevents.go
                    only while a script listens. makeWASocket's socket names people by phone number (bots compare those), the
-                   global sock and ctx by LID (flows keep those). testdata/baileys has a bot for each thing people do: add one
+                   global sock and ctx by LID (flows keep those). testdata/baileys.txt has a bot for each thing people do: add one
                    with whatever you add
                    A bot (bot.go, docs/bots.md) is a script that goes on, on the same engine and sock but with no limits:
                    free.go gives it files, fetch, programs and media, node/node.js Node's modules, node/bot.js the bot
