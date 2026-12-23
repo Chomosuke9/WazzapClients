@@ -296,11 +296,12 @@ func TestCamel(t *testing.T) {
 
 // TestBotDocs checks that the code in docs/bots.md is read.
 func TestBotDocs(t *testing.T) {
-	d, err := os.ReadFile("../../docs/bots.md")
+	file, err := os.ReadFile("../../docs/bots.md")
 	if err != nil {
 		t.Fatal(err)
 	}
-	blocks := strings.Split(string(d), "```js\n")[1:]
+	d := strings.ReplaceAll(string(file), "\r\n", "\n") // a Windows checkout
+	blocks := strings.Split(d, "```js\n")[1:]
 	if len(blocks) < 3 {
 		t.Fatal("no code there")
 	}
@@ -324,14 +325,14 @@ func TestBotDocs(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, m := range mods.FindAllStringSubmatch(string(src), -1) {
-			if n := m[1]; !strings.Contains(n, "baileys") && !slices.Contains(some, n) && !strings.Contains(string(d), "`"+n+"`") {
+			if n := m[1]; !strings.Contains(n, "baileys") && !slices.Contains(some, n) && !strings.Contains(d, "`"+n+"`") {
 				t.Errorf("the module %s isn't in the page", n)
 			}
 		}
 	}
 
 	// And every function of sock, in the section that says it has them all.
-	_, list, _ := strings.Cut(string(d), "### Every function of `sock`")
+	_, list, _ := strings.Cut(d, "### Every function of `sock`")
 	list, _, _ = strings.Cut(list, "\n### ")
 	bt := startBot(t, `const s = require("baileys").default({}), l = new Set();
 for (let p = s; p && p !== Object.prototype; p = Object.getPrototypeOf(p)) for (const k of Object.getOwnPropertyNames(p)) if (typeof s[k] === "function") l.add(k);
