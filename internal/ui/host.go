@@ -330,6 +330,7 @@ type host struct {
 	clock   frameClock
 	focused bool
 	hwnd    uintptr // the window's handle on Windows, once known
+	unread  int     // every account's unread chats, on the taskbar button (showBadge)
 	// Files dragged over the window (see desktop.EnableDrop): dragging is
 	// set while a drag with files is over it, and drops gets the paths.
 	dragging atomic.Bool
@@ -808,6 +809,7 @@ func (h *host) windowEvent(e event.Event) (closed bool, err error) {
 			h.hwnd = hwnd
 			desktop.SetWindowIcon(hwnd, appIcon)
 			h.enableDrop(hwnd)
+			h.showBadge() // after enableDrop, which it needs
 		}
 	}
 	return false, nil

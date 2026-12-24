@@ -622,13 +622,18 @@ func (h *host) flushNotes() {
 	h.armNotes()
 }
 
-// updateTooltip counts every account's unread chats on the tray icon.
+// updateTooltip counts every account's unread chats on the tray icon and
+// the window's taskbar button.
 func (h *host) updateTooltip() {
 	total := 0
 	for _, n := range h.notifiers() {
 		total += max(n.unread, 0)
 	}
 	setTooltip(tooltipText(total))
+	if total != h.unread {
+		h.unread = total
+		h.showBadge()
+	}
 }
 
 // bgView is what a background account does, for its status line.

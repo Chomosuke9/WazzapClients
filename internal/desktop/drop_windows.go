@@ -207,6 +207,7 @@ var target = &dropTarget{vtbl: &[7]uintptr{
 var subclassProc = syscall.NewCallback(func(hwnd, msg, wParam, lParam uintptr) uintptr {
 	dropMu.Lock()
 	old, capture := dropOld[hwnd], captureMsg
+	badge, button := badgeMsg, buttonMsg
 	dropMu.Unlock()
 	switch {
 	case msg == dropMsg && dropMsg != 0:
@@ -217,6 +218,11 @@ var subclassProc = syscall.NewCallback(func(hwnd, msg, wParam, lParam uintptr) u
 	case msg == capture && capture != 0:
 		setAffinity(hwnd, wParam != 0) // capture_windows.go
 		return 0
+	case msg == badge && badge != 0:
+		showBadge(hwnd) // badge_windows.go
+		return 0
+	case msg == button && button != 0:
+		showBadge(hwnd) // then on to the window's own procedure
 	case msg == wmNCDestroy:
 		procRevokeDragDrop.Call(hwnd)
 		procSetWindowLongPtrW.Call(hwnd, gwlpWndProc, old)

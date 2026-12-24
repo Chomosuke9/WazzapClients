@@ -893,6 +893,9 @@ Gotchas already found in the pinned version (v0.10.x):
   INITIAL_BOOTSTRAP brings the chats, RECENT and FULL their older messages, each from 0%.
   The phone doesn't reliably send 100% and can stop for minutes, so older messages are
   waited for (`SyncEvent.Waiting`), across restarts too (`history_progress` in `wz_meta`).
+- The phone's Linked devices list shows the name in `DeviceProps.Os`, sent only as
+  the device links: "WazzapClients (<host name>)" (`linkedName`,
+  `internal/wa/paircode.go`). A device linked before keeps its name until it links again.
 - A connected client that sends presence "available" shows you online and stops the
   phone from notifying. The open account sends it as it connects (`sendPresence`); a
   background account sends "unavailable" (`SetBackground`).
@@ -1408,7 +1411,10 @@ while the window is minimized and Gio draws no frames.
   background account's name the account ("Alice · Work") and show while the window
   has focus. Clicking one, or its Reply or Mark as read, switches to its account
   first (`host.route`); Reply and Mark as read wait until it's online (`host.later`).
-  The tray tooltip counts every account's unread chats.
+  The tray tooltip counts every account's unread chats, and so does the badge on
+  the window's taskbar button (Windows; `internal/ui/badge.go`): an overlay icon,
+  `desktop.SetBadge`, set on the window's thread and again whenever Explorer
+  makes the button anew (`TaskbarButtonCreated`).
 
 ## Conventions
 

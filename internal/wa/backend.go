@@ -232,7 +232,8 @@ func Open(dataDir string, debug bool) (*Backend, error) {
 	}
 
 	osInfo.Do(func() {
-		store.SetOSInfo("WazzapClients", [3]uint32{0, 1, 0})
+		host, _ := os.Hostname()
+		store.SetOSInfo(linkedName(host), [3]uint32{0, 1, 0})
 		store.DeviceProps.PlatformType = waCompanionReg.DeviceProps_DESKTOP.Enum()
 	})
 
