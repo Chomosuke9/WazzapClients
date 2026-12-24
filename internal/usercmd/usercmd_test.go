@@ -606,3 +606,98 @@ func TestExamples(t *testing.T) {
 		}
 	}
 }
+
+// docsBackend has a message of yours, and keeps what the page's commands do.
+type docsBackend struct {
+	testBackend
+	did []string
+}
+
+func (b *docsBackend) mine() []*model.Message {
+	return []*model.Message{{ID: "old", ChatID: "g", Text: "older", FromMe: true, Receipt: model.Sent, Time: time.Unix(0, 0)}, {ID: "m", ChatID: "g", Text: "hello", FromMe: true, Receipt: model.Sent, Time: time.Unix(0, 0)}}
+}
+func (b *docsBackend) Messages(string, int) []*model.Message { return b.mine() }
+func (b *docsBackend) MessagesFrom(_, id string, _ int) []*model.Message {
+	return slices.DeleteFunc(b.mine(), func(m *model.Message) bool { return m.ID != id })
+}
+func (b *docsBackend) Edit(m *model.Message, d model.Draft) {
+	b.did = append(b.did, "edit "+m.ID+" "+d.Text)
+}
+func (b *docsBackend) SendPoll(_ string, p model.Poll) *model.Message {
+	b.did = append(b.did, "poll "+p.Question)
+	return b.mine()[1]
+}
+func (b *docsBackend) SendFile(_ string, _ model.Attachment, d model.Draft) *model.Message {
+	b.did = append(b.did, "file "+d.Text)
+	return b.mine()[1]
+}
+
+// Every example of the page loads, the recipes run, and it names each
+// command of the app's own, whose name can't be taken.
+func TestCommandDocs(t *testing.T) {
+	file, err := os.ReadFile("../../docs/commands.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := strings.ReplaceAll(string(file), "\r\n", "\n") // a Windows checkout
+	for _, c := range command.All {
+		if !strings.Contains(d, "`"+c.Name+"`") {
+			t.Errorf("the app's own /%s isn't in the page", c.Name)
+		}
+	}
+	path := filepath.Join(t.TempDir(), "a.txt")
+	if err := os.WriteFile(path, []byte("a\nb\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	recipes := map[string]struct {
+		values []command.Value
+		want   string
+	}{
+		"vote":       {val("Lunch? | Pizza | Sushi"), "poll Lunch?"},
+		"shout_last": {nil, "edit m HELLO"},
+		"make_admin": {[]command.Value{{Text: "@Budi", ID: "22@lid"}}, "group 22@lid"},
+		"lines":      {nil, "file 2 lines"},
+	}
+	for _, b := range strings.Split(d, "```js\n")[1:] {
+		src, _, _ := strings.Cut(b, "```")
+		if !strings.HasPrefix(src, "command(") {
+			continue // a part of one
+		}
+		c, err := Load([]byte(src))
+		if err != nil {
+			t.Errorf("%v in\n%s", err, src)
+			continue
+		}
+		x, ok := recipes[c.Cmd.Name]
+		if !ok {
+			continue
+		}
+		delete(recipes, c.Cmd.Name)
+		r := newRunner(t, src, x.values)
+		r.c.Info = &model.ChatInfo{IsGroup: true, Members: []model.Member{{ID: "1@lid", Name: "You", Me: true, Admin: true}, members[1]}}
+		db := &docsBackend{}
+		r.c.Backend = db
+		r.c.Host = &docsHost{testHost: r.h, b: db, path: path}
+		r.h.click = func(n *command.Note) { n.Buttons[0].Run() }
+		if err := r.run(); err != nil || r.failed() != "" || !slices.Equal(db.did, []string{x.want}) {
+			t.Errorf("/%s: %v %s, did %q, not %q", c.Cmd.Name, err, r.failed(), db.did, x.want)
+		}
+	}
+	for name := range recipes {
+		t.Errorf("/%s isn't in the page", name)
+	}
+}
+
+type docsHost struct {
+	*testHost
+	b    *docsBackend
+	path string
+}
+
+func (h *docsHost) PickFile(_ string, done func(model.Attachment)) {
+	done(model.Attachment{Path: h.path, Media: model.MediaDocument})
+}
+func (h *docsHost) Group(q model.GroupRequest, done func(model.GroupEvent)) {
+	h.b.did = append(h.b.did, "group "+strings.Join(q.Members, ","))
+	done(model.GroupEvent{ChatID: q.ChatID, Members: []model.MemberResult{{ID: q.Members[0]}}})
+}

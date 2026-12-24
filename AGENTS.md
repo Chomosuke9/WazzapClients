@@ -1226,6 +1226,7 @@ internal/usercmd/  slash commands the user adds from JavaScript files (docs/comm
                    which hold the added commands. docs/commands.md lists what differs from Baileys,
                    and docs/commands/wazzap.d.ts types it all: change both with the functions.
                    docs/bots.md lists every function of sock and every module, which TestBotDocs checks.
+                   TestCommandDocs runs the recipes of docs/commands.md and checks it names each command of the app's own
                    What scripts have besides is JavaScript in node/, compiled once, on pieces Go gives (env.go, free.go,
                    programs.go): core, streams, intl and baileys.js for commands too; node.js, modules.js (stand-ins for the npm
                    packages bots load, which one in node_modules replaces) and bot.js for bots. baileys.js makes sendMessage's
@@ -1254,6 +1255,8 @@ internal/bot/      the Bot builder's bots: rules (rule.go: when, where, who, ste
                    if it can do harm, in `Powers`. The flows in docs/flows (a few examples) are written here, in
                    English, never copied from other bots; flows_test.go plays each from its file, and all-flows.zip has to
                    hold the same ones
+                   docs/flows.md says all a flow's file may hold, for people and AIs that write one by hand: a new field, kind or
+                   value of a block goes there too, which TestFlowDocs checks, with every example of the page
                    Try it runs code and opens pages for real, through a `Trial` (trial.go): the code's Backend is a stand-in
                    around a nil one, and `usercmd`'s `trials` has the functions of sock that may use it, so a function added
                    there needs its methods here. A value nothing gave is emptied and noted (`Blanks`), never sent as {name}.

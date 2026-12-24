@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -231,6 +232,85 @@ func TestReadyWeb(t *testing.T) {
 		"wttr.in/London": `{"current_condition":[{"temp_C":"31","FeelsLikeC":"35","humidity":"60","windspeedKmph":"9","weatherDesc":[{"value":"Sunny"}]}]}`,
 	}}
 	like(t, ready(t, "Weather").gives(".weather London", 1)[0], `Weather in London\*\n\nSunny\n🌡️ 31°C, feels like 35°C.*9 km/h$`)
+}
+
+// TestFlowDocs checks docs/flows.md, which people and AIs write flows from:
+// each example is read whole and can run, and every kind of block and field
+// is there.
+func TestFlowDocs(t *testing.T) {
+	file, err := os.ReadFile("../../docs/flows.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := strings.ReplaceAll(string(file), "\r\n", "\n") // a Windows checkout
+	examples := strings.Split(d, "```json\n")[1:]
+	if len(examples) < 5 {
+		t.Fatal("no examples there")
+	}
+	for _, x := range examples {
+		x, _, _ = strings.Cut(x, "```")
+		src := strings.TrimSpace(x)
+		switch {
+		case strings.Contains(src, `"wazzapFlow"`):
+		case strings.Contains(src, `"blocks"`):
+			src = `{"wazzapFlow": 1, ` + src[1:]
+		default: // a block alone
+			src = `{"wazzapFlow": 1, "blocks": [{"id": 1, "kind": "message", "match": "any"}, ` + src + `], "links": [{"from": 1, "to": 2}]}`
+		}
+		var raw flowFile
+		strict := json.NewDecoder(strings.NewReader(src))
+		strict.DisallowUnknownFields()
+		if err := strict.Decode(&raw); err != nil {
+			t.Errorf("%v in\n%s", err, x)
+			continue
+		}
+		flows, _, err := ReadFlows([]byte(src))
+		if err != nil {
+			t.Errorf("%v in\n%s", err, x)
+			continue
+		}
+		f := flows[0].Flow
+		if err := f.check(BlockName); err != nil {
+			t.Errorf("%v in\n%s", err, x)
+		}
+		if len(f.Links) != len(raw.Links) {
+			t.Errorf("a wire goes wrong in\n%s", x)
+		}
+		led := map[int]bool{}
+		for _, l := range f.Links {
+			led[l.To] = true
+		}
+		for i := range f.Blocks {
+			if b := &f.Blocks[i]; !b.Starts() && !led[b.ID] {
+				t.Errorf("nothing leads to block %d in\n%s", b.ID, x)
+			}
+		}
+	}
+	for _, k := range blockKinds {
+		if !strings.Contains(d, "`"+string(k)+"`") {
+			t.Errorf("the block %s isn't in the page", k)
+		}
+	}
+	// chats, chat, path and snippet are left out of files.
+	b := reflect.TypeFor[Block]()
+	for i := range b.NumField() {
+		n, _, _ := strings.Cut(b.Field(i).Tag.Get("json"), ",")
+		if !slices.Contains([]string{"chats", "chat", "path", "snippet"}, n) && !strings.Contains(d, "`"+n+"`") && !strings.Contains(d, "`\""+n+"\"") {
+			t.Errorf("the field %s isn't in the page", n)
+		}
+	}
+	// A carousel's cards need pictures, which files leave out.
+	ix := reflect.TypeFor[model.InteractiveDraft]()
+	for i := range ix.NumField() {
+		if n := ix.Field(i).Name; n != "Cards" && !strings.Contains(d, "`"+n+"`") && !strings.Contains(d, "`\""+n+"\"") {
+			t.Errorf("an interactive message's %s isn't in the page", n)
+		}
+	}
+	for n := range (&Hit{}).Values(Sample{}) {
+		if !strings.Contains(d, "`{"+n+"}`") && !strings.HasPrefix(n, "arg") && n != "quote" && n != "sender" { // other names for {text} and {name}
+			t.Errorf("the value %s isn't in the page", n)
+		}
+	}
 }
 
 // TestPick picks among a text's lines, and between two numbers.

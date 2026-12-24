@@ -56,6 +56,9 @@ fill it in on the right. A block that still needs something says so.
 too, but stays off. Closing the editor without saving keeps your changes until the app closes. With
 nothing selected, the right side shows what the flow did lately.
 
+To write a flow as a file instead, by hand or with an AI, see [Writing a flow as a file](flows.md): it lists every
+block with its fields.
+
 | Blocks | |
 | --- | --- |
 | **Start** | Message (with a rule's choices), Someone joins, Someone leaves, Someone reacts (to a message of yours), At a time |
@@ -65,6 +68,8 @@ nothing selected, the right side shows what the flow did lately.
 | **The chat** | Mark as read, Delete their message, Manage the group |
 
 ### Flows as files
+
+What's inside one is in [Writing a flow as a file](flows.md).
 
 **Export**, at the top of the editor, saves a flow to Downloads as a `.flow.json` file, and **Export all flows**, under
 Your bots, saves them all to a zip. **Import flows** takes such files, several at once, or a zip of them.
@@ -116,7 +121,7 @@ ctx.vars.total = Number(ctx.vars.cups) * 3;
 return "$" + ctx.vars.total;
 ```
 
-Only what the code returns is kept: without `return` the value stays empty. A value that nothing
+The value the block names is what the code returns: without `return` it stays empty. A value that nothing
 gave on the way taken is left out of a message, and the flow's log says so. The editor points out
 code that returns nothing, and names no block before gives.
 

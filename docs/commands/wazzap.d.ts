@@ -88,7 +88,7 @@ interface Key {
 interface Message {
   key: Key;
   text: string;
-  /** The sender's name. */
+  /** The sender's name in a group; empty for your own messages and in a chat with one person. */
   sender: string;
   senderId: string;
   fromMe: boolean;
