@@ -5,7 +5,7 @@ text library) to use far less memory for fonts, and lets the app swap emoji
 pictures. `gio.patch` patches Gio (`gioui.org`) so it lets go of pictures it
 drew and keeps work between the frames of a scrolling list. `hypermeow.patch` patches hypermeow (`github.com/polymorfa/hypermeow`)
 so it decrypts status updates, can send to some of status@broadcast, can take scheduled messages back,
-sends stickers with a sound as stickers, chat themes as chat themes and Zaps as Zaps, adds options to polls,
+sends stickers with a sound as stickers, chat themes as chat themes and Zaps as Zaps, adds options to polls, sets attributes of your own on a message's stanza,
 can send a group message to some of its members (a group history bundle), reads a group's Send message history setting, reads a user's default disappearing-messages timer (`disappearing_patch.go`), and asks for missed messages in batches. `go.mod` replaces the modules with
 `third_party/typesetting`, `third_party/gio` and `third_party/hypermeow`,
 which `apply.sh` builds from the Go module cache and are not checked in:
@@ -171,6 +171,12 @@ What `hypermeow.patch` does (marked `WazzapClients patch`):
   WhatsApp's `statusJidList`. A status goes to the audience chosen on the
   phone this way (`statusAudience`), and a like, a reaction, to its poster
   alone (`internal/wa/statuslike.go`).
+  Other broadcast lists take it too: the server tells linked devices nothing
+  of who is in them, so a script names them (`statusJidList`).
+- `send.go`: `SendRequestExtra.Attrs` are set on the message's stanza over its
+  own, channel posts' too, after what the stanza holds is made by its own type:
+  the `additionalAttributes` of a script's `relayMessage`, and an event's
+  `type="event"`. `attrs_patch_test.go` checks it.
 - `status_patch.go`, `send.go`: a message to `status@broadcast` goes to LIDs
   alone, your own account's included (`statusLIDs`). The server answers a
   list that mixes phone numbers and LIDs with error 400 (whatsmeow issue

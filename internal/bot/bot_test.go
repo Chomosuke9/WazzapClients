@@ -47,6 +47,7 @@ func (f *fake) React(m *model.Message, e string)                       { f.did =
 func (f *fake) MarkRead(c []string)                                    { f.did = append(f.did, "read "+c[0]) }
 func (f *fake) ReportTyping(c string)                                  { f.did = append(f.did, "typing "+c) }
 func (f *fake) MessagesFrom(string, string, int) []*model.Message      { return nil }
+func (f *fake) WhenSent(_, _ string, done func(error))                 { done(nil) }
 func (f *fake) MessagePayload(_, id string) (string, error) {
 	return cmp.Or(f.payloads[id], f.payload, "{}"), nil
 }

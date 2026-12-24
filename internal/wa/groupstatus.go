@@ -115,13 +115,13 @@ func (b *Backend) DeleteGroupStatus(group, id string) error {
 	}
 	jid, err := types.ParseJID(group)
 	if err != nil || jid.Server != types.GroupServer {
-		return errors.New("That isn't a group.")
+		return model.ErrNoStatus // only a group has any
 	}
 	var fromMe bool
 	var participant string
 	if err := b.db.QueryRowContext(b.ctx, `SELECT from_me, participant FROM wz_status WHERE id = ? AND group_jid = ?`,
 		id, group).Scan(&fromMe, &participant); err != nil {
-		return errors.New("No such group status here.")
+		return model.ErrNoStatus
 	}
 	sender := types.EmptyJID
 	if !fromMe {

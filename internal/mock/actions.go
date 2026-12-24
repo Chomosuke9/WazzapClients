@@ -1,7 +1,6 @@
 package mock
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -239,7 +238,7 @@ func (b *Backend) DeleteGroupStatus(group, id string) error {
 			return nil
 		}
 	}
-	return errors.New("No such group status here.")
+	return model.ErrNoStatus
 }
 
 func (b *Backend) Star(m *model.Message, starred bool) {

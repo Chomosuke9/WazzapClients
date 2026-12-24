@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"errors"
 )
 
 // What the JavaScript a user adds (internal/usercmd: slash commands, bots,
@@ -34,6 +35,13 @@ type PayloadOptions struct {
 	// Expires is the seconds after which it disappears, 0 for the chat's
 	// own setting.
 	Expires uint32
+	// Attrs are set on its stanza over those it has by itself.
+	Attrs map[string]string
+	// Handle names the file of a channel's post, as its upload did.
+	Handle string
+	// SameForAll sends every device the message as it is. Without it, a
+	// copy button goes in the form each device shows.
+	SameForAll bool
 }
 
 // StatusChat is the chat ID that status updates are sent to.
@@ -90,6 +98,10 @@ var ScriptCalls = []string{
 	"getCatalog", "getCollections", "getOrderDetails",
 }
 
+// ErrNoStatus is of a group status that isn't stored here
+// (Backend.DeleteGroupStatus).
+var ErrNoStatus = errors.New("No such group status here.")
+
 // ScriptInternals are the ScriptCalls that aren't Baileys': the app's own
 // JavaScript is built on them.
-var ScriptInternals = []string{"listen", "upload", "download"}
+var ScriptInternals = []string{"listen", "upload", "download", "encrypt", "stickerPack"}

@@ -316,14 +316,16 @@ func (b *Backend) sendStickerData(chatID string, jid types.JID, cli *whatsmeow.C
 		return nil
 	}
 	b.emitChat(chatID)
+	done := b.doing(m)
 	go func() {
+		var err error
+		defer func() { done(err) }()
 		// An upload the user can stop, as sendCopy's is.
 		t := b.beginTransfer(chatID, m.ID, true)
 		ctx, cancel := context.WithTimeout(t.context(b.ctx), 5*time.Minute)
 		defer cancel()
 		channel := isChannel(jid)
 		var res whatsmeow.UploadResponse
-		var err error
 		if channel {
 			// A channel's files go as they are (channelmedia.go).
 			res, err = cli.UploadNewsletter(ctx, webp, whatsmeow.MediaImage)
@@ -344,6 +346,7 @@ func (b *Backend) sendStickerData(chatID string, jid types.JID, cli *whatsmeow.C
 		}
 		if t.end() {
 			b.takeBack(chatID, m.ID)
+			err = errTakenBack
 			return
 		}
 		if b.wipes.Load() != wipes {

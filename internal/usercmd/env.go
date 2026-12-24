@@ -317,6 +317,8 @@ func (r *run) native() *goja.Object {
 	})
 	_ = o.Set("readPicked", r.async("sock.sendMessage", r.readFile))
 	_ = o.Set("app", r.async("sock.app", r.sockApp))
+	_ = o.Set("encryptFor", r.async("sock.sendMessage", r.remote("encrypt")))
+	_ = o.Set("stickerPack", r.async("sock.sendMessage", r.remote("stickerPack")))
 	set("sticker", func(c goja.FunctionCall) any {
 		d := bytesArg(c.Argument(0))
 		return r.off("sticker", func() (any, error) {

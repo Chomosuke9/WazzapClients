@@ -82,6 +82,7 @@ func (b *Backend) AddPollOption(m *model.Message, option string) {
 	option = strings.TrimSpace(option)
 	cli := b.connected()
 	if cli == nil || m.Poll == nil || option == "" {
+		b.doing(m)(errNotConnected)
 		return
 	}
 	jid, err := types.ParseJID(m.ChatID)
@@ -97,17 +98,21 @@ func (b *Backend) AddPollOption(m *model.Message, option string) {
 	if err != nil {
 		b.log.Warnf("add an option to %s in %s: %v", m.ID, m.ChatID, err)
 		b.emit(model.NoticeEvent{Text: "Couldn't add the option."})
+		b.doing(m)(err)
 		return
 	}
 	if err := b.store.putPollOption(b.ctx, b.db, m.ChatID, m.ID, addedOption{name: option, who: meVoter, ts: b.now().UnixMilli()}); err != nil {
 		b.log.Warnf("store option of %s in %s: %v", m.ID, m.ChatID, err)
 	}
 	b.emitMessage(m.ChatID, m.ID)
+	done := b.doing(m)
 	go func() {
-		if _, err := b.sendMessage(b.ctx, cli, jid, msg); err != nil {
+		_, err := b.sendMessage(b.ctx, cli, jid, msg)
+		if err != nil {
 			b.log.Warnf("send option of %s in %s: %v", m.ID, m.ChatID, err)
 			b.emit(model.NoticeEvent{Text: "Couldn't send the option."})
 		}
+		done(err)
 	}()
 }
 

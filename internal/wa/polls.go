@@ -536,6 +536,7 @@ func (b *Backend) Votes(m *model.Message) []model.Vote {
 func (b *Backend) VotePoll(m *model.Message, options []int) {
 	cli := b.connected()
 	if cli == nil || m.Poll == nil {
+		b.doing(m)(errNotConnected)
 		return
 	}
 	ctx := b.ctx
@@ -560,6 +561,7 @@ func (b *Backend) VotePoll(m *model.Message, options []int) {
 	if err != nil {
 		b.log.Warnf("vote in %s: %v", m.ChatID, err)
 		b.emit(model.NoticeEvent{Text: "Couldn't vote in this poll."})
+		b.doing(m)(err)
 		return
 	}
 	v := vote{who: meVoter, ts: msg.GetPollUpdateMessage().GetSenderTimestampMS(),
@@ -568,11 +570,14 @@ func (b *Backend) VotePoll(m *model.Message, options []int) {
 		b.log.Warnf("store vote in %s: %v", m.ChatID, err)
 	}
 	b.emitMessage(m.ChatID, m.ID)
+	done := b.doing(m)
 	go func() {
-		if _, err := b.sendMessage(b.ctx, cli, jid, msg); err != nil {
+		_, err := b.sendMessage(b.ctx, cli, jid, msg)
+		if err != nil {
 			b.log.Warnf("send vote in %s: %v", m.ChatID, err)
 			b.emit(model.NoticeEvent{Text: "Couldn't send your vote."})
 		}
+		done(err)
 	}()
 }
 

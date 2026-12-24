@@ -118,7 +118,7 @@ func (b *Bot) result(v goja.Value, vars *goja.Object) {
 }
 
 // trials is what a trial's code may do with its stand-in for the account.
-var trials = map[string]bool{"sock.sendMessage": true, "sock.relayMessage": true, "sock.readMessages": true, "sock.groupMetadata": true, "sock.sendPresenceUpdate": true}
+var trials = map[string]bool{"sock.sendMessage": true, "sock.relayMessage": true, "sock.uploadMedia": true, "sock.readMessages": true, "sock.groupMetadata": true, "sock.sendPresenceUpdate": true}
 
 // StartBot starts a bot, from the UI goroutine.
 func StartBot(o BotOptions) *Bot {

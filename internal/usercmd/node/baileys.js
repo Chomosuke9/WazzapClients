@@ -66,7 +66,7 @@
   const ends = (s) => (j) => !!(typeof j === "string" && j.endsWith(s));
 
   // Messages.
-  const wrappers = ["ephemeralMessage", "viewOnceMessage", "viewOnceMessageV2", "viewOnceMessageV2Extension", "documentWithCaptionMessage", "editedMessage", "groupMentionedMessage", "botInvokeMessage", "lottieStickerMessage", "associatedChildMessage", "groupStatusMessage", "groupStatusMessageV2"];
+  const wrappers = ["audioStickerMessage", "ephemeralMessage", "viewOnceMessage", "viewOnceMessageV2", "viewOnceMessageV2Extension", "documentWithCaptionMessage", "editedMessage", "groupMentionedMessage", "botInvokeMessage", "lottieStickerMessage", "associatedChildMessage", "groupStatusMessage", "groupStatusMessageV2"];
   const normalize = (m) => {
     for (let i = 0; i < 5 && m; i++) {
       const k = wrappers.find((x) => m[x]?.message);
@@ -122,18 +122,23 @@
   };
   const mimes = { image: "image/jpeg", video: "video/mp4", ptv: "video/mp4", audio: "audio/mp4", document: "application/octet-stream", sticker: "image/webp" };
   const kinds = Object.keys(mimes);
+  const isChannel = ends("@newsletter"), isGroup = ends("@g.us"), handles = new Map(); // by the file's directPath
+  const bad = (m) => new Boom(m, { statusCode: 400 });
   const prepareWAMessageMedia = async (c, o = {}) => {
     const kind = kinds.find((k) => c[k]);
     if (!kind) throw new Boom("Invalid media type", { statusCode: 400 });
     let bytes = await bytesFrom(c[kind]);
     if (kind === "sticker") bytes = wrap(await native.sticker(bytes));
     const as = kind === "audio" && c.ptt ? "ptt" : kind === "video" && c.ptv ? "ptv" : kind;
-    const { detected, ...up } = await base.uploadMedia(as, bytes);
+    // A channel's files aren't encrypted, and its post names the upload.
+    const { detected, handle, ...up } = await base.uploadMedia(as, bytes, isChannel(o.jid));
+    if (handle) handles.set(up.directPath, handle);
     const rest = {};
     for (const k of ["caption", "fileName", "title", "jpegThumbnail", "width", "height", "seconds", "ptt", "waveform", "gifPlayback", "gifAttribution", "backgroundArgb", "isAnimated", "isAvatar", "pageCount", "annotations", "contextInfo", "viewOnce", "isLottie"]) if (c[k] !== undefined && c[k] !== null) rest[k] = c[k];
     if (typeof rest.jpegThumbnail === "string") rest.jpegThumbnail = Buffer.from(rest.jpegThumbnail, "base64");
     if (kind === "document") { rest.fileName ??= "file"; rest.title ??= rest.fileName; }
-    if (kind === "audio" && c.ptt) up.waveform ??= new Uint8Array(64).fill(30);
+    if (kind === "audio" && c.ptt) { up.waveform ??= new Uint8Array(64).fill(30); if (o.backgroundColor) rest.backgroundArgb ??= argb(o.backgroundColor); }
+    if (up.contextInfo && rest.contextInfo) rest.contextInfo = { ...up.contextInfo, ...rest.contextInfo };
     const known = kind === "document" ? undefined : detected;
     const part = { ...up, ...rest, mimetype: c.mimetype ?? known ?? mimes[kind] };
     return { [as === "ptv" ? "ptvMessage" : kind + "Message"]: part };
@@ -170,17 +175,35 @@
     if (b.type === "send_location") return params("send_location", { display_text: text });
     return params("quick_reply", { display_text: text, id });
   };
+  // everyDevice are the messages that go the same to phones and computers,
+  // rather than each in the form it shows (nativeFlow.copyButtonFormat).
+  const everyDevice = new WeakSet();
+  const copyFormat = (c, m) => {
+    const x = c.interactive ?? c.replyButtons ?? c, how = x.nativeFlow?.copyButtonFormat ?? x.copyButtonFormat ?? "auto", flow = m.interactiveMessage?.nativeFlowMessage;
+    if (how === "auto" || !flow) return m;
+    if (!["interactive", "offer", "wrapped"].includes(how)) throw bad("copyButtonFormat is auto, interactive, offer or wrapped");
+    if (how === "wrapped") return { documentWithCaptionMessage: { message: m } };
+    const i = flow.buttons.findIndex((b) => b.name === "cta_copy");
+    if (how === "offer" && i >= 0) {
+      const p = JSON.parse(flow.buttons[i].buttonParamsJson), extra = JSON.parse(flow.messageParamsJson);
+      extra.limited_time_offer ??= { text: p.display_text || "Copy code", copy_code: p.copy_code };
+      flow.buttons.splice(i, 1);
+      flow.messageParamsJson = JSON.stringify(extra);
+    }
+    everyDevice.add(m);
+    return m;
+  };
   const textOf = (x) => (x && typeof x === "object" ? x.text ?? "" : x ?? "");
-  const interactive = async (c) => {
+  const interactive = async (c, o) => {
     const h = typeof c.header === "object" && c.header ? c.header : { title: c.header };
     const kind = ["image", "video", "document"].find((k) => c[k] ?? h[k]);
     const m = { header: { title: h.title ?? c.title ?? "", subtitle: h.subtitle ?? c.subtitle ?? "", hasMediaAttachment: false }, body: { text: textOf(c.body ?? c.text ?? c.caption ?? c.contentText) } };
-    if (kind) { m.header.hasMediaAttachment = true; Object.assign(m.header, await prepareWAMessageMedia({ [kind]: c[kind] ?? h[kind], mimetype: c.mimetype ?? h.mimetype, fileName: c.fileName ?? h.fileName, jpegThumbnail: c.jpegThumbnail ?? h.jpegThumbnail })); }
+    if (kind) { m.header.hasMediaAttachment = true; Object.assign(m.header, await prepareWAMessageMedia({ [kind]: c[kind] ?? h[kind], mimetype: c.mimetype ?? h.mimetype, fileName: c.fileName ?? h.fileName, jpegThumbnail: c.jpegThumbnail ?? h.jpegThumbnail }, o)); }
     const l = c.location ?? h.location;
     if (l && typeof l === "object") { m.header.hasMediaAttachment = true; m.header.locationMessage = l; }
     if (c.footer ?? c.footerText) m.footer = { text: textOf(c.footer ?? c.footerText) };
     const cards = c.carousel?.cards ?? c.cards;
-    if (cards) { m.carouselMessage = { cards: await Promise.all(cards.map(interactive)), messageVersion: 1 }; return m; }
+    if (cards) { m.carouselMessage = { cards: await Promise.all(cards.map((x) => interactive(x, o))), messageVersion: 1 }; return m; }
     const flow = c.nativeFlow && !Array.isArray(c.nativeFlow) ? c.nativeFlow : {};
     const list = flow.buttons ?? c.interactiveButtons ?? (Array.isArray(c.nativeFlow) ? c.nativeFlow : undefined) ?? c.buttons ?? c.templateButtons ?? [];
     const extra = flow.messageParamsJson ? JSON.parse(flow.messageParamsJson) : {};
@@ -217,6 +240,62 @@
   const argb = (c) => (typeof c === "number" ? c >>> 0 : (0xff000000 | parseInt(String(c).replace("#", "").slice(-6), 16)) >>> 0);
   const seconds = (d) => (d instanceof Date ? Math.floor(+d / 1000) : typeof d === "string" ? Math.floor(+new Date(d) / 1000) : d > 1e11 ? Math.floor(d / 1000) : d);
   const parentKey = (p) => p.key ?? p;
+  // sealed encrypts a message of type for the one key names, with its
+  // secret: [the key to name it with, what's encrypted].
+  const sealed = async (use, k, type, v, given) => {
+    const { key, ...enc } = await native.encryptFor(use, k, native.protoEncode(type, JSON.stringify(v, b64)), given && bytesOf(given));
+    return [key, enc];
+  };
+  const eventOf = async (e) => {
+    const body = { name: e.name, description: e.description, startTime: seconds(e.startDate ?? e.startTime), extraGuestsAllowed: !!e.extraGuestsAllowed, isCanceled: !!(e.isCancelled ?? e.isCanceled) };
+    if (e.endDate ?? e.endTime) body.endTime = seconds(e.endDate ?? e.endTime);
+    if (e.location) body.location = e.location;
+    if (e.reminderOffsetSec) Object.assign(body, { hasReminder: true, reminderOffsetSec: e.reminderOffsetSec });
+    if (e.call) body.joinLink = "https://call.whatsapp.com/" + (e.call === "video" ? "video/" : "voice/") + await base.createCallLink(e.call);
+    else if (e.joinLink) body.joinLink = e.joinLink;
+    return body;
+  };
+  const answers = { going: 1, notGoing: 2, maybe: 3 };
+  // A chat's theme for everyone in it: its colors, wallpaper, or both.
+  const themeOf = async (t) => {
+    const s = { settingTimestampMs: Date.now() };
+    if (t === false || t === null) return { ...s, clearTheme: true };
+    if (t.colorScheme) s.colorSchemeId = t.colorScheme;
+    const w = t.wallpaper;
+    if (!w && !t.colorScheme) throw bad("chatTheme needs a colorScheme or a wallpaper");
+    const color = (v, clear) => {
+      const h = /^#([0-9a-f]{6})([0-9a-f]{2})?$/i.exec(v);
+      if (!h || h[2] && !clear) throw bad(v + " isn't a color, as #RRGGBB");
+      return parseInt((h[2] ?? "ff") + h[1], 16);
+    };
+    const both = (v, clear) => [color(v.light ?? v.dark ?? v, clear), color(v.dark ?? v.light ?? v, clear)];
+    if (w?.dim !== undefined && !(w.dim >= 0 && w.dim <= 1)) throw bad("dim is from 0 to 1");
+    const dim = w?.dim === undefined ? {} : { dimLevel: w.dim };
+    switch (w?.type) {
+      case undefined: if (w) throw bad("a wallpaper needs a type"); break;
+      case "default": s.defaultWallpaper = { isDoodleEnabled: w.doodle ?? true }; break;
+      case "solid": {
+        const [backgroundLightArgb, backgroundDarkArgb] = both(w.color);
+        s.solidColor = { backgroundLightArgb, backgroundDarkArgb, isDoodleEnabled: w.doodle ?? true };
+        if (w.doodleColor) [s.solidColor.doodleLightArgb, s.solidColor.doodleDarkArgb] = both(w.doodleColor, true);
+        break;
+      }
+      case "stock": s.stockImage = { stockImageId: w.id, ...dim }; break;
+      case "animated": s.animatedWallpaper = { animatedWallpaperId: w.id, ...dim }; break;
+      case "custom": {
+        const { directPath, mediaKey, fileEncSha256, fileSha256 } = await base.uploadMedia("chat-wallpaper-image", await bytesFrom(w.image));
+        s.customImage = { directPath, mediaKey, fileEncSha256, fileSha256, ...dim };
+        break;
+      }
+      default: throw bad("a wallpaper's type is default, solid, stock, animated or custom");
+    }
+    return s;
+  };
+  const packOf = async (p) => {
+    const webp = async (s) => ({ data: wrap(await native.sticker(await bytesFrom(s.data ?? s))), emojis: s.emojis ?? [], accessibilityLabel: s.accessibilityLabel ?? "" });
+    if (!Array.isArray(p.stickers) || !p.stickers.length || p.stickers.length > 60) throw bad("a sticker pack has 1 to 60 stickers");
+    return native.stickerPack({ name: p.name, publisher: p.publisher, description: p.description, packId: p.packId, cover: await bytesFrom(p.cover ?? p.stickers[0].data), stickers: await Promise.all(p.stickers.map(webp)) });
+  };
 
   const forwarded = (m, force) => {
     const from = structuredClone(normalize(m.message));
@@ -234,17 +313,15 @@
   const contentOf = async (c, o = {}) => {
     let m, plain = false; // plain takes no context or wrapping
     const kind = kinds.find((k) => c[k]);
-    if (c.interactive) m = { interactiveMessage: await interactive(c.interactive) };
-    else if (c.replyButtons) m = { interactiveMessage: await interactive(c.replyButtons) };
+    if (c.edit) { const { edit, ...rest } = c; return { protocolMessage: { key: parentKey(edit), type: 14, editedMessage: await contentOf(rest, o), timestampMs: Date.now() } }; }
+    if (c.interactive) m = { interactiveMessage: await interactive(c.interactive, o) };
+    else if (c.replyButtons) m = { interactiveMessage: await interactive(c.replyButtons, o) };
     else if (c.list) m = { listMessage: listOf(c.list) };
     else if (c.sections && !c.interactiveButtons && !c.buttons) m = { listMessage: listOf(c) };
-    else if (c.interactiveButtons || c.nativeFlow || c.cards || c.carousel || c.buttons || c.templateButtons) m = { interactiveMessage: await interactive(c) };
-    else if (c.interactiveMessage) m = { interactiveMessage: c.interactiveMessage.body ? c.interactiveMessage : await interactive(c.interactiveMessage) };
+    else if (c.interactiveButtons || c.nativeFlow || c.cards || c.carousel || c.buttons || c.templateButtons) m = { interactiveMessage: await interactive(c, o) };
+    else if (c.interactiveMessage) m = { interactiveMessage: c.interactiveMessage.body ? c.interactiveMessage : await interactive(c.interactiveMessage, o) };
     else if (c.richResponse) m = richResponse(c.richResponse);
-    else if (c.edit && (c.text !== undefined || kind)) {
-      const { edit, ...rest } = c;
-      return { protocolMessage: { key: parentKey(edit), type: 14, editedMessage: await contentOf(rest, o), timestampMs: Date.now() } };
-    } else if (c.delete) return { protocolMessage: { key: parentKey(c.delete), type: 0 } };
+    else if (c.delete) return { protocolMessage: { key: parentKey(c.delete), type: 0 } };
     else if (c.react) return { reactionMessage: { ...c.react, key: parentKey(c.react.key), text: c.react.text ?? "", senderTimestampMs: Date.now() } };
     else if (c.forward) m = forwarded(c.forward, c.force);
     else if (c.contacts) {
@@ -254,20 +331,33 @@
     else if (c.pin) { const p = c.pin.key ? { ...c, ...c.pin } : c; return { pinInChatMessage: { key: parentKey(c.pin.key ?? c.pin), type: p.type ?? 1, senderTimestampMs: Date.now() }, messageContextInfo: { messageAddOnDurationInSecs: (p.type ?? 1) === 1 ? p.time ?? 86400 : 0 } }; } else if (c.keep ?? c.unkeep) return { keepInChatMessage: { key: parentKey(c.keep ?? c.unkeep), keepType: c.keep ? 1 : 2, timestampMs: Date.now() } };
     else if (c.poll) {
       const p = c.poll, body = { name: p.name, selectableOptionsCount: p.selectableCount ?? (p.correctAnswer ? 1 : 0), options: p.values.map((optionName) => ({ optionName })) };
+      if (p.contentType === "IMAGE") {
+        if (p.optionImageHashes?.length !== p.values.length) throw bad("a poll of images needs optionImageHashes: the SHA-256 of each option's image");
+        body.pollContentType = "IMAGE";
+        p.optionImageHashes.forEach((h, i) => { body.options[i].optionHash = Buffer.from(h).toString("base64"); });
+      }
       if (p.correctAnswer) { if (!p.values.includes(p.correctAnswer)) throw new Boom("the correct answer isn't one of the options", { statusCode: 400 }); Object.assign(body, { pollType: 1, correctAnswer: { optionName: p.correctAnswer } }); }
       if (p.endDate) body.endTime = seconds(p.endDate);
       if (p.allowAddOption) body.allowAddOption = true;
       if (p.hideParticipantName) body.hideParticipantName = true;
       m = { [p.toAnnouncementGroup ? "pollCreationMessageV2" : p.allowAddOption || p.hideParticipantName ? "pollCreationMessageV6" : body.selectableOptionsCount === 1 ? "pollCreationMessageV3" : "pollCreationMessage"]: body, messageContextInfo: { messageSecret: p.messageSecret ?? secret() } };
     } else if (c.event) {
-      const e = c.event, body = { name: e.name, description: e.description, startTime: seconds(e.startDate ?? e.startTime), extraGuestsAllowed: !!e.extraGuestsAllowed, isCanceled: !!e.isCancelled };
-      if (e.endDate ?? e.endTime) body.endTime = seconds(e.endDate ?? e.endTime);
-      if (e.location) body.location = e.location;
-      if (e.reminderOffsetSec) Object.assign(body, { hasReminder: true, reminderOffsetSec: e.reminderOffsetSec });
-      if (e.call) body.joinLink = "https://call.whatsapp.com/" + (e.call === "video" ? "video/" : "voice/") + await base.createCallLink(e.call);
-      else if (e.joinLink) body.joinLink = e.joinLink;
-      m = { eventMessage: body, messageContextInfo: { messageSecret: e.messageSecret ?? secret() } };
-    } else if (c.album) m = { albumMessage: { expectedImageCount: c.album.expectedImageCount ?? 0, expectedVideoCount: c.album.expectedVideoCount ?? 0 } };
+      m = { eventMessage: await eventOf(c.event), messageContextInfo: { messageSecret: c.event.messageSecret ?? secret() } };
+    } else if (c.eventResponse) {
+      const e = c.eventResponse, key = parentKey(e.key), response = answers[e.response] ?? e.response;
+      if (![1, 2, 3].includes(response)) throw bad("an event's response is going, notGoing or maybe");
+      const [eventCreationMessageKey, enc] = await sealed("Event Response", key, "Message.EventResponseMessage", { response, timestampMs: Date.now(), extraGuestCount: e.extraGuestCount ?? 0 }, e.messageSecret);
+      return { encEventResponseMessage: { eventCreationMessageKey, ...enc } };
+    } else if (c.eventEdit) {
+      const e = c.eventEdit, key = parentKey(e.key);
+      const [targetMessageKey, enc] = await sealed("Event Edit", key, "Message", { eventMessage: await eventOf(e) }, e.messageSecret);
+      return { secretEncryptedMessage: { targetMessageKey, ...enc, secretEncType: 1 } };
+    } else if (c.pollVote) {
+      const v = c.pollVote, key = parentKey(v.key), selectedOptions = v.selectedOptions.map((x) => (typeof x === "string" ? sha256(Buffer.from(x)) : x));
+      const [pollCreationMessageKey, vote] = await sealed("Poll Vote", key, "Message.PollVoteMessage", { selectedOptions }, v.messageSecret);
+      return { pollUpdateMessage: { pollCreationMessageKey, vote, senderTimestampMs: Date.now() } };
+    } else if (c.chatTheme !== undefined) return { protocolMessage: { type: 34, chatThemeSetting: await themeOf(c.chatTheme) } };
+    else if (c.stickerPack) { m = { stickerPackMessage: { ...await packOf(c.stickerPack), ...(c.caption && { caption: c.caption }) } }; } else if (c.album) m = { albumMessage: { expectedImageCount: c.album.expectedImageCount ?? 0, expectedVideoCount: c.album.expectedVideoCount ?? 0 } };
     else if (c.groupInvite) { const g = c.groupInvite; m = { groupInviteMessage: { groupJid: g.jid, groupName: g.subject, inviteCode: g.inviteCode, inviteExpiration: g.inviteExpiration, caption: g.text ?? "" } }; } else if (c.product) {
       const image = c.product.productImage && (await prepareWAMessageMedia({ image: c.product.productImage })).imageMessage;
       m = { productMessage: { product: { ...c.product, productImage: image }, businessOwnerJid: c.businessOwnerJid ?? base.user?.id, body: c.body, footer: c.footer } };
@@ -277,9 +367,19 @@
         : { templateButtonReplyMessage: { selectedId: b.id, selectedDisplayText: b.displayText, selectedIndex: b.index ?? 0, ...(b.carouselCardIndex !== undefined && { selectedCarouselCardIndex: b.carouselCardIndex }) } };
     } else if (c.listReply) m = { listResponseMessage: { listType: 1, ...c.listReply } };
     else if (c.nativeFlowResponse) { const r = c.nativeFlowResponse; m = { interactiveResponseMessage: { body: { text: r.body ?? "", format: 0 }, nativeFlowResponseMessage: { name: r.name, paramsJson: typeof r.params === "string" ? r.params : JSON.stringify(r.params ?? {}), version: r.version ?? 3 } } }; } else if (c.requestPhoneNumber) { m = { requestPhoneNumberMessage: {} }; } else if (c.sharePhoneNumber) return { protocolMessage: { type: 11 } };
-    else if (c.requestLocation) m = { interactiveMessage: { body: { text: typeof c.requestLocation === "string" ? c.requestLocation : c.text ?? "Share your location" }, nativeFlowMessage: { buttons: [{ name: "send_location", buttonParamsJson: "{}" }], messageVersion: 1 } } };
+    else if (c.requestLocation === true && !c.text) m = { requestLocationMessage: {} };
+    else if (c.requestLocation) m = { interactiveMessage: { body: { text: c.text ?? String(c.requestLocation) }, nativeFlowMessage: { buttons: [{ name: "send_location", buttonParamsJson: "{}" }], messageVersion: 1 } } };
     else if (c.disappearingMessagesInChat !== undefined) { const t = c.disappearingMessagesInChat; return { ephemeralMessage: { message: { protocolMessage: { type: 3, ephemeralExpiration: t === true ? 604800 : +t || 0 } } } }; } else if (c.limitSharing !== undefined) return { protocolMessage: { type: 27, limitSharing: { sharingLimited: !!c.limitSharing, trigger: 1, limitSharingSettingTimestamp: Date.now(), initiatedByMe: true } } };
-    else if (kind) { m = await prepareWAMessageMedia(c, o); } else if (c.text !== undefined) {
+    else if (kind) {
+      m = await prepareWAMessageMedia(c, o);
+      if (kind === "sticker" && c.sound) {
+        const sound = await bytesFrom(c.sound);
+        if (sound.toString("latin1", 0, 4) !== "OggS" || sound.length > 1 << 20) throw bad("a sticker's sound is Opus in OGG, at most 1 MB");
+        m.stickerMessage.audio = (await prepareWAMessageMedia({ audio: sound, ptt: true, mimetype: "audio/ogg; codecs=opus" })).audioMessage;
+        delete m.stickerMessage.audio.ptt;
+        m = { audioStickerMessage: { message: m } };
+      }
+    } else if (c.text !== undefined) {
       const e = { text: String(c.text) }, l = c.linkPreview;
       if (l) Object.assign(e, { matchedText: l["matched-text"] ?? l.matchedText, title: l.title, description: l.description, jpegThumbnail: l.jpegThumbnail, previewType: 0 });
       if (o.backgroundColor) Object.assign(e, { backgroundArgb: argb(o.backgroundColor), textArgb: 0xffffffff });
@@ -292,6 +392,7 @@
       plain = true;
     }
     if (plain) return m;
+    m = copyFormat(c, m);
     const more = { ...c.contextInfo };
     if (c.mentions?.length) more.mentionedJid = c.mentions.map((x) => x.id ?? x);
     if (c.mentionAll) more.nonJidMentions = 1;
@@ -324,6 +425,8 @@
   };
 
   const { sendMessage: simple, relayMessage: relay } = base;
+  const meta = (attrs, content) => ({ tag: "meta", attrs, content });
+  const more = (o, ...nodes) => ({ ...o, additionalNodes: [...(o?.additionalNodes ?? []), ...nodes] });
   const stored = (q) => { const k = q?.key ?? q; return !!(k?.id && k.remoteJid && k.remoteJid !== "status@broadcast"); };
   const notStored = (e) => /isn't stored here/.test(e?.message);
   // relayed sends a message made here, as a reply when o.quoted is one: the
@@ -331,7 +434,9 @@
   const relayed = async (jid, m, o = {}) => {
     m = mend(m);
     const opts = {};
-    for (const k of ["messageId", "additionalNodes", "statusJidList"]) if (o[k] !== undefined && o[k] !== null) opts[k] = o[k];
+    for (const k of ["messageId", "additionalNodes", "additionalAttributes", "statusJidList"]) if (o[k] !== undefined && o[k] !== null) opts[k] = o[k];
+    if (everyDevice.has(m)) opts.sameForAll = true;
+    if (isChannel(jid)) { const [c, k] = partOf(m), h = handles.get(c?.[k]?.directPath); if (h) opts.mediaHandle = h; }
     if (o.ephemeralExpiration) opts.ephemeralExpiration = +o.ephemeralExpiration;
     const sent = (r) => Object.assign(r, { message: m, messageTimestamp: now(), status: 1 });
     if (o.quoted && stored(o.quoted) && !o.asIs) {
@@ -340,17 +445,29 @@
     if (o.quoted) quote(m, o.quoted);
     return sent(await relay(jid, m, opts));
   };
-  const own = new Set("text image video audio document sticker react delete edit forward force poll location contacts pin type time mentions viewOnce caption gifPlayback ptt mimetype fileName seconds linkPreview".split(" "));
+  // inGroupStatus is a message as a group's status has it, and what's done
+  // to one: a reaction goes as it is.
+  const inGroupStatus = (m, o) => {
+    if (m.reactionMessage) return [m, more(o, meta({ is_group_status: "true", content_type: "add_on" }))];
+    const w = m.groupStatusMessageV2 ? m : { groupStatusMessageV2: { message: m } };
+    return m.protocolMessage ? [w, more(o, meta({ is_group_status: "true", origin: "group_status" }))] : [w, o]; // the app marks a new one
+  };
+  const statusMention = (key, to) => ({ [isGroup(to) ? "groupStatusMentionMessage" : "statusMentionMessage"]: { message: { protocolMessage: { key, type: 25 } } } });
+  const statusMentionAttrs = (to) => (isGroup(to) ? { is_group_status_mention: "true" } : { is_status_mention: "true" });
+  const maxMentions = 5;
+  // facts are the fields of its message a file may come with.
+  const facts = "mimetype fileName title pageCount seconds jpegThumbnail width height waveform backgroundArgb gifAttribution isAnimated".split(" ");
+  const own = new Set("text image video audio document sticker sound react delete edit forward force poll location contacts pin type time mentions viewOnce caption gifPlayback ptt linkPreview".split(" ").concat(facts));
   const made = new Set(("interactive replyButtons list sections interactiveButtons nativeFlow cards carousel buttons templateButtons interactiveMessage richResponse event album association albumParentKey groupInvite product buttonReply listReply nativeFlowResponse requestPhoneNumber "
-    + "sharePhoneNumber requestLocation limitSharing contextInfo mentionAll externalAdReply ptv jpegThumbnail waveform width height live unkeep keep").split(" "));
-  const beside = new Set("title subtitle footer headerType buttonText header body businessOwnerJid isAnimated isAvatar hasMediaAttachment contentText footerText displayName thumbnail streamingSidecar limitedTimeOffer externalAdReply annotations fileLength pageCount ai".split(" "));
-  const inOptions = new Set("quoted messageId ephemeralExpiration scheduledTimestamp statusJidList backgroundColor font additionalNodes ai groupStatus timestamp upload userJid cachedGroupMetadata useCachedGroupMetadata mediaUploadTimeoutMs broadcast logger getUrlInfo sendEphemeral contextInfo mentions filename asSticker".split(" "));
+    + "sharePhoneNumber requestLocation limitSharing contextInfo mentionAll externalAdReply ptv live unkeep keep stickerPack chatTheme eventResponse eventEdit pollVote").split(" "));
+  const beside = new Set("subtitle footer headerType buttonText header body businessOwnerJid isAvatar isLottie hasMediaAttachment contentText footerText displayName thumbnail streamingSidecar limitedTimeOffer copyButtonFormat annotations fileLength ai newsletterSubscriberOnly".split(" "));
+  const inOptions = new Set("quoted messageId ephemeralExpiration scheduledTimestamp statusJidList backgroundColor font additionalNodes additionalAttributes statusMentions newsletterSubscriberOnly ai groupStatus timestamp upload userJid cachedGroupMetadata useCachedGroupMetadata mediaUploadTimeoutMs broadcast logger getUrlInfo sendEphemeral contextInfo mentions filename asSticker".split(" "));
   base.sendMessage = async (jid, c, o) => {
     if (!c || typeof c !== "object" || ArrayBuffer.isView(c)) return simple(jid, c, o);
     jid = jid?.id ?? jid;
     const keys = Object.keys(c).filter((k) => c[k] !== undefined && c[k] !== null);
     const raw = !keys.some((k) => own.has(k) || made.has(k)) && !!getContentType(c);
-    const odd = raw ? [] : keys.filter((k) => !own.has(k) && !made.has(k) && !beside.has(k) && k !== "disappearingMessagesInChat" && k !== "pollVote" && k !== "addPollOption");
+    const odd = raw ? [] : keys.filter((k) => !own.has(k) && !made.has(k) && !beside.has(k) && k !== "disappearingMessagesInChat" && k !== "addPollOption");
     if (odd.length) {
       if (!full) return simple(jid, c, o); // which says what's wrong
       warnOnce("sendMessage: " + odd.join(", ") + " isn't known here, and was left out");
@@ -368,44 +485,63 @@
     // What the app does its own way.
     if (c.disappearingMessagesInChat !== undefined) { const t = c.disappearingMessagesInChat; return native.app("disappearing", jid, t === true ? 604800 : +t || 0); }
     if (c.keep ?? c.unkeep) return native.app("keep", c.keep ?? c.unkeep, !!c.keep);
-    if (c.pollVote) return native.app("vote", c.pollVote.key, c.pollVote.selectedOptions.map(String));
+    if (c.pollVote && !c.pollVote.messageSecret && (c.pollVote.selectedOptions ?? []).every((x) => typeof x === "string")) {
+      try { return await native.app("vote", c.pollVote.key, c.pollVote.selectedOptions); } catch (e) { if (!notStored(e)) throw e; }
+    }
+    // What a place can't have: said before anything is sent.
+    const status = jid === "status@broadcast", list = /@broadcast$/.test(jid), channel = isChannel(jid);
+    if (o.newsletterSubscriberOnly ?? c.newsletterSubscriberOnly) throw new Boom("sendMessage: a post for a channel's subscribers only can't be sent from this app, and it wasn't posted for everyone instead", { statusCode: 501 });
+    for (const [k, name] of [["stickerPack", "a sticker pack"], ["sound", "a sticker with a sound"], ["chatTheme", "a chat theme"]]) if (c[k] !== undefined && (channel || list && k !== "stickerPack")) throw bad("sendMessage: " + (list ? "a status or a broadcast list" : "a channel") + " can't have " + name);
+    if (o.groupStatus && !isGroup(jid)) throw bad("sendMessage: groupStatus is for a group");
+    const mentioned = [...new Set((o.statusMentions ?? []).map((x) => jidNormalizedUser(x.id ?? x)))];
+    if (mentioned.length && !status) throw bad("sendMessage: statusMentions is for status@broadcast");
+    if (mentioned.length > maxMentions) throw bad("sendMessage: a status mentions at most " + maxMentions);
     if (c.addPollOption) return native.app("option", c.addPollOption.key, c.addPollOption.optionName);
     if (Array.isArray(c.album)) {
       const l = c.album, head = await base.sendMessage(jid, { album: { expectedImageCount: l.filter((x) => x.image).length, expectedVideoCount: l.filter((x) => x.video).length } }, o);
       for (const x of l) await base.sendMessage(jid, { ...x, association: { type: "MEDIA_ALBUM", parent: head } });
       return head;
     }
-    if (c.edit && c.text === undefined && c.caption !== undefined && !kinds.some((k) => c[k])) c = { edit: c.edit, text: c.caption };
+    const kind = kinds.find((k) => c[k]);
+    if (c.edit && c.text === undefined && c.caption !== undefined && !kind) c = { edit: c.edit, text: c.caption, ...(c.mentions && { mentions: c.mentions }) };
     if (o.scheduledTimestamp) { const at = o.scheduledTimestamp; return simple(jid, c, { quoted: o.quoted, scheduledTimestamp: +(at instanceof Date ? at : at < 1e11 ? at * 1000 : at) }); }
     if (o.ai ?? c.ai) o.additionalNodes = [...(o.additionalNodes ?? []), ...(ends("@g.us")(jid) ? [] : [{ tag: "bot", attrs: { biz_bot: "1" } }])];
     if (o.contextInfo) c = { ...c, contextInfo: { ...o.contextInfo, ...c.contextInfo } };
     if (o.mentions && !c.mentions) c = { ...c, mentions: o.mentions };
-    const status = jid === "status@broadcast";
-    const mine = raw || status || o.groupStatus || o.messageId || o.ephemeralExpiration || o.additionalNodes?.length || c.contacts && !Array.isArray(c.contacts)
+    const mine = raw || list || o.groupStatus && !c.delete || o.additionalAttributes || c.edit && (kind || c.text === undefined) || o.messageId || o.ephemeralExpiration || o.additionalNodes?.length || c.contacts && !Array.isArray(c.contacts)
       || keys.some((k) => made.has(k)) || c.linkPreview || c.poll && Object.keys(c.poll).some((k) => !["name", "values", "selectableCount", "toAnnouncementGroup"].includes(k)) || c.location && Object.keys(c).length > 1
       || o.quoted && !stored(o.quoted);
     if (!mine) {
       const s = {};
-      for (const k of Object.keys(c)) if (own.has(k) && k !== "force" && k !== "linkPreview") s[k] = c[k];
+      for (const k of Object.keys(c)) if (own.has(k) && k !== "force" && k !== "linkPreview" && (kind && !c.edit || !facts.includes(k))) s[k] = c[k];
       if (s.poll) { const { name, values, selectableCount } = s.poll; s.poll = { name, values, selectableCount: selectableCount ?? 0 }; }
       try {
         const r = await simple(jid, s, o.quoted ? { quoted: o.quoted } : undefined);
         if (r && typeof r === "object") { r.message ??= c.text !== undefined && !c.edit ? { extendedTextMessage: { text: c.text } } : undefined; r.messageTimestamp ??= now(); r.status ??= 1; }
         return r;
       } catch (e) {
-        if (!notStored(e) || !(c.forward?.message || o.quoted?.message)) throw e;
+        // A key is enough to change a message the app doesn't have.
+        if (!notStored(e) || !(c.forward?.message || o.quoted?.message || c.react || c.delete || c.edit || c.pin)) throw e;
         o.asIs = true;
       }
     }
-    let m = await contentOf(c, o);
-    if (o.groupStatus && !m.reactionMessage && !m.protocolMessage) m = { groupStatusMessageV2: { message: m } };
-    return relayed(jid, m, o);
+    let m = await contentOf(c, { ...o, jid });
+    if (o.groupStatus) [m, o] = inGroupStatus(m, o);
+    const ev = c.event ? "creation" : c.eventResponse ? "response" : c.eventEdit ? "edit" : "";
+    if (ev) o = more({ ...o, additionalAttributes: { type: "event", ...o.additionalAttributes } }, meta({ event_type: ev }));
+    if (mentioned.length) o = more(o, meta({}, [{ tag: "mentioned_users", attrs: {}, content: mentioned.map((to) => ({ tag: "to", attrs: { jid: to } })) }]));
+    const sent = await relayed(jid, m, o);
+    // The status is up by now, whatever becomes of telling them.
+    for (const to of mentioned) await relayed(to, statusMention(sent.key, to), more({}, meta(statusMentionAttrs(to)))).catch((e) => console.warn("sendMessage: " + to + " wasn't told of the status: " + e.message));
+    return sent;
   };
+  const relayTakes = new Set("quoted messageId additionalNodes additionalAttributes statusJidList ephemeralExpiration groupStatus participant useUserDevicesCache useCachedGroupMetadata cachedGroupMetadata timestamp userJid".split(" "));
   base.relayMessage = async (jid, m, o) => {
     if (!m || typeof m !== "object") return relay(jid, m, o);
-    if (!full) return relay(jid, m, o);
-    if (o?.participant) warnOnce("relayMessage: participant isn't supported here, so the message goes to everyone in the chat");
+    jid = jid?.id ?? jid;
     if (o?.participant) throw new Boom("relayMessage can't send to one device here", { statusCode: 400 });
+    if (!full && Object.keys(o ?? {}).some((k) => o[k] !== undefined && !relayTakes.has(k)) || o?.quoted && !(o.quoted.key ?? o.quoted.message ?? o.quoted.remoteJid)) return relay(jid, m, o); // which says what's wrong
+    if (o?.groupStatus) [m, o] = inGroupStatus(m, o);
     const r = await relayed(jid, m, o);
     return $.relayGivesID ? r.key.id : r;
   };
@@ -549,6 +685,9 @@
     },
     generateWAMessage: async (jid, c, o = {}) => baileys.generateWAMessageFromContent(jid, await contentOf(c, o), o),
     generateForwardMessageContent: forwarded, prepareDisappearingMessageSettingContent: (t) => ({ ephemeralMessage: { message: { protocolMessage: { type: 3, ephemeralExpiration: t || 0 } } } }),
+    buildInteractiveMessage: (c, o) => interactive(c, o), buildListMessage: listOf, buildNativeFlowButton: button,
+    wrapGroupStatusMessage: (message) => ({ groupStatusMessageV2: { message } }), isGroupStatusMessage: (m) => !!(m?.isGroupStatus ?? (m?.message ?? m)?.groupStatusMessageV2),
+    generateStatusMentionMessage: statusMention, getStatusMentionMetaAttrs: statusMentionAttrs, MAX_STATUS_MENTIONS: maxMentions,
     getBizNodeForMessage: () => undefined, // the app adds it
     downloadContentFromMessage, downloadMediaMessage, downloadEncryptedContent: async () => { throw new Error("use downloadContentFromMessage"); }, getWAUploadToServer: () => upload, encryptedStream: async () => { throw new Error("use prepareWAMessageMedia"); },
     getStream: async (x) => ({ stream: Readable.from([await bytesFrom(x)]), type: "buffer" }), toBuffer: $.collect, toReadable: (b) => Readable.from([b]), generateProfilePicture: async (x) => ({ img: await bytesFrom(x) }), extractImageThumb: async (x) => ({ buffer: (await native.thumb(await bytesFrom(x))) }), generateThumbnail: async (x) => ({ thumbnail: wrap(await native.thumb(await bytesFrom(x))).toString("base64") }),

@@ -50,6 +50,7 @@ type testBackend struct {
 	reacted       string
 	deletedStatus string
 	deleted       bool
+	sendErr       error // why what's sent doesn't go
 }
 
 func (b *testBackend) Send(_ string, d model.Draft) *model.Message {
@@ -64,6 +65,7 @@ func (b *testBackend) ScriptCall(context.Context, string, []any) (any, error) {
 	return nil, errors.New("not here")
 }
 func (b *testBackend) AltID(string) string                  { return "" }
+func (b *testBackend) WhenSent(_, _ string, f func(error))  { f(b.sendErr) }
 func (b *testBackend) ChatID(id string) string              { return id }
 func (b *testBackend) Account() *model.Account              { return nil }
 func (b *testBackend) Pref(key string) string               { return b.prefs[key] }

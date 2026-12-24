@@ -180,6 +180,15 @@ sock.ev.on('messages.upsert', async ({ messages }) => {
     { header: { image: Buffer.from('/9j/4AAQSkZJRgABAQ==', 'base64') }, body: 'Red mug', buttons: [{ type: 'cta_url', text: 'Details', url: 'https://example.com/red' }] } ] } } })
 })
 
+-- chat-theme --
+// say: go
+// want: payload .*chatThemeSetting
+import makeWASocket from 'baileys'
+const sock = makeWASocket({})
+sock.ev.on('messages.upsert', async ({ messages: [m] }) => { const jid = m.key.remoteJid
+  await sock.sendMessage(jid, { chatTheme: { colorScheme: 'Royal-Blue', wallpaper: { type: 'stock', id: 'sunset', dim: 0.2 } } })
+})
+
 -- cron-cache --
 // load: only
 // want: ^log tick v undefined true
@@ -222,6 +231,25 @@ sock.ev.on('messages.upsert', async ({ messages }) => { for (const m of messages
   if (t === 'imageMessage') { await pipeline(await downloadMediaMessage(m, 'stream', {}, { reuploadRequest: sock.updateMediaMessage }), createWriteStream('./my-download.jpeg')); console.log('saved') }
 } })
 
+-- edit-sent --
+// say: go
+// want: edit$
+import makeWASocket from 'baileys'
+const sock = makeWASocket({})
+sock.ev.on('messages.upsert', async ({ messages: [m] }) => { const jid = m.key.remoteJid
+  const { key } = await sock.sendMessage(jid, { text: 'Loading...' })
+  await sock.sendMessage(jid, { text: 'Done', edit: key })
+})
+
+-- edit-unknown --
+// say: go
+// want: payload .*editedMessage
+import makeWASocket from 'baileys'
+const sock = makeWASocket({})
+sock.ev.on('messages.upsert', async ({ messages: [m] }) => { const jid = m.key.remoteJid
+  await sock.sendMessage(jid, { text: 'Done', edit: { remoteJid: jid, id: 'FROMMYDB', fromMe: true } })
+})
+
 -- ev-process --
 // event: leave
 // want: ^log remove 62822 62822@s.whatsapp.net
@@ -245,6 +273,15 @@ sock.ev.on('messages.upsert', async ({ messages: [m] }) => { const budy = m.mess
 import makeWASocket from 'baileys'
 const sock = makeWASocket({})
 sock.ev.on('messages.upsert', async ({ messages: [m] }) => { await sock.sendMessage(m.key.remoteJid, { event: { name: 'Sync', startDate: new Date('2027-01-10T15:00:00Z') } }) })
+
+-- event-answer --
+// say: go
+// want: payload .*encEventResponseMessage.*attrs=map\[type:event\]
+import makeWASocket from 'baileys'
+const sock = makeWASocket({})
+sock.ev.on('messages.upsert', async ({ messages: [m] }) => { const jid = m.key.remoteJid
+  await sock.sendMessage(jid, { eventResponse: { key: m.key, response: 'going', extraGuestCount: 1 } })
+})
 
 -- exec --
 // load: only
@@ -320,6 +357,16 @@ const sock = makeWASocket({})
 const need = ['groupMetadata','groupParticipantsUpdate','groupSettingUpdate','groupUpdateSubject','groupUpdateDescription','groupInviteCode','groupRevokeInvite','groupLeave','groupCreate','groupAcceptInvite','groupGetInviteInfo','groupRequestParticipantsList','groupRequestParticipantsUpdate','groupToggleEphemeral','groupMemberAddMode','groupJoinApprovalMode']
 const miss = need.filter((n) => typeof sock[n] !== 'function'); if (miss.length) throw new Error('missing ' + miss.join(', '))
 console.log('ok')
+
+-- group-status --
+// chat: group
+// say: go
+// want: payload 120363@g.us .*groupStatusMessageV2
+import makeWASocket from 'baileys'
+const sock = makeWASocket({})
+sock.ev.on('messages.upsert', async ({ messages: [m] }) => { const jid = m.key.remoteJid
+  await sock.sendMessage(jid, { text: 'Hi all' }, { groupStatus: true, backgroundColor: '#112233' })
+})
 
 -- handler-files --
 // say: .hai
@@ -584,6 +631,15 @@ import makeWASocket from "baileys"
 const sock = makeWASocket({})
 sock.ev.on("call", async ([c]) => { if (c.status === "offer" && c.date instanceof Date) await sock.rejectCall(c.id, c.from) })
 
+-- relay-attributes --
+// say: go
+// want: payload .*attrs=map\[edit:1\]
+import makeWASocket from 'baileys'
+const sock = makeWASocket({})
+sock.ev.on('messages.upsert', async ({ messages: [m] }) => { const jid = m.key.remoteJid
+  await sock.relayMessage(jid, { extendedTextMessage: { text: 'Hi' } }, { additionalAttributes: { edit: '1' } })
+})
+
 -- relay-nodes --
 // say: go
 // want: payload .*biz_bot
@@ -654,6 +710,34 @@ p.stdout.on('data', (d) => out += d); p.on('close', (code) => console.log('done'
 import makeWASocket from 'baileys'
 const sock = makeWASocket({})
 sock.ev.on('messages.upsert', async ({ messages: [m] }) => { await sock.sendMessage('status@broadcast', { text: 'halo' }, { statusJidList: ['1@s.whatsapp.net'], backgroundColor: '#ff0000', font: 1 }) })
+
+-- status-mentions --
+// say: go
+// want: payload 22@lid .*statusMentionMessage
+import makeWASocket from 'baileys'
+const sock = makeWASocket({})
+sock.ev.on('messages.upsert', async ({ messages: [m] }) => { const jid = m.key.remoteJid
+  await sock.sendMessage('status@broadcast', { text: 'Hi' }, { statusJidList: [jid], statusMentions: [jid] })
+})
+
+-- sticker-pack --
+// say: go
+// want: pack Cats by Me: 1 stickers
+import makeWASocket from 'baileys'
+const sock = makeWASocket({})
+sock.ev.on('messages.upsert', async ({ messages: [m] }) => { const jid = m.key.remoteJid
+  await sock.sendMessage(jid, { stickerPack: { name: 'Cats', publisher: 'Me', cover: Buffer.from('/9j/4AAQSkZJRgABAQ==', 'base64'), stickers: [{ data: Buffer.from('UklGRhIAAABXRUJQVlA4TAYAAAAvQWxvAGs=', 'base64'), emojis: ['😺'] }] } })
+})
+
+-- sticker-sound --
+// file: meow.ogg = OggSxx
+// say: go
+// want: with a sound of
+import makeWASocket from 'baileys'
+const sock = makeWASocket({})
+sock.ev.on('messages.upsert', async ({ messages: [m] }) => { const jid = m.key.remoteJid
+  await sock.sendMessage(jid, { sticker: Buffer.from('UklGRhIAAABXRUJQVlA4TAYAAAAvQWxvAGs=', 'base64'), sound: { url: './meow.ogg' } })
+})
 
 -- store --
 // load: only
@@ -731,4 +815,3 @@ sock.ev.on('messages.upsert', async ({ messages: [m] }) => {
     }) } } }, { userJid: m.sender, quoted: m })
   await sock.relayMessage(msg.key.remoteJid, msg.message, { messageId: msg.key.id })
 })
-

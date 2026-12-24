@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -209,12 +210,16 @@ func payloadText(body string) (string, error) {
 	return m.Conversation, nil
 }
 
+// noBubble finds the messages that show nothing of their own: an album's
+// header, and what's done to a message by its key alone.
+var noBubble = regexp.MustCompile(`^\{"(albumMessage|protocolMessage|reactionMessage|pinInChatMessage|editedMessage)"|"albumMessage"`)
+
 func (b *Backend) SendPayload(chat, payload string, o model.PayloadOptions) (*model.Message, bool, error) {
 	text, err := payloadText(payload)
 	if err != nil {
 		return nil, false, err
 	}
-	if strings.Contains(payload, `"albumMessage"`) { // has no bubble
+	if noBubble.MatchString(payload) {
 		id := o.ID
 		if id == "" {
 			id = "album"
@@ -229,6 +234,9 @@ func (b *Backend) SendPayload(chat, payload string, o model.PayloadOptions) (*mo
 }
 
 func (b *Backend) ChatID(id string) string { return id }
+
+// WhenSent implements model.Backend: the demo's messages go at once.
+func (b *Backend) WhenSent(_, _ string, f func(error)) { f(nil) }
 
 // ScriptCall implements model.Backend: the demo has no WhatsApp to ask.
 func (b *Backend) ScriptCall(_ context.Context, name string, _ []any) (any, error) {

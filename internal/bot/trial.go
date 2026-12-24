@@ -1,6 +1,7 @@
 package bot
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -241,7 +242,7 @@ func (b *trialBackend) show(chat, text string, reply *model.Message) *model.Mess
 // told is something sent that Try it only tells of.
 func (b *trialBackend) told(chat, what string) *model.Message {
 	b.t.Note(what, false)
-	m := &model.Message{ID: "try" + strconv.Itoa(len(b.t.sent)), ChatID: chat, FromMe: true, Time: time.Now()}
+	m := &model.Message{ID: "try" + strconv.Itoa(len(b.t.sent)), ChatID: chat, FromMe: true, Time: time.Now(), Receipt: model.Read}
 	b.t.sent = append(b.t.sent, m)
 	return m
 }
@@ -269,6 +270,29 @@ func (b *trialBackend) SendSticker(chat string, _, _ *model.Message) { b.told(ch
 func (b *trialBackend) SendPayload(chat, _ string, _ model.PayloadOptions) (*model.Message, bool, error) {
 	return b.told(chat, "Sends a message made with relayMessage"), false, nil
 }
+func (b *trialBackend) WhenSent(_, _ string, f func(error)) { f(nil) }
+
+// ScriptCall gives what a message a script makes itself needs, without
+// WhatsApp: a file that was never uploaded, and what was never encrypted.
+func (b *trialBackend) ScriptCall(_ context.Context, name string, args []any) (any, error) {
+	arg := func(i int) any {
+		if i < len(args) {
+			return args[i]
+		}
+		return nil
+	}
+	switch name {
+	case "upload":
+		d, _ := arg(1).([]byte)
+		return model.Fields{"url", "https://mmg.whatsapp.net/try", "directPath", "/try", "mediaKey", make([]byte, 32), "fileLength", int64(len(d))}, nil
+	case "encrypt":
+		return model.Fields{"key", arg(1), "encPayload", arg(2), "encIv", make([]byte, 12)}, nil
+	case "stickerPack":
+		p, _ := arg(0).(map[string]any)
+		return model.Fields{"name", p["name"], "publisher", p["publisher"]}, nil
+	}
+	return nil, errors.New("Try it has no account to do that with; save the flow and turn it on instead")
+}
 func (b *trialBackend) Forward(ms []*model.Message, chats []string) {
 	for _, c := range chats {
 		b.told(c, "Forwards “"+ms[0].Text+"”")
@@ -282,4 +306,4 @@ func (b *trialBackend) PinMessage(*model.Message, time.Duration) {
 func (b *trialBackend) Delete(m *model.Message, _ bool) {
 	b.t.Note("Deletes “"+m.Text+"” for everyone", false)
 }
-func (b *trialBackend) DeleteGroupStatus(string, string) error { return errors.New("there's none") }
+func (b *trialBackend) DeleteGroupStatus(string, string) error { return model.ErrNoStatus }

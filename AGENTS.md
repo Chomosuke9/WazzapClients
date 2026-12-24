@@ -1227,7 +1227,9 @@ internal/usercmd/  slash commands the user adds from JavaScript files (docs/comm
                    content into messages, and leaves to Go what the app sends its own way. Its proto is internal/protojs over
                    hypermeow's descriptors: Object.keys(message)[0] must be the message's type. What only WhatsApp answers is a
                    name in model.ScriptCalls, done in wa/script.go; events are model.ScriptEvents, made in wa/scriptevents.go
-                   only while a script listens. makeWASocket's socket names people by phone number (bots compare those), the
+                   only while a script listens. A send answers once it went or failed, as Baileys' does (`Backend.WhenSent`): whatever sends on a
+                   goroutine in wa tells it (`b.doing`, or `b.out.going`; wa/outgoing.go), or a script would think it went. sendMessage and relayMessage go through
+                   the same JavaScript for commands and bots. makeWASocket's socket names people by phone number (bots compare those), the
                    global sock and ctx by LID (flows keep those). testdata/baileys.txt has a bot for each thing people do: add one
                    with whatever you add
                    A bot (bot.go, docs/bots.md) is a script that goes on, on the same engine and sock but with no limits:
@@ -1268,6 +1270,8 @@ internal/sticker/  turns a picture into a 512x512 sticker, with meme text in the
 internal/wa/       hypermeow backend: pairing, events, SQLite message store, name resolution;
                    what a stored message shows, read from its payload (raw_payload, which
                    /catch shows, and edit_payload), in payload.go;
+                   what's on its way and whether it went, for scripts, in outgoing.go; what their messages need encrypted
+                   (events' answers and edits) and sticker packs made of pictures in scriptsend.go;
                    counting the messages missed while offline as they come in catchup.go, the history
                    sync's progress in syncprogress.go;
                    albums (an albumMessage, then each picture pointing back to it) in album.go;

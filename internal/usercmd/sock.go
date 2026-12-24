@@ -94,7 +94,7 @@ func (r *run) sockApp(args []goja.Value) (task, error) {
 			if err := f(m); err != nil {
 				return nil, err
 			}
-			return r.message(m), nil
+			return r.gone(m, false), nil
 		})
 	}
 	switch what {
@@ -321,6 +321,11 @@ func (r *run) sockLeave(args []goja.Value) (task, error) {
 	}), nil
 }
 
+// mediaFields are the fields of its message that a script may give with a
+// file, by Baileys' names.
+var mediaFields = []string{"mimetype", "fileName", "title", "pageCount", "seconds", "jpegThumbnail", "width", "height", "waveform",
+	"backgroundArgb", "gifAttribution", "isAnimated"}
+
 // contentKinds are the keys of sendMessage's content that say what it is,
 // each with the others it may have.
 var contentKinds = []struct {
@@ -328,11 +333,11 @@ var contentKinds = []struct {
 	keys []string
 }{
 	{"text", []string{"mentions", "viewOnce"}},
-	{"image", []string{"caption", "mentions", "viewOnce"}},
-	{"video", []string{"caption", "mentions", "viewOnce", "gifPlayback"}},
-	{"audio", nil},
-	{"document", []string{"caption", "mentions"}},
-	{"sticker", nil}, {"react", nil}, {"delete", nil},
+	{"image", append([]string{"caption", "mentions", "viewOnce"}, mediaFields...)},
+	{"video", append([]string{"caption", "mentions", "viewOnce", "gifPlayback"}, mediaFields...)},
+	{"audio", append([]string{"ptt", "viewOnce"}, mediaFields...)},
+	{"document", append([]string{"caption", "mentions"}, mediaFields...)},
+	{"sticker", append([]string{"sound"}, mediaFields...)}, {"react", nil}, {"delete", nil},
 	{"edit", []string{"text", "mentions"}},
 	{"forward", nil}, {"poll", nil}, {"location", nil}, {"contacts", nil},
 	{"pin", []string{"type", "time"}},
@@ -347,6 +352,9 @@ type options struct {
 	nodes   []model.Node
 	to      []string
 	expires uint32
+	attrs   map[string]string
+	handle  string // of a channel's file
+	same    bool   // for every device
 }
 
 // sendOptions reads them: {quoted}, and what else relayMessage takes
@@ -361,7 +369,8 @@ func (r *run) sendOptions(v goja.Value, relay bool) (out options, err error) {
 	}
 	keys := []string{"quoted", "scheduledTimestamp"}
 	if relay {
-		keys = []string{"quoted", "messageId", "additionalNodes", "statusJidList", "ephemeralExpiration"}
+		keys = []string{"quoted", "messageId", "additionalNodes", "statusJidList", "ephemeralExpiration", "additionalAttributes",
+			"mediaHandle", "sameForAll"}
 	}
 	if err = r.only(o, "options", keys...); err != nil {
 		return out, err
@@ -390,6 +399,22 @@ func (r *run) sendOptions(v goja.Value, relay bool) (out options, err error) {
 	if e := o.Get("ephemeralExpiration"); !none(e) {
 		out.expires = uint32(max(e.ToInteger(), 0))
 	}
+	if as := o.Get("additionalAttributes"); !none(as) {
+		m, ok := as.Export().(map[string]any)
+		if !ok {
+			return out, errors.New("additionalAttributes: give an object, as { edit: '1' }")
+		}
+		out.attrs = map[string]string{}
+		for k, v := range m {
+			if v != nil {
+				out.attrs[k] = fmt.Sprint(v)
+			}
+		}
+	}
+	if h := o.Get("mediaHandle"); !none(h) {
+		out.handle = h.String()
+	}
+	out.same = flag(o, "sameForAll")
 	ns, err := items(o.Get("additionalNodes"))
 	if err != nil {
 		return out, fmt.Errorf("additionalNodes: %w", err)
@@ -532,6 +557,9 @@ func (r *run) sockSend(args []goja.Value) (task, error) {
 		return nil, errors.New("the text is too long")
 	}
 	s := sending{kind: kind, text: text, mentions: mentions, viewOnce: flag(c, "viewOnce"), quoted: o.quoted, at: o.at}
+	if s.fields, err = fieldsOf(kind, c); err != nil {
+		return nil, fmt.Errorf("%s: %w", kind, err)
+	}
 	src, err := r.media(&s, v, c)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", kind, err)
@@ -547,6 +575,39 @@ func (r *run) sockSend(args []goja.Value) (task, error) {
 	return r.in(jid, func(chat string) (any, error) { return r.sendKind(chat, &s) }), nil
 }
 
+// fieldsOf is what the content c says of its file's message (mediaFields),
+// as JSON, or "" for nothing.
+func fieldsOf(kind string, c *goja.Object) (string, error) {
+	out := map[string]any{}
+	for _, k := range mediaFields {
+		if k == "mimetype" && kind == "image" {
+			continue // the app compresses a photo, which makes it a JPEG
+		}
+		v := c.Get(k)
+		if none(v) {
+			continue
+		}
+		x, err := (&plain{max: maxSize}).value(v.Export(), 0)
+		if err != nil {
+			return "", fmt.Errorf("%s: %w", k, err)
+		}
+		out[k] = x
+	}
+	path := map[string]string{"image": "Message.ImageMessage", "video": "Message.VideoMessage", "audio": "Message.AudioMessage",
+		"document": "Message.DocumentMessage"}[kind]
+	if protojs.Prune(path, out); path == "" || len(out) == 0 {
+		return "", nil // a photo's fileName, say, which has no place
+	}
+	body, err := json.Marshal(out)
+	if err != nil {
+		return "", err
+	}
+	if _, err := protojs.Encode(path, body); err != nil {
+		return "", err // here, where the script hears of it
+	}
+	return string(body), nil
+}
+
 // sending is what sendMessage was given, read from the script's values.
 type sending struct {
 	kind, text string
@@ -555,6 +616,7 @@ type sending struct {
 	quoted     *ref
 	at         stdtime.Time // scheduled for then, zero for now
 
+	fields string           // a file's message's, as JSON (mediaFields)
 	file   model.Attachment // a file's
 	target ref              // the message of sticker, react, delete, edit, forward and pin
 	emoji  string           // react's
@@ -580,8 +642,11 @@ func (s *sending) read(v goja.Value, c *goja.Object) (err error) {
 		s.file.ViewOnce = s.viewOnce
 		s.file.Media = map[string]model.Media{"image": model.MediaImage, "video": model.MediaVideo,
 			"audio": model.MediaAudio, "document": model.MediaDocument}[s.kind]
-		if flag(c, "gifPlayback") {
+		switch {
+		case s.kind == "video" && flag(c, "gifPlayback"):
 			s.file.Media = model.MediaGIF
+		case s.kind == "audio" && flag(c, "ptt"):
+			s.file.Media = model.MediaVoice
 		}
 	case "react":
 		if !isObject || none(o.Get("key")) {
@@ -658,12 +723,13 @@ func (r *run) sendKind(chat string, s *sending) (any, error) {
 	if !s.at.IsZero() {
 		return r.schedule(chat, s, d)
 	}
+	s.file.Fields = s.fields
 	sent := func(m *model.Message) (any, error) {
 		if m == nil {
 			return nil, errors.New("the message wasn't sent")
 		}
 		r.c.Sent(m)
-		return r.message(m), nil
+		return r.gone(m, true), nil
 	}
 	switch s.kind {
 	case "text":
@@ -702,14 +768,105 @@ func (r *run) sendKind(chat string, s *sending) (any, error) {
 	case "react":
 		b.React(m, s.emoji)
 	case "edit":
-		if !m.CanEdit(r.c.Now) {
-			return nil, errors.New("edit: only a recent message of yours can be edited")
-		}
-		b.Edit(m, d)
+		return r.edit(m, d)
 	case "pin":
 		b.PinMessage(m, s.pin)
 	}
-	return r.message(m), nil
+	return r.gone(m, false), nil
+}
+
+// edit changes the text of a message of yours, once it went. The app's own
+// way is for texts and the captions of photos and videos; any other goes as
+// WhatsApp's own message for it, as Baileys sends it.
+func (r *run) edit(m *model.Message, d model.Draft) (any, error) {
+	b := r.c.Backend
+	switch {
+	case !m.FromMe:
+		return nil, errors.New("edit: only a message of yours can be edited")
+	case m.Kind == model.KindDeleted || !m.Revoked.IsZero():
+		return nil, errors.New("edit: that message was deleted")
+	case m.Receipt == model.Failed:
+		return nil, errors.New("edit: that message wasn't sent")
+	case r.c.Now.Sub(m.Time) > model.EditWindow:
+		return nil, errors.New("edit: WhatsApp takes no edits of a message after 15 minutes")
+	case m.Forwarded:
+		return nil, errors.New("edit: a forwarded message can't be edited")
+	case m.Receipt == model.Pending:
+		return later(func(answer func(any, error)) {
+			b.WhenSent(m.ChatID, m.ID, func(err error) {
+				go r.ask(func() {
+					if ms := b.MessagesFrom(m.ChatID, m.ID, 1); len(ms) > 0 && ms[0].ID == m.ID {
+						m = ms[0]
+					}
+					if err == nil && m.Receipt == model.Pending {
+						err = errors.New("the message is still on its way")
+					}
+					if err != nil {
+						answer(nil, notSent(err))
+						return
+					}
+					answer(r.edit(m, d))
+				})
+			})
+		}), nil
+	case m.CanEdit(r.c.Now):
+		b.Edit(m, d)
+		return r.gone(m, false), nil
+	}
+	text := map[string]any{"text": d.Text}
+	if len(d.Mentions) > 0 {
+		text["contextInfo"] = map[string]any{"mentionedJid": d.Mentions}
+	}
+	body, err := json.Marshal(map[string]any{"protocolMessage": map[string]any{"type": 14, "timestampMs": r.c.Now.UnixMilli(),
+		"key": map[string]any{"remoteJid": m.ChatID, "fromMe": true, "id": m.ID}, "editedMessage": map[string]any{"extendedTextMessage": text}}})
+	if err != nil {
+		return nil, err
+	}
+	e, _, err := b.SendPayload(m.ChatID, string(body), model.PayloadOptions{})
+	if err != nil {
+		return nil, err
+	}
+	return r.gone(e, false), nil
+}
+
+// gone is m once it went, or what was done to it did: Baileys' sendMessage
+// answers then, and fails when it couldn't. payload is for a message of your
+// own just sent, which comes with what it is.
+func (r *run) gone(m *model.Message, payload bool) later {
+	r.message(m) // known at once, for what the script does next
+	b := r.c.Backend
+	return func(answer func(any, error)) {
+		b.WhenSent(m.ChatID, m.ID, func(err error) {
+			// Not on the goroutine of the backend that sends, which waits
+			// for nobody.
+			go r.ask(func() {
+				if err != nil {
+					answer(nil, notSent(err))
+					return
+				}
+				if ms := b.MessagesFrom(m.ChatID, m.ID, 1); len(ms) > 0 && ms[0].ID == m.ID {
+					m = ms[0]
+				}
+				out := r.message(m)
+				if payload {
+					if body, err := b.MessagePayload(m.ChatID, m.ID); err == nil && body != "" {
+						if x, err := protojs.Message(body); err == nil {
+							out = append(out, "message", x)
+						}
+					}
+				}
+				answer(out, nil)
+			})
+		})
+	}
+}
+
+// notSent says why a message didn't go.
+func notSent(err error) error {
+	if s := err.Error(); s != "" {
+		return errors.New("it wasn't sent: " + s)
+	}
+	return errors.New("it wasn't sent")
 }
 
 // schedule has WhatsApp post s at its time. The message gets its ID as it
@@ -769,18 +926,35 @@ func (r *run) delete(k ref) (any, error) {
 		// never reach DeleteGroupStatus; try that before the known cache.
 		if ms := r.c.Backend.MessagesFrom(chat, k.id, 1); len(ms) > 0 && ms[0].ID == k.id {
 			r.c.Backend.Delete(ms[0], true)
-			return r.message(ms[0]), nil
+			return r.gone(ms[0], false), nil
 		}
-		if derr := r.c.Backend.DeleteGroupStatus(chat, k.id); derr == nil {
-			return fields{"key", fields{"remoteJid", chat, "id", k.id, "fromMe", true}}, nil
-		}
+		b := r.c.Backend
+		return later(func(answer func(any, error)) {
+			go func() { // it waits for the server
+				err := b.DeleteGroupStatus(chat, k.id)
+				r.ask(func() {
+					switch {
+					case err == nil:
+						answer(fields{"key", fields{"remoteJid", chat, "id", k.id, "fromMe", true}}, nil)
+					case errors.Is(err, model.ErrNoStatus):
+						answer(r.deleteKnown(k))
+					default:
+						answer(nil, err)
+					}
+				})
+			}()
+		}), nil
 	}
+	return r.deleteKnown(k)
+}
+
+func (r *run) deleteKnown(k ref) (any, error) {
 	m, err := r.find(k)
 	if err != nil {
 		return nil, err
 	}
 	r.c.Backend.Delete(m, true)
-	return r.message(m), nil
+	return r.gone(m, false), nil
 }
 
 // newest is the message of yours that send adds to a chat, for what sends
@@ -797,7 +971,7 @@ func (r *run) newest(chat string, send func()) (any, error) {
 			if r.bot != nil {
 				r.bot.o.Mine(m.ID)
 			}
-			return r.message(m), nil
+			return r.gone(m, true), nil
 		}
 	}
 	return nil, errors.New("the message wasn't sent")
@@ -862,6 +1036,9 @@ func (r *run) relay(jid string, msg *goja.Object, o options) (task, error) {
 	if err != nil {
 		return nil, err
 	}
+	if lost := protojs.Prune("Message", v); len(lost) > 0 {
+		r.warn("a message has no " + strings.Join(slices.Compact(lost), ", ") + ", so it went without")
+	}
 	body, err := json.Marshal(v)
 	if err != nil {
 		return nil, err
@@ -871,16 +1048,17 @@ func (r *run) relay(jid string, msg *goja.Object, o options) (task, error) {
 		if err != nil {
 			return nil, err
 		}
-		m, shown, err := r.c.Backend.SendPayload(chat, string(body), model.PayloadOptions{ID: o.id, Reply: reply, Nodes: o.nodes, To: o.to, Expires: o.expires})
+		m, shown, err := r.c.Backend.SendPayload(chat, string(body), model.PayloadOptions{ID: o.id, Reply: reply, Nodes: o.nodes, To: o.to, Expires: o.expires,
+			Attrs: o.attrs, Handle: o.handle, SameForAll: o.same})
 		if err != nil {
 			return nil, err
 		}
 		if shown {
 			r.c.Sent(m)
 		}
-		return r.message(m), nil
+		return r.gone(m, false), nil
 	}
-	if jid == model.StatusChat { // not a chat, but it's sent to
+	if strings.HasSuffix(jid, "@broadcast") { // not a chat, but it's sent to
 		return now(func() (any, error) { return send(jid) }), nil
 	}
 	return r.in(jid, send), nil

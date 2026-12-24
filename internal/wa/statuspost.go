@@ -188,11 +188,12 @@ func (b *Backend) sendStatus(cli *whatsmeow.Client, id string, msg *waE2E.Messag
 }
 
 // sendStatusExtra is sendStatus with what else extra says of the stanza.
-func (b *Backend) sendStatusExtra(cli *whatsmeow.Client, extra whatsmeow.SendRequestExtra, msg *waE2E.Message, group string) {
+func (b *Backend) sendStatusExtra(cli *whatsmeow.Client, extra whatsmeow.SendRequestExtra, msg *waE2E.Message, group string) error {
 	id := extra.ID
 	if !cli.IsConnected() {
-		b.statusFailed(id, errors.New("offline"))
-		return
+		err := errors.New("offline")
+		b.statusFailed(id, err)
+		return err
 	}
 	to := types.StatusBroadcastJID
 	if group != "" {
@@ -203,7 +204,7 @@ func (b *Backend) sendStatusExtra(cli *whatsmeow.Client, extra whatsmeow.SendReq
 		meta, recipients, err := b.statusAudience(b.ctx)
 		if err != nil {
 			b.statusFailed(id, err)
-			return
+			return err
 		}
 		extra.StatusRecipients = recipients
 		b.log.Infof("posting status %s to %d people", id, len(recipients))
@@ -229,11 +230,12 @@ func (b *Backend) sendStatusExtra(cli *whatsmeow.Client, extra whatsmeow.SendReq
 	}
 	if _, err := b.sendMessage(b.ctx, cli, to, msg, extra); err != nil {
 		b.statusFailed(id, err)
-		return
+		return err
 	}
 	if _, err := b.db.ExecContext(b.ctx, `DELETE FROM wz_meta WHERE key = ?`, pendingStatus+id); err != nil {
 		b.log.Warnf("status %s sent: %v", id, err)
 	}
+	return nil
 }
 
 // statusFailed takes an update that couldn't be sent back out. When the

@@ -20,9 +20,11 @@ import (
 	"github.com/polymorfa/hypermeow/proto/waE2E"
 	"github.com/polymorfa/hypermeow/types"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/chomosuke9/wazzapclients/internal/model"
 	"github.com/chomosuke9/wazzapclients/internal/photo"
+	"github.com/chomosuke9/wazzapclients/internal/protojs"
 	"github.com/chomosuke9/wazzapclients/internal/video"
 )
 
@@ -304,6 +306,10 @@ func (b *Backend) SendFile(chatID string, a model.Attachment, d model.Draft) *mo
 	m.ID, m.ChatID, m.Time, m.Receipt = cli.GenerateMessageID(), chatID, b.sendTime(), model.Pending
 	ci := b.draftContext(chatID, d, m)
 	msg, inner := fileMessage(m, up, d.Text, ci, a.ViewOnce)
+	if err := setFields(inner, a.Fields); err != nil {
+		b.emit(model.NoticeEvent{Text: err.Error()})
+		return nil
+	}
 	if m.Album != "" {
 		inAlbum(msg, jid, m.Album)
 	}
@@ -316,12 +322,30 @@ func (b *Backend) SendFile(chatID string, a model.Attachment, d model.Draft) *mo
 		b.log.Errorf("store outgoing file: %v", err)
 	}
 	b.emitChat(chatID)
-	go b.uploadAndSend(jid, m, up, msg, inner)
+	done := b.doing(m)
+	go func() { done(b.uploadAndSend(jid, m, up, msg, inner)) }()
 	if r, ok := b.store.message(ctx, chatID, m.ID); ok {
 		return b.resolve(ctx, r, jid.Server == types.GroupServer)
 	}
 	cp := *m
 	return &cp
+}
+
+// setFields sets the fields a script gave of a media message
+// (model.Attachment.Fields).
+func setFields(inner proto.Message, body string) error {
+	if body == "" {
+		return nil
+	}
+	x := inner.ProtoReflect().New().Interface()
+	if err := protojs.Unmarshal([]byte(body), x); err != nil {
+		return err
+	}
+	x.ProtoReflect().Range(func(f protoreflect.FieldDescriptor, v protoreflect.Value) bool {
+		inner.ProtoReflect().Set(f, v)
+		return true
+	})
+	return nil
 }
 
 // readFile reads a file to send with caption: what its message shows,
@@ -344,7 +368,7 @@ func readFile(a model.Attachment, caption string) (*model.Message, upload, error
 	if a.Media == model.MediaImage || a.Media == model.MediaVideo {
 		m.Album = a.Album
 	}
-	up := upload{path: a.Path}
+	up := upload{path: a.Path, fields: a.Fields}
 	switch a.Media {
 	case model.MediaImage:
 		m.Kind = model.KindImage
@@ -473,6 +497,8 @@ type upload struct {
 	thumb []byte
 	w, h  int
 	from  waE2E.VideoMessage_Attribution // where a GIF was found
+	// fields are model.Attachment's.
+	fields string
 }
 
 func (up *upload) prepareImage(q model.Quality) error {
@@ -529,19 +555,20 @@ var mediaTypes = map[model.Media]whatsmeow.MediaType{
 }
 
 // uploadAndSend uploads the file of a stored pending message, msg, then
-// sends it.
-func (b *Backend) uploadAndSend(jid types.JID, m *model.Message, up upload, msg *waE2E.Message, inner proto.Message) {
-	fail := func(err error) {
+// sends it (sendAsyncThen, whose going has begun when it returns).
+func (b *Backend) uploadAndSend(jid types.JID, m *model.Message, up upload, msg *waE2E.Message, inner proto.Message) error {
+	fail := func(err error) error {
 		b.log.Errorf("send file %s to %s: %v", m.FileName, m.ChatID, err)
 		b.sendFailed(m.ChatID, m.ID, "Couldn't send "+m.FileName+".")
+		return err
 	}
 	cli := b.client()
 	if cli == nil {
-		fail(errors.New("not logged in"))
-		return
+		return fail(errors.New("not logged in"))
 	}
 	if v, ok := inner.(*waE2E.VideoMessage); ok && videoStill(m, &up) {
 		setStill(v, m, up)
+		_ = setFields(v, up.fields) // SendFile read them once
 		if err := b.store.setRawPayload(b.ctx, m.ChatID, m.ID, msg); err == nil {
 			b.emitMessage(m.ChatID, m.ID)
 		}
@@ -555,11 +582,10 @@ func (b *Backend) uploadAndSend(jid types.JID, m *model.Message, up upload, msg 
 		_ = os.Remove(b.mediaPath(m.ChatID, m.ID))
 		_ = os.Remove(b.mediaFilePath(payloadView(m, msg)))
 		b.takeBack(m.ChatID, m.ID)
-		return
+		return errTakenBack
 	}
 	if err != nil {
-		fail(err)
-		return
+		return fail(err)
 	}
 	if channel {
 		channelUploaded(inner, res, up.data)
@@ -574,6 +600,7 @@ func (b *Backend) uploadAndSend(jid types.JID, m *model.Message, up upload, msg 
 	}
 	// A channel's post names its upload by the handle the upload got.
 	b.sendAsyncExtra(m.ChatID, jid, m.ID, msg, nil, nil, res.Handle) // stores it as it goes
+	return nil
 }
 
 // push uploads the file, sent as media, to WhatsApp's servers: encrypted,

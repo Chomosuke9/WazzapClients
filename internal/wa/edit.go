@@ -1,6 +1,7 @@
 package wa
 
 import (
+	"errors"
 	"strings"
 	"time"
 
@@ -66,8 +67,10 @@ func stripMarks(s string) string {
 func (b *Backend) Edit(m *model.Message, d model.Draft) {
 	cli := b.connected()
 	jid, err := types.ParseJID(m.ChatID)
+	done := b.doing(m)
 	if cli == nil || err != nil {
 		b.emit(model.NoticeEvent{Text: "Couldn't edit the message."})
+		done(errNotConnected)
 		return
 	}
 	ctx := b.ctx
@@ -86,11 +89,13 @@ func (b *Backend) Edit(m *model.Message, d model.Draft) {
 		media, blob, err := b.store.mediaBlob(ctx, m.ChatID, m.ID)
 		if err != nil || len(blob) == 0 {
 			b.emit(model.NoticeEvent{Text: "Couldn't edit the caption."})
+			done(errNoMedia)
 			return
 		}
 		if media == model.MediaImage {
 			var im waE2E.ImageMessage
 			if proto.Unmarshal(blob, &im) != nil {
+				done(errNoMedia)
 				return
 			}
 			im.Caption, im.ContextInfo = proto.String(d.Text), ci
@@ -98,12 +103,14 @@ func (b *Backend) Edit(m *model.Message, d model.Draft) {
 		} else {
 			var vm waE2E.VideoMessage
 			if proto.Unmarshal(blob, &vm) != nil {
+				done(errNoMedia)
 				return
 			}
 			vm.Caption, vm.ContextInfo = proto.String(d.Text), ci
 			content = &waE2E.Message{VideoMessage: &vm}
 		}
 	default:
+		done(errors.New("only a text, a photo's or a video's caption can be edited"))
 		return
 	}
 	now := time.Now()
@@ -114,12 +121,16 @@ func (b *Backend) Edit(m *model.Message, d model.Draft) {
 	b.emitChat(m.ChatID)
 	msg := cli.BuildEdit(jid, m.ID, content)
 	go func() {
-		if _, err := b.sendMessage(ctx, cli, jid, msg); err != nil {
+		_, err := b.sendMessage(ctx, cli, jid, msg)
+		if err != nil {
 			b.log.Warnf("edit %s in %s: %v", m.ID, m.ChatID, err)
 			b.emit(model.NoticeEvent{Text: "Couldn't edit the message."})
 		}
+		done(err)
 	}()
 }
+
+var errNoMedia = errors.New("the message's media isn't known here")
 
 // Versions implements model.Backend.
 func (b *Backend) Versions(m *model.Message) []model.Version {

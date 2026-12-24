@@ -105,14 +105,31 @@ interface PickedFile {
 
 type MessageOrKey = Message | Key;
 
+/** A file you picked, or its bytes. */
+type MediaFile = PickedFile | Uint8Array;
+
+/** What a file's message says of it, over what the app reads from the file. */
+interface MediaFacts {
+  mimetype?: string;
+  fileName?: string;
+  title?: string;
+  pageCount?: number;
+  seconds?: number;
+  jpegThumbnail?: Uint8Array | string;
+  width?: number;
+  height?: number;
+  waveform?: Uint8Array;
+}
+
 type Content =
   | { text: string; mentions?: string[]; viewOnce?: boolean }
-  | { image: PickedFile; caption?: string; mentions?: string[]; viewOnce?: boolean }
-  | { video: PickedFile; caption?: string; mentions?: string[]; viewOnce?: boolean; gifPlayback?: boolean }
-  | { audio: PickedFile }
-  | { document: PickedFile; caption?: string; mentions?: string[] }
-  /** A sticker's message. */
-  | { sticker: MessageOrKey }
+  | ({ image: MediaFile; caption?: string; mentions?: string[]; viewOnce?: boolean } & MediaFacts)
+  | ({ video: MediaFile; caption?: string; mentions?: string[]; viewOnce?: boolean; gifPlayback?: boolean } & MediaFacts)
+  /** ptt makes it a voice message. */
+  | ({ audio: MediaFile; ptt?: boolean } & MediaFacts)
+  | ({ document: MediaFile; caption?: string; mentions?: string[] } & MediaFacts)
+  /** A sticker's message, or a picture. `sound` goes with a picture: Opus in OGG, or an MP4, at most 1 MB and 30 seconds. */
+  | { sticker: MessageOrKey | MediaFile; sound?: MediaFile }
   /** Empty text takes it back. */
   | { react: { text: string; key: MessageOrKey } }
   | { edit: MessageOrKey; text: string; mentions?: string[] }
@@ -126,6 +143,11 @@ type Content =
   | { contacts: string[] }
   /** `type` 1 pins and 2 unpins; `time` is in seconds, 7 days unless you give it. */
   | { pin: MessageOrKey; type?: 1 | 2; time?: number }
+  /** To an event, whose key it names. */
+  | { eventResponse: { key: MessageOrKey; response: "going" | "notGoing" | "maybe"; extraGuestCount?: number; messageSecret?: Uint8Array } }
+  | { stickerPack: { name: string; publisher: string; description?: string; packId?: string; cover: Uint8Array; stickers: { data: Uint8Array; emojis?: string[]; accessibilityLabel?: string }[] } }
+  /** For everyone in the chat; false takes it off. */
+  | { chatTheme: false | { colorScheme?: string; wallpaper?: { type: "default" | "solid" | "stock" | "animated" | "custom"; [baileys: string]: any } } }
   /** Buttons, lists, cards, albums, events, contextInfo and the rest of Baileys' content. */
   | { [baileys: string]: any };
 
@@ -133,7 +155,7 @@ type Content =
 interface Sock {
   user: { id: string; lid: string; name: string } | null;
   /**
-   * Resolves once the message is queued, so one just sent can't be edited yet.
+   * Resolves once WhatsApp has the message, and throws when it couldn't be sent.
    * react, edit, delete and pin give the message they were done to.
    */
   sendMessage(jid: string, content: Content, options?: { quoted?: MessageOrKey; scheduledTimestamp?: Date | number; [baileys: string]: any }): Promise<Message>;
@@ -142,8 +164,11 @@ interface Sock {
     quoted?: MessageOrKey;
     messageId?: string;
     additionalNodes?: { tag: string; attrs?: Record<string, string>; content?: any }[];
+    /** Set on the stanza, over its own. */
+    additionalAttributes?: Record<string, string>;
     statusJidList?: string[];
     ephemeralExpiration?: number;
+    groupStatus?: boolean;
   }): Promise<Message>;
   /** A message's raw protobuf as JSON: enums are names, 64-bit numbers strings and bytes base64. */
   getMessage(message: MessageOrKey): Promise<any>;

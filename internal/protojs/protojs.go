@@ -9,7 +9,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"unicode"
@@ -225,6 +227,50 @@ func spell(v any, md protoreflect.MessageDescriptor, depth int) {
 			}
 		} else {
 			spell(val, f.Message(), depth+1)
+		}
+	}
+}
+
+// Prune takes out of a message's JSON values (v, of the type path names) the
+// fields that type doesn't have, and gives their names: Baileys leaves them
+// out of what it sends, and scripts put their own on messages. The ones a
+// message's key comes with (remoteJidAlt, senderPn) go without a word. A kind
+// of message that doesn't exist stays, and is an error when it's read.
+func Prune(path string, v any) (dropped []string) {
+	if md, _ := find(path).(protoreflect.MessageDescriptor); md != nil {
+		prune(v, md, "", 0, &dropped)
+	}
+	return dropped
+}
+
+func prune(v any, md protoreflect.MessageDescriptor, at string, depth int, dropped *[]string) {
+	m, ok := v.(map[string]any)
+	if !ok || depth > 64 {
+		return
+	}
+	known := foldedFields(md)
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		f := known[fold(k)]
+		if f == nil {
+			switch md.FullName() {
+			case (*waE2E.Message)(nil).ProtoReflect().Descriptor().FullName():
+				continue
+			case (*waCommon.MessageKey)(nil).ProtoReflect().Descriptor().FullName():
+			default:
+				*dropped = append(*dropped, at+k)
+			}
+			delete(m, k)
+			continue
+		}
+		if f.Message() == nil || f.IsMap() {
+			continue
+		}
+		if l, ok := m[k].([]any); ok {
+			for _, x := range l {
+				prune(x, f.Message(), at+k+".", depth+1, dropped)
+			}
+		} else {
+			prune(m[k], f.Message(), at+k+".", depth+1, dropped)
 		}
 	}
 }

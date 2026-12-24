@@ -105,8 +105,8 @@ All but `user` need `await`.
 
 | | |
 | --- | --- |
-| `sendMessage(jid, content, { quoted })` | Sends a message (below) and gives it. `react`, `edit`, `delete` and `pin` give the message they were done to |
-| `relayMessage(jid, message, { quoted, messageId, additionalNodes, statusJidList, ephemeralExpiration })` | Sends any `waE2E.Message`, in Baileys' spelling or whatsmeow's; bytes are base64 or a `Uint8Array` |
+| `sendMessage(jid, content, { quoted })` | Sends a message (below) and gives it once WhatsApp has it. `react`, `edit`, `delete` and `pin` give the message they were done to |
+| `relayMessage(jid, message, { quoted, messageId, additionalNodes, additionalAttributes, statusJidList, ephemeralExpiration, groupStatus })` | Sends any `waE2E.Message`, in Baileys' spelling or whatsmeow's; bytes are base64 or a `Uint8Array` |
 | `getMessage(message)` | A message's raw protobuf, as JSON has it |
 | `fetchMessages(jid, limit)` | A chat's newest stored messages, oldest first: 20, or `limit` |
 | `chats()`, `contacts()`, `user` | Your chats, your contacts, and you (`id`, `lid`, `name`) |
@@ -129,8 +129,8 @@ All but `user` need `await`.
 | Content | |
 | --- | --- |
 | `{ text }` | With `mentions` (a list of jids) and `viewOnce` |
-| `{ image: file }`, `video`, `audio`, `document` | A file from `pickFile()`, or bytes. `caption` and `mentions` with all but `audio`; `viewOnce` with `image` and `video`; `gifPlayback` with `video` |
-| `{ sticker: message }` | A sticker that was sent before |
+| `{ image: file }`, `video`, `audio`, `document` | A file from `pickFile()`, or bytes. `caption` and `mentions` with all but `audio`; `viewOnce` with `image` and `video`; `gifPlayback` with `video`; `ptt` with `audio`; and what Baileys lets you say of a file: `mimetype`, `fileName`, `seconds`, `pageCount`, `jpegThumbnail`... |
+| `{ sticker: message }` | A sticker that was sent before, or a picture's bytes, with a `sound` (Opus in OGG, or an MP4) |
 | `{ react: { text: "🔥", key: m.key } }` | Empty text takes it back |
 | `{ edit: m.key, text }`, `{ delete: m.key }` | `edit` takes `mentions`; `delete` is for everyone |
 | `{ forward: message }` | |
@@ -138,7 +138,7 @@ All but `user` need `await`.
 | `{ location: { degreesLatitude: -6.2, degreesLongitude: 106.8 } }` | |
 | `{ contacts: [jid, ...] }` | |
 | `{ pin: m.key, type: 1, time: seconds }` | `type` 2 unpins; 7 days unless you give `time` |
-| Buttons, lists, cards, albums, events, `contextInfo`... | As [bots](bots.md#baileys-bots) send them |
+| Buttons, lists, cards, albums, events and their answers, sticker packs, chat themes, `contextInfo`... | As [bots](bots.md#baileys-bots) send them |
 
 A message has `key` (`remoteJid`, `id`, `fromMe`, `participant`), `text`, `sender`,
 `senderId`, `fromMe`, `time` (Unix seconds), `media` and `fileName`. `media` is `""`,
@@ -158,14 +158,11 @@ Where a message is wanted, its key does too.
 - **Media is a file from `pickFile()`, or bytes**: no path or `{ url }` but a `data:` one, as a command opens
   nothing by itself. The app works out the type and thumbnail. A key that isn't Baileys' is an error, which finds typos.
 - **`contacts` is a list of jids** too, besides Baileys' vCards.
-- **A send resolves once it's queued**, not once WhatsApp has it. A message can be edited only
-  after that, so editing one right after sending it fails: `await sleep(1000)` first, or more
-  on a slow connection.
-- **Failures.** What can't be done throws, with three exceptions. A send made offline (text, a
-  file, a poll, contacts, a location or a relayed message with a bubble) still gives its
-  message, which then fails in the app. `readMessages` does nothing offline. And what WhatsApp
-  turns down later shows only in the app. In ghost mode sends, reactions, edits, deletes and
-  pins throw; group changes don't.
+- **Failures.** What can't be done throws, a message that couldn't be sent too ("it wasn't sent",
+  and why), though it stays in the chat, marked as failed. `readMessages` does nothing offline. In ghost
+  mode sends, reactions, edits, deletes and pins throw; group changes don't.
+- **Fields a message doesn't have** are left out of what's relayed, as Baileys does, and a note says which.
+  A kind of message that doesn't exist is an error.
 - **LIDs.** A chat with a person has their LID as its `id` and `remoteJid` when it's known,
   and a member's `id` often is one. Functions take either form, but comparing with a
   `@s.whatsapp.net` jid is false for the same person: run the number through `onWhatsApp`, or
@@ -175,19 +172,22 @@ Where a message is wanted, its key does too.
 - **`readMessages`** reads whole chats, as the app does.
 - **`groupParticipantsUpdate`** gives `status` `"200"` or `"error"`, and why in `error`.
 - **`chatModify`** needs no `lastMessages`.
-- **Only known messages** can be quoted, edited, reacted to and so on: ones stored here, or
-  that this run was given. A key made up for another throws.
+- **A key is enough** to react to, edit, delete or pin a message that isn't stored here. Quoting or forwarding
+  one takes the message, not just its key.
+- **An edit** is only of a message of yours, at most 15 minutes old.
+- **Posts for a channel's subscribers only** (`newsletterSubscriberOnly`) can't be sent, and `relayMessage` can't send
+  to one device (`participant`). Both throw, and send nothing.
 - **`status@broadcast`** isn't a chat here, but it's sent to: a status goes to `statusJidList`, or else to the
   audience chosen in Status privacy.
 
 ## Group statuses
 
 ```js
-const s = await sock.relayMessage(groupJid, { groupStatusMessageV2: { message: { extendedTextMessage: { text: "Hi" } } } });
+const s = await sock.sendMessage(groupJid, { text: "Hi" }, { groupStatus: true });
 await sock.sendMessage(groupJid, { delete: s.key });
 ```
 
-The app adds the `is_group_status` meta node, the message secret and the `contextInfo` a
+`relayMessage` takes `groupStatus` too, or a `groupStatusMessageV2`. The app adds the `is_group_status` meta node, the message secret and the `contextInfo` a
 status needs, and keeps it with the statuses rather than among the chat's messages. `delete`
 also takes back someone else's where you're an admin. Don't relay a bare `protocolMessage`
 REVOKE for one: WhatsApp takes it for a chat message's, and the status stays up.

@@ -2,12 +2,14 @@ package usercmd
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -373,6 +375,7 @@ type mediaSource struct {
 	voice     bool
 	video     bool // a GIF
 	mediaKind string
+	sound     *mediaSource // a sticker's
 }
 
 // media reads the media of a sendMessage, as Baileys takes it: bytes, or
@@ -388,39 +391,58 @@ func (r *run) media(s *sending, v goja.Value, c *goja.Object) (*mediaSource, err
 	if n := c.Get("fileName"); !none(n) {
 		src.name = filepath.Base(filepath.FromSlash(n.String()))
 	}
+	if snd := c.Get("sound"); s.kind == "sticker" && !none(snd) {
+		src.sound = &mediaSource{mediaKind: "sound"}
+		if ok, err := r.source(src.sound, snd); err != nil || !ok {
+			return nil, fmt.Errorf("sound: %w", cmp.Or(err, errors.New("give a Buffer, or { url: a path or an address }")))
+		}
+	}
+	ok, err := r.source(src, v)
+	if err != nil || !ok {
+		if err == nil && src.sound != nil {
+			err = errors.New("a sound goes with a sticker's file, not its message, which has its own")
+		}
+		return nil, err
+	}
+	return src, nil
+}
+
+// source reads where a file comes from into src. ok is false for what is no
+// file here: a picked one, and a message.
+func (r *run) source(src *mediaSource, v goja.Value) (ok bool, err error) {
 	if d := bytesArg(v); d != nil {
 		src.data = d
-		return src, nil
+		return true, nil
 	}
 	switch x := v.Export().(type) {
 	case *file:
-		return nil, nil
+		return false, nil
 	case string:
 		if r.bot == nil {
-			return nil, errors.New("give a file from sock.pickFile(), or bytes" + forgot(v))
+			return false, errors.New("give a file from sock.pickFile(), or bytes" + forgot(v))
 		}
 		src.from = x
-		return src, nil
+		return true, nil
 	}
-	o, ok := v.(*goja.Object)
-	if !ok {
-		return nil, errors.New("give a Buffer, or { url: a path or an address }")
+	o, isObject := v.(*goja.Object)
+	if !isObject {
+		return false, errors.New("give a Buffer, or { url: a path or an address }")
 	}
 	if !none(o.Get("key")) || !none(o.Get("remoteJid")) {
-		return nil, nil // a message
+		return false, nil // a message
 	}
 	u := o.Get("url")
 	if none(u) {
 		if r.bot == nil {
-			return nil, nil // read says what a command gives
+			return false, nil // read says what a command gives
 		}
-		return nil, errors.New("give a Buffer, or { url: a path or an address }" + forgot(v))
+		return false, errors.New("give a Buffer, or { url: a path or an address }" + forgot(v))
 	}
 	src.from = u.String()
 	if r.bot == nil && !strings.HasPrefix(src.from, "data:") {
-		return nil, errors.New("a command opens no files or addresses: give bytes, or a file from sock.pickFile()")
+		return false, errors.New("a command opens no files or addresses: give bytes, or a file from sock.pickFile()")
 	}
-	return src, nil
+	return true, nil
 }
 
 // get gets the file, off the UI goroutine: its path, or a sticker's bytes.
@@ -512,9 +534,16 @@ func (r *run) sendMedia(jid string, s *sending, src *mediaSource) task {
 	return func(answer func(any, error)) {
 		r.c.Do(func() func() {
 			path, webp, err := r.get(src)
-			voice, secs := false, 0
+			var sound *model.StickerSound
+			if err == nil && src.sound != nil {
+				sound, err = r.sound(src.sound)
+			}
+			secs := 0
 			if err == nil && src.mediaKind == "audio" && src.voice {
-				voice, secs = opus(path)
+				// Baileys sends any audio as a voice message: phones play most
+				// of it when its type is right.
+				_, secs = opus(path)
+				s.fields = withType(s.fields, path)
 			}
 			return func() {
 				if err != nil {
@@ -532,18 +561,22 @@ func (r *run) sendMedia(jid string, s *sending, src *mediaSource) task {
 						answer(nil, err)
 						return
 					}
-					m := r.c.Backend.SendNewSticker(chat, webp, nil, reply)
+					if sound != nil && (strings.HasSuffix(chat, "@newsletter") || strings.HasSuffix(chat, "@broadcast")) {
+						answer(nil, errors.New("a channel takes no sticker with a sound"))
+						return
+					}
+					m := r.c.Backend.SendNewSticker(chat, webp, sound, reply)
 					if m == nil {
 						answer(nil, errors.New("the sticker wasn't sent"))
 						return
 					}
 					r.c.Sent(m)
-					answer(r.message(m), nil)
+					answer(r.gone(m, true), nil)
 					return
 				}
 				s.file = model.Attachment{Path: path, ViewOnce: s.viewOnce, Seconds: secs}
 				switch {
-				case voice:
+				case src.mediaKind == "audio" && src.voice:
 					s.file.Media = model.MediaVoice
 				case src.mediaKind == "video" && src.video:
 					s.file.Media = model.MediaGIF
@@ -555,6 +588,74 @@ func (r *run) sendMedia(jid string, s *sending, src *mediaSource) task {
 			}
 		})
 	}
+}
+
+// sound gets a sticker's sound, off the UI goroutine: Opus in OGG as it is,
+// and the sound of an MP4 made into it by ffmpeg.
+func (r *run) sound(src *mediaSource) (*model.StickerSound, error) {
+	path, _, err := r.get(src)
+	if err != nil {
+		return nil, fmt.Errorf("sound: %w", err)
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if st.Size() > soundSize {
+		return nil, errors.New("sound: it's over 1 MB")
+	}
+	if ok, secs := opus(path); ok {
+		if secs > soundSeconds {
+			return nil, errors.New("sound: it's over 30 seconds")
+		}
+		data, err := os.ReadFile(path)
+		return &model.StickerSound{Ogg: data, Seconds: secs}, err
+	}
+	x, err := sticker.MakeSound(path)
+	if errors.Is(err, sticker.ErrNoSound) {
+		return nil, errors.New("sound: give Opus in OGG, or an MP4 with sound")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("sound: %w", err)
+	}
+	return &model.StickerSound{Ogg: x.Ogg, Seconds: x.Seconds, Waveform: x.Waveform}, nil
+}
+
+// What a sticker's sound may be, as Baileys has it.
+const (
+	soundSize    = 1 << 20
+	soundSeconds = 30
+)
+
+// withType is the fields of a voice message (fieldsOf) with the type of the
+// file at path. Bots give an OGG as audio/mp4, which iPhones don't play.
+func withType(body, path string) string {
+	m := map[string]any{}
+	if body != "" {
+		_ = json.Unmarshal([]byte(body), &m)
+	}
+	head := make([]byte, 512)
+	f, err := os.Open(path)
+	if err != nil {
+		return body
+	}
+	defer f.Close()
+	n, _ := io.ReadFull(f, head)
+	switch t, _, _ := strings.Cut(http.DetectContentType(head[:n]), ";"); {
+	case t == "application/ogg":
+		m["mimetype"] = "audio/ogg; codecs=opus"
+	case m["mimetype"] != nil:
+		return body
+	case strings.HasPrefix(t, "audio/"):
+		m["mimetype"] = t
+	default:
+		m["mimetype"] = "audio/mp4"
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return body
+	}
+	return string(b)
 }
 
 // opus reports whether a file is OGG, which voice messages must be, and

@@ -71,12 +71,21 @@ func (b *Backend) SendPayload(chat, body string, o model.PayloadOptions) (m *mod
 	if err != nil {
 		return nil, false, err
 	}
-	extra := whatsmeow.SendRequestExtra{ID: mid}
+	extra := whatsmeow.SendRequestExtra{ID: mid, MediaHandle: o.Handle}
 	if len(nodes) > 0 {
 		extra.AdditionalNodes = &nodes
 	}
+	if len(o.Attrs) > 0 {
+		extra.Attrs = stanzaAttrs(o.Attrs)
+	}
+	if o.SameForAll {
+		b.sameForAll.Store(mid, true)
+	}
 	if jid == types.StatusBroadcastJID {
 		return b.relayStatus(cli, msg, extra, o, now)
+	}
+	if jid.Server == types.BroadcastServer {
+		return b.relayBroadcast(cli, jid, msg, extra, o, now)
 	}
 	// A group status needs its meta node and secret, and is kept with the
 	// statuses (onStatus), never as an ordinary message, whatever its text.
@@ -110,8 +119,11 @@ func (b *Backend) SendPayload(chat, body string, o model.PayloadOptions) (m *mod
 				}
 			}
 		}
+		done := b.out.going(chat, mid)
 		go func() {
-			if _, err := b.sendMessage(b.ctx, cli, jid, msg, extra); err != nil {
+			_, err := b.sendMessage(b.ctx, cli, jid, msg, extra)
+			defer done(err)
+			if err != nil {
 				b.log.Errorf("send payload to %s: %v", chat, err)
 				b.emit(model.NoticeEvent{Text: "Couldn't send the message."})
 				return
@@ -133,8 +145,47 @@ func (b *Backend) SendPayload(chat, body string, o model.PayloadOptions) (m *mod
 		return nil, false, err
 	}
 	b.emitChat(chat)
-	b.sendAsyncNodes(chat, jid, mid, msg, nodes)
+	b.sendAsyncThen(cli, chat, jid, mid, msg, nil, nil, extra, nil)
 	return p.msg.Message, true, nil
+}
+
+// recipients reads who a status or a broadcast list's message goes to.
+func recipients(ids []string) ([]types.JID, error) {
+	var out []types.JID
+	for _, id := range ids {
+		j, err := types.ParseJID(id)
+		if err != nil || j.User == "" {
+			return nil, errors.New("This isn't someone: " + id)
+		}
+		out = append(out, j.ToNonAD())
+	}
+	return out, nil
+}
+
+// relayBroadcast sends a message to a broadcast list. Only the phone knows
+// who is in one, so o names them.
+func (b *Backend) relayBroadcast(cli *whatsmeow.Client, jid types.JID, msg *waE2E.Message, extra whatsmeow.SendRequestExtra, o model.PayloadOptions, now time.Time) (*model.Message, bool, error) {
+	if !cli.IsConnected() {
+		return nil, false, errors.New("You're offline. Try again once connected.")
+	}
+	if len(o.To) == 0 {
+		return nil, false, errors.New("Only the phone knows who is in a broadcast list: name them in statusJidList.")
+	}
+	var err error
+	if extra.StatusRecipients, err = recipients(o.To); err != nil {
+		return nil, false, err
+	}
+	m := &model.Message{ID: extra.ID, ChatID: jid.String(), FromMe: true, Time: now, Receipt: model.Pending}
+	done := b.doing(m)
+	go func() {
+		_, err := b.sendMessage(b.ctx, cli, jid, msg, extra)
+		if err != nil {
+			b.log.Errorf("send payload to %s: %v", jid, err)
+			b.emit(model.NoticeEvent{Text: "Couldn't send the message."})
+		}
+		done(err)
+	}()
+	return m, false, nil
 }
 
 // relayStatus sends a status update a script made, to those o names or else
@@ -151,12 +202,9 @@ func (b *Backend) relayStatus(cli *whatsmeow.Client, msg *waE2E.Message, extra w
 		}
 		to = []string{key.GetParticipant()}
 	}
-	for _, id := range to {
-		j, err := types.ParseJID(id)
-		if err != nil || j.User == "" {
-			return nil, false, errors.New("This isn't someone: " + id)
-		}
-		extra.StatusRecipients = append(extra.StatusRecipients, j.ToNonAD())
+	var err error
+	if extra.StatusRecipients, err = recipients(to); err != nil {
+		return nil, false, err
 	}
 	me := b.ownJID("")
 	e := &events.Message{Info: types.MessageInfo{MessageSource: types.MessageSource{Chat: types.StatusBroadcastJID, Sender: me, IsFromMe: true},
@@ -167,15 +215,18 @@ func (b *Backend) relayStatus(cli *whatsmeow.Client, msg *waE2E.Message, extra w
 	if shows && st.revoke == "" && !b.storeStatus(st) {
 		return nil, false, errors.New("The status couldn't be stored.")
 	}
+	done := b.doing(m)
 	go func() {
+		var err error
+		defer func() { done(err) }()
 		if len(extra.StatusRecipients) == 0 && shows && st.revoke == "" {
-			b.sendStatusExtra(cli, extra, msg, "")
+			err = b.sendStatusExtra(cli, extra, msg, "")
 			return
 		}
 		if len(extra.StatusRecipients) == 0 {
 			_, extra.StatusRecipients, _ = b.statusAudience(b.ctx)
 		}
-		if _, err := b.sendMessage(b.ctx, cli, types.StatusBroadcastJID, msg, extra); err != nil {
+		if _, err = b.sendMessage(b.ctx, cli, types.StatusBroadcastJID, msg, extra); err != nil {
 			if shows && st.revoke == "" {
 				b.statusFailed(extra.ID, err)
 				return
@@ -211,19 +262,9 @@ func stanzaNodes(ns []model.Node) ([]waBinary.Node, error) {
 }
 
 func stanzaNode(n model.Node) (waBinary.Node, error) {
-	out := waBinary.Node{Tag: n.Tag, Attrs: waBinary.Attrs{}}
+	out := waBinary.Node{Tag: n.Tag, Attrs: stanzaAttrs(n.Attrs)}
 	if n.Tag == "" {
 		return out, errors.New("A node needs a tag.")
-	}
-	for k, v := range n.Attrs {
-		out.Attrs[k] = v
-		// JIDs have an encoding of their own.
-		if j, err := types.ParseJID(v); err == nil && strings.Contains(v, "@") {
-			switch j.Server {
-			case types.DefaultUserServer, types.HiddenUserServer, types.GroupServer, types.NewsletterServer, types.BroadcastServer, types.BotServer, types.LegacyUserServer, "call":
-				out.Attrs[k] = j
-			}
-		}
 	}
 	switch c := n.Content.(type) {
 	case nil:
@@ -245,6 +286,21 @@ func stanzaNode(n model.Node) (waBinary.Node, error) {
 		return out, errors.New("A node holds nodes, bytes or text.")
 	}
 	return out, nil
+}
+
+func stanzaAttrs(as map[string]string) waBinary.Attrs {
+	out := waBinary.Attrs{}
+	for k, v := range as {
+		out[k] = v
+		// JIDs have an encoding of their own.
+		if j, err := types.ParseJID(v); err == nil && strings.Contains(v, "@") {
+			switch j.Server {
+			case types.DefaultUserServer, types.HiddenUserServer, types.GroupServer, types.NewsletterServer, types.BroadcastServer, types.BotServer, types.LegacyUserServer, "call":
+				out[k] = j
+			}
+		}
+	}
+	return out
 }
 
 // decodePayload reads a message's JSON (protojs.Unmarshal).

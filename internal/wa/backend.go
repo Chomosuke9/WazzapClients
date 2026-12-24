@@ -98,6 +98,7 @@ type Backend struct {
 	reactLocks sync.Map  // chat and message → *sync.Mutex, one send at a time (ReactSticker)
 	sameForAll sync.Map  // IDs of messages every device gets alike (interactivepatch.go)
 	transfers  transfers // files uploading and downloading (transfer.go)
+	out        outgoing  // messages on their way (outgoing.go)
 	playing    sync.Map  // files being downloaded for OpenMedia and MediaFile, by path
 	albums     sync.Map  // album ID → chan closed once the album message is sent (album.go)
 

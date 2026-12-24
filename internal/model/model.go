@@ -1002,6 +1002,9 @@ type Attachment struct {
 	// The file is read as it is sent and may be deleted afterwards.
 	Seconds  int
 	Waveform []byte
+	// Fields, the protocol's JSON of its media message, are set over what
+	// the file says: a script's own mimetype, thumbnail or page count.
+	Fields string
 }
 
 // Whisper is what /whisper sends to some of a group's members only: a
@@ -2101,6 +2104,11 @@ type Backend interface {
 	// a reaction or an album's header, has shown false and only what names
 	// it (its ID, chat and time).
 	SendPayload(chatID, payload string, o PayloadOptions) (m *Message, shown bool, err error)
+	// WhenSent calls f once nothing about a message is on its way anymore:
+	// the message itself, or what was done to it (an edit, a reaction, a
+	// delete...). The error is why the last of it that failed did. f may be
+	// called at once, and on any goroutine.
+	WhenSent(chatID, msgID string, f func(error))
 	// ChatID is the ID of the chat a user, group or channel ID names, or
 	// "" when it can't be one: a phone number's ("...@s.whatsapp.net")
 	// may have its chat under another.

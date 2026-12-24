@@ -46,9 +46,18 @@ func (b *baileysBackend) add(f string, a ...any) {
 
 func (b *baileysBackend) mine(chat, text string) *model.Message {
 	b.n++
-	m := &model.Message{ID: fmt.Sprintf("OUT%d", b.n), ChatID: chat, FromMe: true, Text: text, Time: time.Now()}
+	m := &model.Message{ID: fmt.Sprintf("OUT%d", b.n), ChatID: chat, FromMe: true, Text: text, Time: time.Now(), Receipt: model.Pending}
 	b.known[m.ID] = m
 	return m
+}
+
+// WhenSent lets a message go only when asked for, so a script that didn't
+// wait would find it on its way.
+func (b *baileysBackend) WhenSent(_, id string, f func(error)) {
+	if m := b.known[id]; m != nil && m.Receipt == model.Pending {
+		m.Receipt = model.Sent
+	}
+	go f(nil)
 }
 
 func (b *baileysBackend) Send(chat string, d model.Draft) *model.Message {
@@ -61,12 +70,15 @@ func (b *baileysBackend) Send(chat string, d model.Draft) *model.Message {
 }
 
 func (b *baileysBackend) SendFile(chat string, a model.Attachment, d model.Draft) *model.Message {
-	b.add("file %s media=%d %s caption=%q", chat, a.Media, filepath.Base(a.Path), d.Text)
+	b.add("file %s media=%d %s caption=%q%s", chat, a.Media, filepath.Base(a.Path), d.Text, a.Fields)
 	return b.mine(chat, d.Text)
 }
 
-func (b *baileysBackend) SendNewSticker(chat string, webp []byte, _ *model.StickerSound, _ *model.Message) *model.Message {
+func (b *baileysBackend) SendNewSticker(chat string, webp []byte, sound *model.StickerSound, _ *model.Message) *model.Message {
 	b.add("sticker %s %d bytes", chat, len(webp))
+	if sound != nil {
+		b.add("with a sound of %d bytes", len(sound.Ogg))
+	}
 	return b.mine(chat, "")
 }
 
@@ -80,7 +92,17 @@ func (b *baileysBackend) SendPayload(chat, payload string, o model.PayloadOption
 		return nil, false, err // WhatsApp's protobufs don't have it so
 	}
 	nodes, _ := json.Marshal(o.Nodes)
-	b.add("payload %s %s nodes=%s to=%s", chat, payload, nodes, strings.Join(o.To, ","))
+	how := ""
+	if len(o.Attrs) > 0 {
+		how += fmt.Sprintf(" attrs=%v", o.Attrs)
+	}
+	if o.Handle != "" {
+		how += " handle=" + o.Handle
+	}
+	if o.SameForAll {
+		how += " same for all"
+	}
+	b.add("payload %s %s nodes=%s to=%s%s", chat, payload, nodes, strings.Join(o.To, ","), how)
 	m := b.mine(chat, "")
 	if o.ID != "" {
 		m.ID = o.ID
@@ -104,8 +126,22 @@ func (b *baileysBackend) ScriptCall(_ context.Context, name string, args []any) 
 		b.mu.Unlock()
 		return nil, nil
 	case "upload":
-		return model.Fields{"url", "https://mmg.whatsapp.net/u", "directPath", "/u", "mediaKey", []byte("key"), "fileSha256", []byte("sha"),
-			"fileEncSha256", []byte("enc"), "fileLength", int64(len(args[1].([]byte))), "mediaKeyTimestamp", int64(1), "jpegThumbnail", []byte("thumb")}, nil
+		f := model.Fields{"url", "https://mmg.whatsapp.net/u", "directPath", "/u", "mediaKey", []byte("key"), "fileSha256", []byte("sha"),
+			"fileEncSha256", []byte("enc"), "fileLength", int64(len(args[1].([]byte))), "mediaKeyTimestamp", int64(1)}
+		if len(args) > 2 && args[2] == true {
+			f = model.Fields{"url", "https://mmg.whatsapp.net/c", "directPath", "/c", "fileSha256", []byte("sha"), "handle", "HANDLE"}
+		}
+		if k := args[0]; k == "image" || k == "video" {
+			f = append(f, "jpegThumbnail", []byte("thumb"))
+		}
+		return f, nil
+	case "encrypt":
+		k := args[1].(map[string]any)
+		return model.Fields{"key", model.Fields{"remoteJid", "22@lid", "id", k["id"], "fromMe", k["fromMe"] == true}, "encPayload", append([]byte(args[0].(string)+":"), args[2].([]byte)...), "encIv", []byte("iv")}, nil
+	case "stickerPack":
+		p := args[0].(map[string]any)
+		b.add("pack %v by %v: %d stickers", p["name"], p["publisher"], len(p["stickers"].([]any)))
+		return model.Fields{"stickerPackId", "pack", "name", p["name"], "directPath", "/p"}, nil
 	case "download":
 		return []byte("\xff\xd8\xffjpegdata"), nil
 	}
@@ -135,7 +171,7 @@ func (b *baileysBackend) Pref(string) string                     { return "" }
 func (b *baileysBackend) React(m *model.Message, emoji string)   { b.add("react %s", emoji) }
 func (b *baileysBackend) Delete(*model.Message, bool)            { b.add("delete") }
 func (b *baileysBackend) Edit(*model.Message, model.Draft)       { b.add("edit") }
-func (b *baileysBackend) DeleteGroupStatus(string, string) error { return errors.New("none") }
+func (b *baileysBackend) DeleteGroupStatus(string, string) error { return model.ErrNoStatus }
 func (b *baileysBackend) MessagesFrom(_, id string, _ int) []*model.Message {
 	if m := b.known[id]; m != nil {
 		return []*model.Message{m}

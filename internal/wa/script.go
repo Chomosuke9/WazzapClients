@@ -16,6 +16,7 @@ import (
 
 	whatsmeow "github.com/polymorfa/hypermeow"
 	waBinary "github.com/polymorfa/hypermeow/binary"
+	"github.com/polymorfa/hypermeow/proto/waE2E"
 	"github.com/polymorfa/hypermeow/types"
 	"go.mau.fi/util/jsontime"
 
@@ -23,6 +24,7 @@ import (
 	"github.com/chomosuke9/wazzapclients/internal/photo"
 	"github.com/chomosuke9/wazzapclients/internal/protojs"
 	"github.com/chomosuke9/wazzapclients/internal/video"
+	"github.com/chomosuke9/wazzapclients/internal/webpanim"
 )
 
 // The functions of Baileys' sock that ask WhatsApp for something and give
@@ -209,7 +211,7 @@ func (b *Backend) ScriptCall(ctx context.Context, name string, args []any) (v an
 // scriptChanges reports whether others may see what a call does: ghost mode
 // refuses those.
 func scriptChanges(name string) bool {
-	for _, p := range []string{"fetch", "get", "resolve", "download", "upload", "generate", "newsletterFetch", "newsletterMetadata",
+	for _, p := range []string{"fetch", "get", "resolve", "download", "upload", "encrypt", "stickerPack", "generate", "newsletterFetch", "newsletterMetadata",
 		"newsletterSubscribers", "newsletterAdminCount", "groupGet", "groupRequestParticipantsList", "communityFetch"} {
 		if strings.HasPrefix(name, p) {
 			return false
@@ -705,7 +707,8 @@ func init() {
 			return jsonValue(o), err
 		},
 
-		"upload":   (*call).upload,
+		"upload":  (*call).upload,
+		"encrypt": (*call).encrypt, "stickerPack": (*call).stickerPack,
 		"download": (*call).download,
 	}
 }
@@ -1008,17 +1011,30 @@ func (c *call) iq(n waBinary.Node) (*waBinary.Node, error) {
 var uploadKinds = map[string]whatsmeow.MediaType{"image": whatsmeow.MediaImage, "video": whatsmeow.MediaVideo, "gif": whatsmeow.MediaVideo,
 	"ptv": whatsmeow.MediaVideo, "audio": whatsmeow.MediaAudio, "ptt": whatsmeow.MediaAudio, "document": whatsmeow.MediaDocument,
 	"sticker": whatsmeow.MediaImage, "thumbnail-link": whatsmeow.MediaLinkThumbnail, "md-msg-hist": whatsmeow.MediaHistory,
-	"md-app-state": whatsmeow.MediaAppState, "product-catalog-image": whatsmeow.MediaImage}
+	"md-app-state": whatsmeow.MediaAppState, "product-catalog-image": whatsmeow.MediaImage, "chat-wallpaper-image": whatsmeow.MediaChatWallpaper}
 
-// upload is upload(kind, data): it uploads a file for a message, and gives
-// the fields that name it there, with what an app shows before it downloads:
-// a picture's or video's size and thumbnail, and how long a sound is.
+// upload is upload(kind, data, channel): it uploads a file for a message,
+// and gives the fields that name it there, with what an app shows before it
+// downloads: a picture's or video's size and thumbnail, and how long a sound
+// is. A channel's isn't encrypted (channelUploaded), and its post needs the
+// handle it gives too.
 func (c *call) upload() (any, error) {
 	kind := c.text(0)
 	data, _ := c.arg(1).([]byte)
 	mt, ok := uploadKinds[kind]
 	if !ok || len(data) == 0 {
 		return nil, errors.New("there's nothing to upload")
+	}
+	if c.on(2) {
+		up, err := c.cli.UploadNewsletter(c.ctx, data, mt)
+		if err != nil {
+			return nil, err
+		}
+		e := &waE2E.StickerMessage{}
+		channelUploaded(e, up, data)
+		f := model.Fields{"url", e.GetURL(), "directPath", e.GetDirectPath(), "fileSha256", e.GetFileSHA256(), "fileLength", int64(len(data)),
+			"handle", up.Handle, "contextInfo", protojs.Value(e.GetContextInfo())}
+		return append(f, mediaFacts(kind, data)...), nil
 	}
 	up, err := c.cli.Upload(c.ctx, data, mt)
 	if err != nil {
@@ -1034,13 +1050,17 @@ func mediaFacts(kind string, data []byte) model.Fields {
 	f := model.Fields{}
 	mime := http.DetectContentType(data)
 	switch kind {
-	case "image", "sticker":
+	case "sticker":
+		var e waE2E.StickerMessage
+		stickerSize(&e, data)
+		return append(f, "width", int64(e.GetWidth()), "height", int64(e.GetHeight()), "isAnimated", webpanim.IsAnimated(data), "detected", mime)
+	case "image":
 		img, _, err := image.Decode(bytes.NewReader(data))
 		if err != nil {
 			return f
 		}
 		f = append(f, "width", int64(img.Bounds().Dx()), "height", int64(img.Bounds().Dy()), "detected", mime)
-		if thumb, _, _, err := photo.Fit(img, 72); err == nil && kind == "image" {
+		if thumb, _, _, err := photo.Fit(img, 72); err == nil {
 			f = append(f, "jpegThumbnail", thumb)
 		}
 	case "video", "gif", "ptv", "audio", "ptt":

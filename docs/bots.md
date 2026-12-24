@@ -199,17 +199,24 @@ start();
 is a stand-in. `import` works like `require`, and the names of Baileys' forks give the same.
 
 **Sending.** `sendMessage` takes what Baileys' does: text and media (a Buffer, `{ url }`, a stream or
-a path, with `ptt`, `ptv`, `gifPlayback`...), albums, polls and quizzes, events, contacts, locations, group
-invites, `contextInfo` (`externalAdReply`, `forwardedNewsletterMessageInfo`...), `mentionAll`, edits,
-pins and `scheduledTimestamp`. Buttons, lists and carousels go in Baileys' form (`interactive`,
+a path, with `ptt`, `ptv`, `gifPlayback`, `mimetype`, `seconds`, `jpegThumbnail`...), stickers with a `sound`,
+sticker packs, albums, polls, quizzes and polls of images, events with their answers and edits (`eventResponse`, `eventEdit`),
+contacts, locations and requests for one, group invites, `chatTheme`, `contextInfo` (`externalAdReply`,
+`forwardedNewsletterMessageInfo`...), `mentionAll`, edits, pins and `scheduledTimestamp`. Buttons, lists and carousels go in Baileys' form (`interactive`,
 `replyButtons`, `list`) or the forks' (`interactiveButtons`, `buttons`, `templateButtons`, `sections`,
 `cards`, `nativeFlow`), all as what WhatsApp shows today. `quoted` may be a message you made up, and
 `status@broadcast` takes `statusJidList`, `backgroundColor` and `font`: without `statusJidList` a status
-goes to the audience chosen in Status privacy.
+goes to the audience chosen in Status privacy. `statusMentions` (at most 5) tells people and groups of a status that mentions
+them, and `groupStatus` posts to a group's status. A broadcast list (`…@broadcast`) needs its people in `statusJidList`:
+WhatsApp tells linked devices nothing of them.
+
+`sendMessage` and `relayMessage` answer once WhatsApp has the message, and throw when it couldn't be sent, so editing it or
+deleting its file right after works.
 
 **Messages of your own making.** `proto` has every type and enum, with `create`, `fromObject`, `encode`
 and `decode`; `generateWAMessageFromContent`, `generateWAMessageContent`, `prepareWAMessageMedia` and
-`relayMessage` (with `messageId`, `additionalNodes` and `statusJidList`) work as they do there.
+`relayMessage` (with `messageId`, `additionalNodes`, `additionalAttributes`, `statusJidList` and `groupStatus`) work as they do
+there. A field a message doesn't have is left out, and the bot's log says which.
 
 **Events.** `connection.update`, `messages.upsert` (statuses, reactions and protocol messages too),
 `messages.update` (edits, deletes, receipts and poll votes, for `getAggregateVotesInPollMessage`),
@@ -227,8 +234,8 @@ What still differs:
   `makeWASocket` gives names people by their number's jid when it's known, with the LID beside it (`remoteJidAlt`,
   `participantAlt`, a member's `lid`). The global `sock` and `ctx` name them by LID, as the app does. Every
   function takes either.
-- **A send resolves once it's queued**, not once WhatsApp has it.
-- `relayMessage` can't send to one device (`participant`).
+- `relayMessage` can't send to one device (`participant`), nor `sendMessage` to a channel's subscribers only
+  (`newsletterSubscriberOnly`). Both throw, and send nothing.
 - `profilePictureUrl` gives a `data:` URL, which `sendMessage` and `fetch` take.
 - `readMessages` reads whole chats, as the app does.
 

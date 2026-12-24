@@ -474,6 +474,16 @@ func (r *run) globals() {
 	r.set("console", console)
 }
 
+// warn prints what a script should know of what it did, as console.warn
+// does, from the script's goroutine.
+func (r *run) warn(line string) {
+	if r.bot != nil {
+		r.bot.say(line, true)
+	} else {
+		r.log = append(r.log, line)
+	}
+}
+
 // shown is a value as console.log shows it.
 func (r *run) shown(v goja.Value) string {
 	o, ok := v.(*goja.Object)

@@ -46,9 +46,13 @@ func TestTrial(t *testing.T) {
 		await sock.sendMessage(id, { edit: s.key, text: "bb" });
 		await ctx.typing(); await ctx.read();
 		await sock.relayMessage(id, { conversation: "raw" });
+		// What the script makes itself: an upload, an encrypted answer, a pack.
+		const webp = Buffer.from("UklGRhIAAABXRUJQVlA4TAYAAAAvQWxvAGs=", "base64");
+		for (const c of [{ image: Buffer.from("x"), contextInfo: { isForwarded: true } }, { eventResponse: { key: me, response: "going" } },
+			{ stickerPack: { name: "n", publisher: "p", cover: webp, stickers: [{ data: webp }] } }]) await sock.sendMessage(id, c);
 		let refused = 0;
 		for (const k in sock) {
-			if (typeof sock[k] !== "function" || ["sendMessage", "relayMessage", "readMessages", "sendPresenceUpdate", "groupMetadata"].includes(k)) continue;
+			if (typeof sock[k] !== "function" || ["sendMessage", "relayMessage", "uploadMedia", "readMessages", "sendPresenceUpdate", "groupMetadata"].includes(k)) continue;
 			try { await Promise.race([sock[k](id, id, id), sleep(300)]); } catch (e) { if (/Try it/.test(e.message)) refused++; }
 		}
 		return done.join() + " " + (refused >= 15 || refused);`)
