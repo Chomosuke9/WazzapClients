@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -91,6 +92,26 @@ func (b *Backend) PairPhone(phone string) (string, error) {
 		}
 		return code, nil
 	}
+}
+
+// linkedName is what the phone's Linked devices list calls this device,
+// on the computer named host: "WazzapClients (DESKTOP-1A2B)". The phone
+// takes it as the device links, so one linked before keeps its old name.
+func linkedName(host string) string {
+	const app = "WazzapClients"
+	host = strings.TrimSpace(host)
+	// macOS adds .local. A real domain stays: it can be all that tells two
+	// computers apart.
+	for _, suffix := range []string{".local", ".localdomain"} {
+		if n := len(host) - len(suffix); n >= 0 && strings.EqualFold(host[n:], suffix) {
+			host = host[:n]
+			break
+		}
+	}
+	if host == "" || strings.EqualFold(host, "localhost") {
+		return app
+	}
+	return app + " (" + host + ")"
 }
 
 // pairDisplayName is how the phone names this device while it links, in

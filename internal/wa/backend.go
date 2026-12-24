@@ -22,6 +22,7 @@ import (
 	"github.com/polymorfa/hypermeow/proto/waE2E"
 	"github.com/polymorfa/hypermeow/proto/waHistorySync"
 	"github.com/polymorfa/hypermeow/proto/waSyncAction"
+	"github.com/polymorfa/hypermeow/proto/waWa6"
 	"github.com/polymorfa/hypermeow/proto/waWeb"
 	"github.com/polymorfa/hypermeow/store"
 	"github.com/polymorfa/hypermeow/store/sqlstore"
@@ -232,7 +233,7 @@ func Open(dataDir string, debug bool) (*Backend, error) {
 	}
 
 	osInfo.Do(func() {
-		store.SetOSInfo("WazzapClients", [3]uint32{0, 1, 0})
+		store.SetOSInfo("WazzapClients", [3]uint32{0, 1, 0}) // linkProps adds the computer's
 		store.DeviceProps.PlatformType = waCompanionReg.DeviceProps_DESKTOP.Enum()
 	})
 
@@ -468,8 +469,8 @@ func (b *Backend) startPair() (context.Context, *whatsmeow.Client, <-chan whatsm
 
 	b.client().Disconnect()
 	b.useDevice(b.container.NewDevice())
-	b.applyHistorySync()
 	cli := b.client()
+	useLinkProps(cli, b.linkProps())
 	b.emit(model.ConnEvent{State: model.StateStarting})
 	ch, err := cli.GetQRChannel(ctx)
 	if err != nil {
@@ -487,11 +488,14 @@ func (b *Backend) startPair() (context.Context, *whatsmeow.Client, <-chan whatsm
 // number of days, and leaving it out lets the phone pick (about a year).
 const allHistoryDays = 20 * 365
 
-// applyHistorySync sets how much chat history the next link asks the phone
-// for (model.PrefHistorySync). The phone reads it when the client connects
-// to show a QR code. Without RequireFullSync it sends about three months;
-// with it, FullSyncDaysLimit days.
-func (b *Backend) applyHistorySync() {
+// linkProps is what the phone is told of this device as it links: its name
+// (linkedName), after the computer as it's called now, and how much chat
+// history to send (model.PrefHistorySync). Without RequireFullSync the
+// phone sends about three months; with it, FullSyncDaysLimit days.
+//
+// It's a copy: hypermeow's store.DeviceProps is every account's, and
+// another one may be linking.
+func (b *Backend) linkProps() *waCompanionReg.DeviceProps {
 	if b.Pref(model.PrefHistorySync) == "" {
 		// Store the default, so history that arrives later is cut the same way.
 		b.SetPref(model.PrefHistorySync, strconv.Itoa(model.HistoryDefaultDays))
@@ -500,8 +504,28 @@ func (b *Backend) applyHistorySync() {
 	if !limited {
 		days = allHistoryDays
 	}
-	store.DeviceProps.RequireFullSync = proto.Bool(true)
-	store.DeviceProps.HistorySyncConfig.FullSyncDaysLimit = proto.Uint32(uint32(days))
+	host, _ := os.Hostname()
+	props := proto.Clone(store.DeviceProps).(*waCompanionReg.DeviceProps)
+	props.Os = proto.String(linkedName(host))
+	props.RequireFullSync = proto.Bool(true)
+	props.HistorySyncConfig.FullSyncDaysLimit = proto.Uint32(uint32(days))
+	return props
+}
+
+// useLinkProps makes cli send props instead of store.DeviceProps when it
+// connects to link. Once it's linked its payload carries none.
+func useLinkProps(cli *whatsmeow.Client, props *waCompanionReg.DeviceProps) {
+	raw, err := proto.Marshal(props)
+	if err != nil {
+		return // hypermeow's own, then
+	}
+	cli.GetClientPayload = func() *waWa6.ClientPayload {
+		p := cli.Store.GetClientPayload()
+		if d := p.DevicePairingData; d != nil {
+			d.DeviceProps = raw
+		}
+		return p
+	}
 }
 
 // historyDays is how many days of history this device keeps from history

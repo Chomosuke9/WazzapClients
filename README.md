@@ -136,7 +136,7 @@ whatsmeow.
 | **Media** | Voice messages, video notes and videos played by the system's own decoders (no bundled codecs); voice message recording; voice message transcripts in 38 languages made locally with [whisper.cpp](https://github.com/ggml-org/whisper.cpp) |
 | **Chats** | Pinned, archived and muted chats, Favourites and custom lists, member tags, group reactions, call history, Meta AI responses with code blocks and tables |
 | **Privacy** | App lock, Chat lock for chats locked on your phone, Advanced chat privacy, Privacy mode for screen sharing |
-| **Desktop** | Tray icon, start at login, system notifications with Mark as read and Reply (Windows and KDE), `whatsapp:` and wa.me links, drag and drop, full keyboard navigation and shortcuts, font size from 80% to 200% |
+| **Desktop** | Tray icon, unread count on the taskbar button (Windows), start at login, system notifications with Mark as read and Reply (Windows and KDE), `whatsapp:` and wa.me links, drag and drop, full keyboard navigation and shortcuts, font size from 80% to 200% |
 | **Accounts** | Several linked accounts, each either kept connected, checked every few minutes or left off |
 | **Updates** | Automatic updates from signed GitHub releases, downloading only what changed |
 
