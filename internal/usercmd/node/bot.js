@@ -105,7 +105,8 @@
     return Object.assign({
       sock: made ?? main, message: m, key: m.key, text: textOf(m), args: [], command: "", match: null,
       chat: { id: to, name: m.chatName, group: m.isGroup },
-      sender: { id: m.key.participant || (m.key.fromMe ? base.user?.id : to), name: m.pushName, me: !!m.key.fromMe },
+      // Your own messages say who sent them only when another device did.
+      sender: m.key.fromMe ? { id: base.user?.lid || base.user?.id, name: base.user?.name, me: true } : { id: m.key.participant || to, name: m.pushName, me: false },
       quoted: m.quoted ?? null,
       reply: (c, o) => base.sendMessage(to, whole(c), { quoted: m, ...o }),
       send: (c, o) => base.sendMessage(to, whole(c), o),

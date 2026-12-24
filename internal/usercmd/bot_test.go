@@ -378,3 +378,21 @@ func TestBotRunaway(t *testing.T) {
 		}
 	}
 }
+
+type ownBackend struct{ *botBackend }
+
+func (ownBackend) Account() *model.Account {
+	return &model.Account{ID: "628@s.whatsapp.net", LID: "1@lid", Name: "Me Myself"}
+}
+
+// You're the same person to a script whether you wrote on the phone, whose
+// messages say who sent them, or here, whose don't.
+func TestOwnSender(t *testing.T) {
+	for _, sender := range []string{"", "1@lid"} {
+		bt := startBot(t, `console.log(ctx.sender.id, ctx.sender.name, ctx.sender.me)`, func(o *BotOptions) {
+			o.Context.Backend = ownBackend{&botBackend{}}
+			o.Given = &model.Message{ID: "m", ChatID: "g@g.us", Text: ".hi", FromMe: true, SenderID: sender, Time: time.Now()}
+		})
+		bt.wait("sender", bt.logged("1@lid Me Myself true"))
+	}
+}
