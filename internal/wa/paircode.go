@@ -3,15 +3,12 @@ package wa
 import (
 	"context"
 	"errors"
-	"os"
 	"runtime"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/polymorfa/hypermeow"
-	"github.com/polymorfa/hypermeow/store"
-	"google.golang.org/protobuf/proto"
 )
 
 // Linking with a phone number: instead of scanning the QR code, the phone
@@ -95,14 +92,6 @@ func (b *Backend) PairPhone(phone string) (string, error) {
 		}
 		return code, nil
 	}
-}
-
-// applyLinkedName names the next device linked after this computer, as it's
-// called now: it may have been renamed since the app started. Like
-// applyHistorySync, it goes before the client that links connects.
-func applyLinkedName() {
-	host, _ := os.Hostname()
-	store.DeviceProps.Os = proto.String(linkedName(host))
 }
 
 // linkedName is what the phone's Linked devices list calls this device,

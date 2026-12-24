@@ -896,6 +896,8 @@ Gotchas already found in the pinned version (v0.10.x):
 - The phone's Linked devices list shows the name in `DeviceProps.Os`, sent only as
   the device links: "WazzapClients (<host name>)" (`linkedName`,
   `internal/wa/paircode.go`). A device linked before keeps its name until it links again.
+  `store.DeviceProps` is shared by every account, so each link sends a copy of its own
+  (`linkProps`, `useLinkProps`).
 - A connected client that sends presence "available" shows you online and stops the
   phone from notifying. The open account sends it as it connects (`sendPresence`); a
   background account sends "unavailable" (`SetBackground`).
