@@ -232,8 +232,7 @@ func Open(dataDir string, debug bool) (*Backend, error) {
 	}
 
 	osInfo.Do(func() {
-		host, _ := os.Hostname()
-		store.SetOSInfo(linkedName(host), [3]uint32{0, 1, 0})
+		store.SetOSInfo("WazzapClients", [3]uint32{0, 1, 0}) // applyLinkedName adds the computer's
 		store.DeviceProps.PlatformType = waCompanionReg.DeviceProps_DESKTOP.Enum()
 	})
 
@@ -470,6 +469,7 @@ func (b *Backend) startPair() (context.Context, *whatsmeow.Client, <-chan whatsm
 	b.client().Disconnect()
 	b.useDevice(b.container.NewDevice())
 	b.applyHistorySync()
+	applyLinkedName()
 	cli := b.client()
 	b.emit(model.ConnEvent{State: model.StateStarting})
 	ch, err := cli.GetQRChannel(ctx)

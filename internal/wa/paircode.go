@@ -3,12 +3,15 @@ package wa
 import (
 	"context"
 	"errors"
+	"os"
 	"runtime"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/polymorfa/hypermeow"
+	"github.com/polymorfa/hypermeow/store"
+	"google.golang.org/protobuf/proto"
 )
 
 // Linking with a phone number: instead of scanning the QR code, the phone
@@ -94,12 +97,28 @@ func (b *Backend) PairPhone(phone string) (string, error) {
 	}
 }
 
+// applyLinkedName names the next device linked after this computer, as it's
+// called now: it may have been renamed since the app started. Like
+// applyHistorySync, it goes before the client that links connects.
+func applyLinkedName() {
+	host, _ := os.Hostname()
+	store.DeviceProps.Os = proto.String(linkedName(host))
+}
+
 // linkedName is what the phone's Linked devices list calls this device,
 // on the computer named host: "WazzapClients (DESKTOP-1A2B)". The phone
 // takes it as the device links, so one linked before keeps its old name.
 func linkedName(host string) string {
 	const app = "WazzapClients"
-	host, _, _ = strings.Cut(strings.TrimSpace(host), ".") // macOS' "Anas-Mac.local", or a domain
+	host = strings.TrimSpace(host)
+	// macOS adds .local. A real domain stays: it can be all that tells two
+	// computers apart.
+	for _, suffix := range []string{".local", ".localdomain"} {
+		if n := len(host) - len(suffix); n >= 0 && strings.EqualFold(host[n:], suffix) {
+			host = host[:n]
+			break
+		}
+	}
 	if host == "" || strings.EqualFold(host, "localhost") {
 		return app
 	}

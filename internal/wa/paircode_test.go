@@ -9,6 +9,8 @@ func TestLinkedName(t *testing.T) {
 		"":                      "WazzapClients",
 		"localhost":             "WazzapClients",
 		"localhost.localdomain": "WazzapClients",
+		"laptop.sales.example":  "WazzapClients (laptop.sales.example)",
+		".local":                "WazzapClients",
 	} {
 		if got := linkedName(host); got != want {
 			t.Errorf("linkedName(%q) = %q, want %q", host, got, want)
