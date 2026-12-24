@@ -5,6 +5,7 @@ These features aren't part of WhatsApp. Each one is **off until you enable it** 
 run from your own account.
 
 - [Slash commands](#slash-commands)
+- [Bot builder](bots.md)
 - [Snippets](#snippets)
 - [`/catch`](#catch)
 - [Extended mentions and other switches](#extended-mentions-and-other-switches)
@@ -38,6 +39,8 @@ you're an admin.
 You can also add commands of your own, as templates or small scripts with a Baileys-like
 `sock`, under *Extra features > Your commands*. See
 [Writing your own slash commands](commands.md).
+
+To answer what others write, make a bot: see [Bot builder](bots.md).
 
 Scheduled messages don't need a switch: they are WhatsApp's own. Right-click or hold the send
 button, or press Ctrl+Shift+Enter.

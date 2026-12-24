@@ -354,6 +354,8 @@ type Message struct {
 	Whisper []string
 	// Notice is what a system message (KindSystem) is about.
 	Notice Notice
+	// Moved is set on a system message about members who joined or left.
+	Moved *MembersMoved
 	// StatusMention is set on a message saying its sender mentioned you,
 	// or the group it came to, in a status update: a card in its bubble
 	// (Text is empty). Nil on every other message.
@@ -364,6 +366,13 @@ type Message struct {
 	// Call is set on a voice or video call (call.go): a card in its bubble,
 	// the caller's (Text is empty). Nil on every other message.
 	Call *Call
+}
+
+// MembersMoved are the people a system message says joined a group, or left
+// it (or were removed), besides you.
+type MembersMoved struct {
+	Left       bool
+	IDs, Names []string // in the same order
 }
 
 // StatusMention is the status update a message says mentioned you or a
@@ -993,6 +1002,9 @@ type Attachment struct {
 	// The file is read as it is sent and may be deleted afterwards.
 	Seconds  int
 	Waveform []byte
+	// Fields, the protocol's JSON of its media message, are set over what
+	// the file says: a script's own mimetype, thumbnail or page count.
+	Fields string
 }
 
 // Whisper is what /whisper sends to some of a group's members only: a
@@ -2085,13 +2097,18 @@ func AutoDownload(pref func(string) string, m Media) bool {
 // then drains them with Poll on its next frame.
 type Backend interface {
 	SnippetBackend
+	ScriptBackend
 	// SendPayload sends a message of any kind, given as the protocol's
-	// JSON, to a chat (ChatID), as a reply to reply if it isn't nil, with
-	// the ID messageID or, when it's "", a fresh one. It returns the
+	// JSON, to a chat (ChatID, or StatusChat). It returns the
 	// message in its pending state. One that doesn't show in the chat, like
 	// a reaction or an album's header, has shown false and only what names
 	// it (its ID, chat and time).
-	SendPayload(chatID, payload, messageID string, reply *Message) (m *Message, shown bool, err error)
+	SendPayload(chatID, payload string, o PayloadOptions) (m *Message, shown bool, err error)
+	// WhenSent calls f once nothing about a message is on its way anymore:
+	// the message itself, or what was done to it (an edit, a reaction, a
+	// delete...). The error is why the last of it that failed did. f may be
+	// called at once, and on any goroutine.
+	WhenSent(chatID, msgID string, f func(error))
 	// ChatID is the ID of the chat a user, group or channel ID names, or
 	// "" when it can't be one: a phone number's ("...@s.whatsapp.net")
 	// may have its chat under another.

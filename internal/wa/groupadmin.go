@@ -316,14 +316,16 @@ func (b *Backend) sendStickerData(chatID string, jid types.JID, cli *whatsmeow.C
 		return nil
 	}
 	b.emitChat(chatID)
+	done := b.doing(m)
 	go func() {
+		var err error
+		defer func() { done(err) }()
 		// An upload the user can stop, as sendCopy's is.
 		t := b.beginTransfer(chatID, m.ID, true)
 		ctx, cancel := context.WithTimeout(t.context(b.ctx), 5*time.Minute)
 		defer cancel()
 		channel := isChannel(jid)
 		var res whatsmeow.UploadResponse
-		var err error
 		if channel {
 			// A channel's files go as they are (channelmedia.go).
 			res, err = cli.UploadNewsletter(ctx, webp, whatsmeow.MediaImage)
@@ -344,6 +346,7 @@ func (b *Backend) sendStickerData(chatID string, jid types.JID, cli *whatsmeow.C
 		}
 		if t.end() {
 			b.takeBack(chatID, m.ID)
+			err = errTakenBack
 			return
 		}
 		if b.wipes.Load() != wipes {
@@ -357,7 +360,7 @@ func (b *Backend) sendStickerData(chatID string, jid types.JID, cli *whatsmeow.C
 			return
 		}
 		blob := stickerRecord(e, premium) // before sending, which may add to it
-		b.sendAsyncThen(cli, chatID, jid, m.ID, msg, nil, nil, res.Handle, func() {
+		b.sendAsyncThen(cli, chatID, jid, m.ID, msg, nil, nil, whatsmeow.SendRequestExtra{MediaHandle: res.Handle}, func() {
 			// A recent sticker once it went, and only for the account
 			// that sent it.
 			if !channel { // a channel's copy has no key a chat could send it with

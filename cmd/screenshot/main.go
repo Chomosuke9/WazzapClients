@@ -50,7 +50,8 @@ func main() {
 	overlay := flag.String("overlay", "", "render only this overlay (menu, accounts, loginaccounts, acctmode, slash, slashkick, slashrun, ghost, chatmenu, mute, lists, msgmenu, reactbar, stickermenu, outmenu, keptmenu, report, emoji, gifs, viewer, forward, forwardpick, reply, linkpreview, delete, select, edit, edits, recording, recordingpaused, msginfo, reactions (-ochat work), mention, mentioned, attach, poll, contacts, invite, tray, quality, sendedit, sendcrop, sendfilter, senddoc, statusadd, statusmenu, statusprivacy, statuspeople, statusname, statusnew, statushidden, statusrowmenu, statusaudience, statusreshare, statustext, privacy, privacystatus, privacycommunities, statussend, draft, newchat, newnumber, newmembers, newgroup, search, membersearch, listsearch, listchip, newlist) to <out>/overlay-<name>.png")
 	at := flag.String("at", "600,300", "with -overlay, where menus open (x,y px)")
 	overlayChat := flag.String("ochat", "rina", "with -overlay, the demo chat to open")
-	filmName := flag.String("film", "", "render an animation's frames to <out>/film-<name>.png: an -overlay name, viewer-click (thumbnail at -at), info, message, reorder, hover, scroll (-at over the chat), typing, typists (-ochat work), ghost, privacy, privacyhover or vote (-ochat design)")
+	flag.BoolVar(&light, "light", false, "with -overlay or -film, the light theme")
+	filmName := flag.String("film", "", "render an animation's frames to <out>/film-<name>.png: an -overlay name, viewer-click (thumbnail at -at), info, message, reorder, hover, scroll (-at over the chat), typing, typists (-ochat work), ghost, privacy, privacyhover, flowdrag or vote (-ochat design)")
 	step := flag.Duration("step", 30*time.Millisecond, "with -film, time between frames")
 	readme := flag.Bool("readme", false, "render every screenshot in README.md into <out> (use -out docs/screenshots -w 1600 -h 1000 -scale 1)")
 	emojiStyle := flag.String("emoji", "", "draw emojis in this Emoji style (2d_anim_alone, 2d_anim, 3d or custom) from the pictures in -emojidir")
@@ -119,7 +120,7 @@ func main() {
 		u := ui.New(mock.New())
 		u.Start(func() {})
 		setScheme(u)
-		u.SetDark(true)
+		u.SetDark(!light)
 		u.SelectID(*overlayChat)
 		u.ShowOverlay(*overlay, x, y)
 		img, err := render(u, int(float32(*width)*float32(*scale)), int(float32(*height)*float32(*scale)), float32(*scale))
@@ -325,6 +326,9 @@ func writePNG(path string, img image.Image) error {
 
 // scheme is the -scheme flag: a palette, or palette:hue.
 var scheme string
+
+// light is the -light flag: overlays and films in the light theme.
+var light bool
 
 // setScheme gives a UI the -scheme flag's palette.
 func setScheme(u *ui.UI) {

@@ -471,22 +471,27 @@ func (b *Backend) sendAsyncPrep(chatID string, jid types.JID, id string, msg *wa
 // sendAsyncExtra is sendAsyncPrep for a channel's post of a file uploaded
 // under mediaHandle.
 func (b *Backend) sendAsyncExtra(chatID string, jid types.JID, id string, msg *waE2E.Message, fallbacks []*waE2E.Message, prep func(context.Context), mediaHandle string) {
-	b.sendAsyncThen(b.client(), chatID, jid, id, msg, fallbacks, prep, mediaHandle, nil)
+	b.sendAsyncThen(b.client(), chatID, jid, id, msg, fallbacks, prep, whatsmeow.SendRequestExtra{MediaHandle: mediaHandle}, nil)
 }
 
 // sendAsyncThen is sendAsyncExtra through cli, the client the work began
 // with (another account may be linked by now), that calls sent once the
 // message went.
-func (b *Backend) sendAsyncThen(cli *whatsmeow.Client, chatID string, jid types.JID, id string, msg *waE2E.Message, fallbacks []*waE2E.Message, prep func(context.Context), mediaHandle string, sent func()) {
+func (b *Backend) sendAsyncThen(cli *whatsmeow.Client, chatID string, jid types.JID, id string, msg *waE2E.Message, fallbacks []*waE2E.Message, prep func(context.Context), extra whatsmeow.SendRequestExtra, sent func()) {
+	done := b.out.going(chatID, id)
 	go func() {
+		var err error
+		defer func() { done(err) }()
 		if prep != nil {
 			prep(b.ctx)
 		}
-		if err := b.store.setRawPayload(b.ctx, chatID, id, msg); err != nil {
+		if err = b.store.setRawPayload(b.ctx, chatID, id, msg); err != nil {
 			b.sendFailed(chatID, id, "Couldn't store the message payload.")
 			return
 		}
-		resp, err := b.sendMessage(b.ctx, cli, jid, msg, whatsmeow.SendRequestExtra{ID: id, MediaHandle: mediaHandle})
+		extra.ID = id
+		var resp whatsmeow.SendResponse
+		resp, err = b.sendMessage(b.ctx, cli, jid, msg, extra)
 		// SendMessage can add a message secret and other protocol metadata.
 		_ = b.store.setRawPayload(b.ctx, chatID, id, msg)
 		for _, fallback := range fallbacks {
@@ -649,12 +654,17 @@ func (b *Backend) sendCopy(src *model.Message, chatID string, forwarded bool, re
 		// A channel's files aren't encrypted and a chat's are: the copy
 		// needs the file uploaded again, the way its new chat takes it.
 		id := m.ID
+		done := b.doing(m)
 		go func() {
+			var err error
+			defer func() { done(err) }()
 			t := b.beginTransfer(chatID, id, true)
 			local, _ := os.ReadFile(b.mediaPath(chatID, id))
-			handle, err := b.reupload(t.context(ctx), cli, part, isChannel(jid), local)
+			var handle string
+			handle, err = b.reupload(t.context(ctx), cli, part, isChannel(jid), local)
 			if t.end() {
 				b.takeBack(chatID, id)
+				err = errTakenBack
 				return
 			}
 			if err != nil {
@@ -789,6 +799,7 @@ func (b *Backend) React(m *model.Message, emoji string) {
 	cli := b.connected()
 	jid, err := types.ParseJID(m.ChatID)
 	if cli == nil || err != nil {
+		b.doing(m)(errNotConnected)
 		return
 	}
 	if isChannel(jid) {
@@ -816,6 +827,7 @@ func (b *Backend) React(m *model.Message, emoji string) {
 // sent by m's sender.
 func (b *Backend) sendReaction(cli *whatsmeow.Client, jid types.JID, m *model.Message, id, emoji string) {
 	msg := cli.BuildReaction(jid, b.senderOf(m), id, emoji)
+	done := b.doing(m)
 	go func() {
 		var extra whatsmeow.SendRequestExtra
 		if b.store.announces(b.ctx, m.ChatID) {
@@ -825,10 +837,12 @@ func (b *Backend) sendReaction(cli *whatsmeow.Client, jid types.JID, m *model.Me
 				extra.Meta = &types.MsgMetaInfo{DeprecatedLIDSession: proto.Bool(false)}
 			}
 		}
-		if _, err := b.sendMessage(b.ctx, cli, jid, msg, extra); err != nil {
+		_, err := b.sendMessage(b.ctx, cli, jid, msg, extra)
+		if err != nil {
 			b.log.Warnf("react in %s: %v", m.ChatID, err)
 			b.emit(model.NoticeEvent{Text: "Couldn't send the reaction."})
 		}
+		done(err)
 	}()
 }
 
@@ -850,6 +864,7 @@ func (b *Backend) messageKey(m *model.Message) (types.JID, *waCommon.MessageKey)
 func (b *Backend) Delete(m *model.Message, forEveryone bool) {
 	cli := b.connected()
 	if cli == nil {
+		b.doing(m)(errNotConnected)
 		return
 	}
 	ctx := b.ctx
@@ -869,8 +884,11 @@ func (b *Backend) Delete(m *model.Message, forEveryone bool) {
 		}
 		b.emitMessage(m.ChatID, m.ID)
 		b.emitChat(m.ChatID)
+		done := b.doing(m)
 		go func() {
-			if _, err := b.sendMessage(ctx, cli, jid, cli.BuildRevoke(jid, sender, m.ID)); err != nil {
+			_, err := b.sendMessage(ctx, cli, jid, cli.BuildRevoke(jid, sender, m.ID))
+			defer done(err)
+			if err != nil {
 				b.log.Warnf("revoke in %s: %v", m.ChatID, err)
 				b.emit(model.NoticeEvent{Text: "Couldn't delete the message for everyone."})
 				if keep { // it's still there, and can be deleted again
@@ -963,6 +981,7 @@ func (b *Backend) PinMessage(m *model.Message, d time.Duration) {
 	}
 	cli := b.connected()
 	if cli == nil {
+		b.doing(m)(errNotConnected)
 		return
 	}
 	ctx := b.ctx
@@ -993,11 +1012,14 @@ func (b *Backend) PinMessage(m *model.Message, d time.Duration) {
 		b.log.Warnf("pin %s in %s: %v", m.ID, m.ChatID, err)
 	}
 	b.emitAllMessages(m.ChatID)
+	done := b.doing(m)
 	go func() {
-		if _, err := b.sendMessage(ctx, cli, jid, msg); err != nil {
+		_, err := b.sendMessage(ctx, cli, jid, msg)
+		if err != nil {
 			b.log.Warnf("pin in %s: %v", m.ChatID, err)
 			b.emit(model.NoticeEvent{Text: "Couldn't pin the message."})
 		}
+		done(err)
 	}()
 }
 
@@ -1005,6 +1027,7 @@ func (b *Backend) PinMessage(m *model.Message, d time.Duration) {
 func (b *Backend) KeepInChat(m *model.Message, keep bool) {
 	cli := b.connected()
 	if cli == nil {
+		b.doing(m)(errNotConnected)
 		return
 	}
 	ctx := b.ctx
@@ -1018,8 +1041,11 @@ func (b *Backend) KeepInChat(m *model.Message, keep bool) {
 	}}
 	_ = b.store.setMessageFlag(ctx, m.ChatID, m.ID, "kept", keep)
 	b.emitMessage(m.ChatID, m.ID)
+	done := b.doing(m)
 	go func() {
-		if _, err := b.sendMessage(ctx, cli, jid, msg); err != nil {
+		_, err := b.sendMessage(ctx, cli, jid, msg)
+		defer done(err)
+		if err != nil {
 			b.log.Warnf("keep in %s: %v", m.ChatID, err)
 			_ = b.store.setMessageFlag(ctx, m.ChatID, m.ID, "kept", !keep)
 			b.emitMessage(m.ChatID, m.ID)

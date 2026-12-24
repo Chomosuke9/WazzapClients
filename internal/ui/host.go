@@ -7,6 +7,7 @@ import (
 	"image"
 	"image/png"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/chomosuke9/wazzapclients/internal/accounts"
 	"github.com/chomosuke9/wazzapclients/internal/auto"
+	"github.com/chomosuke9/wazzapclients/internal/bot"
 	"github.com/chomosuke9/wazzapclients/internal/desktop"
 	"github.com/chomosuke9/wazzapclients/internal/emojiset"
 	"github.com/chomosuke9/wazzapclients/internal/memtrim"
@@ -29,6 +31,7 @@ import (
 	"github.com/chomosuke9/wazzapclients/internal/transcribe"
 	"github.com/chomosuke9/wazzapclients/internal/translate"
 	"github.com/chomosuke9/wazzapclients/internal/ui/icon"
+	"github.com/chomosuke9/wazzapclients/internal/usercmd"
 )
 
 const (
@@ -66,6 +69,8 @@ type Options struct {
 	TranslateDir string
 	// WallpaperDir keeps the photos chosen as chat wallpapers.
 	WallpaperDir string
+	// BotDir keeps the files of the user's bots, a folder each.
+	BotDir string
 	// Accounts lists the accounts linked on this computer, and Open opens
 	// the backend of one's data directory; the backend given to Run is
 	// the open one's. With nil Accounts there is only that backend.
@@ -114,7 +119,7 @@ func Run(b model.Backend, o Options) error {
 	if o.TranslateDir != "" && translate.Supported() {
 		translator = translate.New(o.TranslateDir)
 	}
-	wallpaperDir = o.WallpaperDir
+	wallpaperDir, botDir = o.WallpaperDir, o.BotDir
 	klipyAppKey, klipyAgent = o.KlipyKey, "WazzapClients/"+cmp.Or(o.Version, "dev")
 	h := newHost(b, o)
 	h.upd.h = h
@@ -383,7 +388,8 @@ type host struct {
 	notesDue chan struct{}            // notesTimer fired: notifications are due
 	// notesTimer fires when the notifiers' pending messages are due.
 	notesTimer *time.Timer
-	lock       *appLock // App lock, for every window's UI
+	lock       *appLock  // App lock, for every window's UI
+	flows      *flowKept // the flow being made, for every window's UI
 
 	// remote serves the watch app while Smartwatch access is on (remote.go),
 	// started with remoteCfg; its requests run here, from remoteCalls.
@@ -733,6 +739,11 @@ func (h *host) newUI() {
 		h.lock = u.lock
 	}
 	u.lock = h.lock
+	// So does the flow being made (flowpanel.go).
+	if h.flows == nil {
+		h.flows = u.flows
+	}
+	u.flows = h.flows
 	u.drafts = h.drafts
 	h.u = u
 	u.accounts = h.accountRows()
@@ -853,26 +864,37 @@ func (h *host) closeWindow() {
 	memtrim.Trim()
 }
 
-// withAuto returns b with scheduled messages and AFK replies (package
-// auto), which the host's backend has already: they go on without a
+// withAuto returns b with the user's bots (package bot), and with
+// scheduled messages and AFK replies (package auto), which the host's backend has already: they go on without a
 // window.
 func withAuto(b model.Backend) (model.Backend, *auto.Backend) {
 	switch x := b.(type) {
 	case nil:
 		return nil, nil
-	case *auto.Backend:
-		return x, x
+	case *bot.Backend:
+		return x, x.Backend
 	case hostBackend:
-		if a, ok := x.Backend.(*auto.Backend); ok {
-			return x, a
+		if a, ok := x.Backend.(*bot.Backend); ok {
+			return x, a.Backend
 		}
 	}
-	// A logout wipes the account's data, but not the app's preferences.
+	// A logout wipes the account's data, but not the app's preferences,
+	// nor the bots, which are the user's work: they're only turned off.
 	if k, ok := b.(model.PrefKeeper); ok {
-		k.KeepPrefs(appPrefs)
+		k.KeepPrefs(append(slices.Clone(appPrefs), bot.PrefBots))
 	}
-	a := auto.Wrap(b, func() time.Time { return timeNow() })
-	return a, a
+	now := func() time.Time { return timeNow() }
+	a := auto.Wrap(b, now)
+	return bot.Wrap(a, botFolder(), now), a
+}
+
+// botsOf is the bots of a backend withAuto gave, or nil.
+func botsOf(b model.Backend) *bot.Backend {
+	if hb, ok := b.(hostBackend); ok {
+		b = hb.Backend
+	}
+	x, _ := b.(*bot.Backend)
+	return x
 }
 
 // hostBackend is the backend as a window's UI sees it: the host started
@@ -903,6 +925,7 @@ func (u *UI) openFromNotification(id string) {
 
 // shutdown stops what plays in a window that is going away.
 func (u *UI) shutdown() {
+	usercmd.StopCommands()
 	u.stopVoice()
 	u.discardRecording()
 	u.hideViewer()

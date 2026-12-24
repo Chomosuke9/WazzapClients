@@ -1,6 +1,8 @@
 package usercmd
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -48,6 +50,7 @@ type testBackend struct {
 	reacted       string
 	deletedStatus string
 	deleted       bool
+	sendErr       error // why what's sent doesn't go
 }
 
 func (b *testBackend) Send(_ string, d model.Draft) *model.Message {
@@ -58,6 +61,11 @@ func (b *testBackend) Send(_ string, d model.Draft) *model.Message {
 	return &model.Message{Text: d.Text}
 }
 
+func (b *testBackend) ScriptCall(context.Context, string, []any) (any, error) {
+	return nil, errors.New("not here")
+}
+func (b *testBackend) AltID(string) string                  { return "" }
+func (b *testBackend) WhenSent(_, _ string, f func(error))  { f(b.sendErr) }
 func (b *testBackend) ChatID(id string) string              { return id }
 func (b *testBackend) Account() *model.Account              { return nil }
 func (b *testBackend) Pref(key string) string               { return b.prefs[key] }
@@ -71,11 +79,11 @@ func (b *testBackend) MessagesFrom(string, string, int) []*model.Message { retur
 func (b *testBackend) MessagePayload(string, string) (string, error) {
 	return `{"conversation":"x"}`, nil
 }
-func (b *testBackend) SendPayload(chat, payload, messageID string, _ *model.Message) (*model.Message, bool, error) {
+func (b *testBackend) SendPayload(chat, payload string, o model.PayloadOptions) (*model.Message, bool, error) {
 	b.sent = append(b.sent, model.Draft{Text: payload})
 	id := "p"
-	if messageID != "" {
-		id = messageID
+	if o.ID != "" {
+		id = o.ID
 	}
 	return &model.Message{ID: id, ChatID: chat}, true, nil
 }
@@ -290,11 +298,7 @@ await ctx.send(a ?? "None")`)
 
 func TestFailures(t *testing.T) {
 	for body, want := range map[string]string{
-		"for (let i = 0; i < 99; i++) await ctx.send('x')":                 "Line 2: ctx.send: over 30 messages",
-		"for (let i = 0; i < 999; i++) await ctx.note('x')":                "over 500 calls",
-		"for (let i = 0; i < 999; i++) ctx.note('x')":                      "over 500 calls",
-		"for (let i = 0; i < 999; i++) sleep(1e6)":                         "over 500 timers",
-		"\nawait ctx.send('x'.repeat(5000))":                               "Line 3: ctx.send: text over 4096",
+		"\nawait ctx.send('x'.repeat(65537))":                              "Line 3: ctx.send: text over 65536",
 		"await ctx.send('  ')":                                             "Line 2: ctx.send: There's nothing to send.",
 		"await ctx.send(ctx.members())":                                    "put await before it",
 		"await ctx.send()":                                                 "give it text",
@@ -328,8 +332,76 @@ func TestFailures(t *testing.T) {
 		if r.failed() == "" || !strings.Contains(r.failed(), want) {
 			t.Errorf("%q: %q, want %q", body, r.failed(), want)
 		}
-		if len(r.b.sent) > maxSends {
-			t.Errorf("%q sent %d", body, len(r.b.sent))
+	}
+}
+
+// Nothing counts what a command does: not its messages, its calls, its
+// timers, nor how long a timer is.
+func TestNoLimits(t *testing.T) {
+	r := newRunner(t, script(`for (let i = 0; i < 300; i++) await ctx.send("x" + i);
+for (let i = 0; i < 2000; i++) ctx.copy("c" + i);
+await Promise.all(Array.from({ length: 2000 }, () => sleep(1)));
+await ctx.send("y".repeat(60000));
+const later = setTimeout(() => {}, 3600e3);
+clearTimeout(later);`))
+	h := uiHost{r.h, make(chan func(), 8)}
+	r.c.Host = h
+	r.run()
+	for deadline := time.After(20 * time.Second); len(running) > 0; {
+		select {
+		case f := <-h.q:
+			f()
+		case <-deadline:
+			t.Fatal("it didn't end")
+		}
+	}
+	if r.failed() != "" || len(r.b.sent) != 301 || r.h.copied != "c1999" {
+		t.Errorf("%q, sent %d, copied %q", r.failed(), len(r.b.sent), r.h.copied)
+	}
+}
+
+// A window that closes stops what runs in it.
+func TestStopCommands(t *testing.T) {
+	r := newRunner(t, script("while (true) {}"))
+	h := uiHost{r.h, make(chan func(), 8)}
+	r.c.Host = h
+	r.run()
+	var it *run
+	for it = range running {
+	}
+	StopCommands()
+	select {
+	case <-it.ended:
+	case <-time.After(2 * time.Second):
+		t.Fatal("it goes on")
+	}
+}
+
+// After a question the note to stop it shows, though the question was there
+// when it was due.
+func TestStopAfterAsk(t *testing.T) {
+	r := newRunner(t, script("await ctx.ask('go?', ['yes']); while (true) {}"))
+	h := uiHost{r.h, make(chan func(), 8)}
+	r.c.Host = h
+	r.run()
+	defer StopCommands()
+	asked := time.Now()
+	for deadline := time.After(6 * time.Second); ; {
+		select {
+		case f := <-h.q:
+			f()
+		case <-time.After(20 * time.Millisecond):
+		case <-deadline:
+			t.Fatal("no note to stop it with")
+		}
+		for _, n := range slices.Clone(r.h.notes) {
+			if n.Busy {
+				return
+			}
+			if n.Text == "go?" && n.Dismissed != nil && time.Since(asked) > busyAfter+300*time.Millisecond {
+				n.Buttons[0].Run()
+				n.Dismissed = nil
+			}
 		}
 	}
 }
@@ -438,6 +510,9 @@ func TestStop(t *testing.T) {
 }
 
 func TestLoadErrors(t *testing.T) {
+	was := loadTime
+	loadTime = time.Second
+	defer func() { loadTime = was }()
 	cmd := func(rest string) string { return "command({ name: 'x', description: 'd', " + rest + " })" }
 	for src, want := range map[string]string{
 		"":                    "doesn't call command()",
@@ -469,8 +544,8 @@ func TestLoadErrors(t *testing.T) {
 		"while (true) {}": "too long",
 		cmd("text: 'x'") + "; Promise.reject(new Error('no'))": "Line 1: no",
 		"ctx.send('x')":                  "ctx is not defined",
-		strings.Repeat(" ", MaxSource+1): "over 64 KB",
-		strings.Repeat("(", MaxSource):   "Line 1",
+		strings.Repeat(" ", MaxSource+1): "over 4 MB",
+		strings.Repeat("(", 64<<10):      "Line 1",
 	} {
 		if _, err := Load([]byte(src)); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%.60q: %v, want %q", src, err, want)

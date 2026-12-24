@@ -2,19 +2,24 @@
 // JavaScript file that declares one command (docs/commands.md), either a
 // template of the text it sends or a run function. A script may use the
 // whole account, through ctx (run.go) and ctx.sock (sock.go); what it does
-// is up to whoever adds it, who is told so. It gets no files and no network.
+// is up to whoever adds it, who is told so. It gets no files, programs or
+// network of its own (env.go); a bot does (free.go).
 package usercmd
 
 import (
 	"errors"
 	"fmt"
 	"regexp"
+	"runtime"
+	"runtime/metrics"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	stdtime "time"
 	"unicode"
 
+	"github.com/dlclark/regexp2/v2"
 	"github.com/dop251/goja"
 	"github.com/dop251/goja/parser"
 
@@ -23,11 +28,7 @@ import (
 
 const (
 	// MaxSource is the size of a command's file.
-	MaxSource = 64 << 10
-	// loadTime is how long a file's top level may take, and maxBusy how
-	// long a running command may go on without waiting for anything.
-	loadTime = stdtime.Second
-	maxBusy  = 10 * stdtime.Second
+	MaxSource = 4 << 20
 	// maxStack is how many calls deep a script may go.
 	maxStack   = 2000
 	maxOptions = 10
@@ -37,6 +38,9 @@ const (
 )
 
 var errTooLong = errors.New("it ran too long without a pause")
+
+// errTooMuch stops one that fills the memory (watchMemory).
+var errTooMuch = errors.New("it used too much memory")
 
 // Command is a command read from its file.
 type Command struct {
@@ -54,10 +58,11 @@ var nameRe = regexp.MustCompile(`^[a-z][a-z0-9_]{0,23}$`)
 // it's read: one costs memory, and only a run needs it again.
 func Load(src []byte) (*Command, error) {
 	if len(src) > MaxSource {
-		return nil, fmt.Errorf("The file is over %d KB.", MaxSource>>10)
+		return nil, fmt.Errorf("The file is over %d MB.", MaxSource>>20)
 	}
 	c := &Command{Source: string(src)}
 	e := newEngine()
+	e.loading()
 	err := e.guard(loadTime, func() error {
 		if err := e.load(c.Source); err != nil {
 			return err
@@ -84,12 +89,17 @@ type engine struct {
 	newErr       *goja.Object
 	parse, print goja.Callable // JSON.parse, JSON.stringify
 
+	// file is what the engine calls the file, in its errors, and lines
+	// finds the lines of it a stack names.
+	file  string
+	lines *regexp.Regexp
+
 	// unhandled are the rejected promises nothing handles (yet).
 	unhandled []*goja.Promise
 }
 
 func newEngine() *engine {
-	e := &engine{vm: goja.New()}
+	e := &engine{vm: goja.New(), file: fileName, lines: lineRe}
 	e.vm.SetMaxCallStackSize(maxStack)
 	// Else a file's sourceMappingURL names a file to read.
 	e.vm.SetParserOptions(parser.WithDisableSourceMaps)
@@ -116,10 +126,6 @@ func newEngine() *engine {
 		e.spec = spec
 		return goja.Undefined()
 	})
-	e.set("require", func(goja.FunctionCall) goja.Value {
-		e.throw("A command can't load modules; all it has is in ctx.")
-		return nil
-	})
 	return e
 }
 
@@ -139,7 +145,7 @@ func (e *engine) newError(text string) *goja.Object {
 
 // load runs the file's top level.
 func (e *engine) load(src string) error {
-	ast, err := goja.Parse(fileName, src, parser.WithDisableSourceMaps)
+	ast, err := goja.Parse(fileName, commonJS(src), parser.WithDisableSourceMaps)
 	if err != nil {
 		return err
 	}
@@ -151,7 +157,8 @@ func (e *engine) load(src string) error {
 	return err
 }
 
-// guard runs f, which uses the engine, for limit at most, and words the
+// guard runs f, which uses the engine, for limit at most (0 for as long as
+// it takes, until it's interrupted), and words the
 // error it ends with: its own, or one that nothing in the script handles.
 func (e *engine) guard(limit stdtime.Duration, f func() error) (err error) {
 	defer func() {
@@ -159,8 +166,11 @@ func (e *engine) guard(limit stdtime.Duration, f func() error) (err error) {
 			err = errors.New(e.explain(p))
 		}
 	}()
-	t := stdtime.AfterFunc(limit, func() { e.vm.Interrupt(errTooLong) })
-	defer t.Stop()
+	if limit > 0 {
+		t := stdtime.AfterFunc(limit, func() { e.vm.Interrupt(errTooLong) })
+		defer t.Stop()
+	}
+	defer e.watchMemory()()
 	// Try catches what f's own use of the script's values throws, as their
 	// getters may.
 	if ex := e.vm.Try(func() { err = f() }); ex != nil {
@@ -179,6 +189,54 @@ func (e *engine) guard(limit stdtime.Duration, f func() error) (err error) {
 		return errors.New(e.explain(err))
 	}
 	return nil
+}
+
+var ( // tests lower them
+	// loadTime is how long a file's top level may take as it's read: nothing
+	// shows that it runs, to stop it with.
+	loadTime = 10 * stdtime.Second
+	// maxHeap is how much a script may add to the app's memory while it
+	// runs, and regexTime how long one search for a pattern may take: the
+	// engine can't stop one midway, and some never end.
+	maxHeap   = uint64(512 << 20)
+	regexTime = 5 * stdtime.Second
+)
+
+func init() { regexp2.DefaultMatchTimeout = regexTime }
+
+func heapInUse() uint64 {
+	s := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
+	metrics.Read(s)
+	return s[0].Value.Uint64()
+}
+
+// watchMemory stops a script that fills the memory, until the function it
+// returns is called. Most are done before it looks at all.
+func (e *engine) watchMemory() (stop func()) {
+	const every = 150 * stdtime.Millisecond
+	was := heapInUse()
+	var over atomic.Bool
+	var t *stdtime.Timer
+	ready := make(chan struct{})
+	t = stdtime.AfterFunc(every, func() {
+		<-ready
+		if over.Load() {
+			return
+		}
+		if heapInUse() > was+maxHeap {
+			runtime.GC() // much of it may be garbage
+			if heapInUse() > was+maxHeap && !over.Load() {
+				e.vm.Interrupt(errTooMuch)
+				return
+			}
+		}
+		t.Reset(every)
+	})
+	close(ready)
+	return func() {
+		over.Store(true)
+		t.Stop()
+	}
 }
 
 var (
@@ -205,17 +263,17 @@ func (e *engine) explain(p any) string {
 	case errors.As(err, &se):
 		msg := se.Message
 		if se.File != nil {
-			msg = "Line " + strconv.Itoa(se.File.Position(se.Offset).Line) + ": " + syntaxR.ReplaceAllString(msg, "")
+			msg = "Line " + strconv.Itoa(se.File.Position(se.Offset).Line) + ": " + syntaxR.ReplaceAllString(strings.Replace(msg, e.file, fileName, 1), "")
 		}
 		return msg
 	case errors.As(err, &in):
-		return atLine(in.String(), fmt.Sprint(in.Value()))
+		return e.atLine(in.String(), fmt.Sprint(in.Value()))
 	case errors.As(err, &so):
-		return atLine(so.String(), "the calls go too deep")
+		return e.atLine(so.String(), "the calls go too deep")
 	case errors.As(err, &ex):
 		s := e.describe(ex.Value())
 		if !strings.HasPrefix(s, "Line ") {
-			s = atLine(ex.String(), s)
+			s = e.atLine(ex.String(), s)
 		}
 		return s
 	}
@@ -236,7 +294,7 @@ func (e *engine) describe(v goja.Value) (s string) {
 				s = name.String() + ": " + s
 			}
 			if st := o.Get("stack"); !none(st) {
-				s = atLine(st.String(), s)
+				s = e.atLine(st.String(), s)
 			}
 			return
 		}
@@ -246,8 +304,8 @@ func (e *engine) describe(v goja.Value) (s string) {
 }
 
 // atLine puts the first line of the file a stack names before s.
-func atLine(stack, s string) string {
-	if m := lineRe.FindStringSubmatch(stack); m != nil {
+func (e *engine) atLine(stack, s string) string {
+	if m := e.lines.FindStringSubmatch(stack); m != nil {
 		return "Line " + m[1] + ": " + s
 	}
 	return s

@@ -168,6 +168,7 @@ const (
 	ctxChannel       // a channel's row in the Channels page (channelinfo.go)
 	ctxChannelAdd    // the Channels page's ⊕
 	ctxSend          // the composer's send button, right-clicked or held (scheduled.go)
+	ctxFlow          // the blocks to pick from in the flow editor, over it (flowcanvas.go)
 )
 
 // ctxMenu is the open context menu: a chat's (right-click in the chat
@@ -584,6 +585,8 @@ func (u *UI) layoutCtxMenu(gtx C) {
 			}
 		case ctxChips:
 			items = u.chipMenuItems()
+		case ctxFlow:
+			items = u.flowMenuItems()
 		case ctxStarred:
 			if u.newChat.step == ncStarred {
 				items = u.starredMenuItems()

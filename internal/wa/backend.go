@@ -99,6 +99,7 @@ type Backend struct {
 	reactLocks sync.Map  // chat and message → *sync.Mutex, one send at a time (ReactSticker)
 	sameForAll sync.Map  // IDs of messages every device gets alike (interactivepatch.go)
 	transfers  transfers // files uploading and downloading (transfer.go)
+	out        outgoing  // messages on their way (outgoing.go)
 	playing    sync.Map  // files being downloaded for OpenMedia and MediaFile, by path
 	albums     sync.Map  // album ID → chan closed once the album message is sent (album.go)
 
@@ -144,6 +145,8 @@ type Backend struct {
 
 	accountMu      sync.Mutex  // guards the cached account details
 	accountFetched atomic.Bool // account details refreshed this session
+	scripting      atomic.Bool // scripts listen for what happens (scriptevents.go)
+	scriptNodes    atomic.Bool // and for every stanza
 
 	// serverSkew is how many seconds the server's clock is ahead of ours,
 	// learned from send acks (sendAsyncPrep).
@@ -947,6 +950,7 @@ func (b *Backend) emitAllChats() {
 func (b *Backend) handle(evt any) {
 	ctx := b.ctx
 	b.onAccountEvent(evt)
+	b.scriptEvent(evt)
 	switch e := evt.(type) {
 	case *events.Connected:
 		b.accountFetched.Store(false)

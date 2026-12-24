@@ -25,7 +25,7 @@ func TestReusedRowsKeepPlaying(t *testing.T) {
 	var c rowCache
 	var l widget.List
 	l.Axis = layout.Vertical
-	now := testNow()
+	now := testBase // not testNow: rows are laid out again when the minute turns
 	load := func() []byte { return nil }
 	static := 0
 	for f := range 6 {

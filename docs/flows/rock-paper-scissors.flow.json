@@ -1,0 +1,124 @@
+{
+  "wazzapFlow": 1,
+  "name": "Rock paper scissors",
+  "about": "Play against the bot with buttons. It counts your wins. Try: .rps",
+  "blocks": [
+    {
+      "id": 1,
+      "kind": "message",
+      "x": 0,
+      "y": 0,
+      "lines": [
+        ".rps",
+        "/rps"
+      ],
+      "match": "command",
+      "from": "everyone"
+    },
+    {
+      "id": 2,
+      "kind": "buttons",
+      "x": 260,
+      "y": 0,
+      "text": "Rock, paper, scissors against the bot! Pick one:",
+      "lines": [
+        "✊ Rock",
+        "✌️ Scissors",
+        "✋ Paper"
+      ]
+    },
+    {
+      "id": 3,
+      "kind": "code",
+      "x": 520,
+      "y": 0,
+      "text": "const beats = { Rock: \"Scissors\", Scissors: \"Paper\", Paper: \"Rock\" };\nconst you = ctx.vars.button.split(\" \").pop();\nconst bot = ctx.vars.bot = Object.keys(beats)[Math.floor(Math.random() * 3)];\nreturn you === bot ? \"draw\" : beats[you] === bot ? \"win\" : \"lose\";",
+      "save": "outcome"
+    },
+    {
+      "id": 4,
+      "kind": "choose",
+      "x": 780,
+      "y": 0,
+      "lines": [
+        "win",
+        "lose"
+      ],
+      "match": "exact",
+      "what": "outcome"
+    },
+    {
+      "id": 5,
+      "kind": "set",
+      "x": 1040,
+      "y": 0,
+      "text": "1",
+      "save": "wins",
+      "how": 1,
+      "keep": 1
+    },
+    {
+      "id": 6,
+      "kind": "send",
+      "x": 1300,
+      "y": 0,
+      "text": "{mention} picked {button}, I picked *{bot}*.\nYou win! 🎉 Your wins: {wins}"
+    },
+    {
+      "id": 7,
+      "kind": "send",
+      "x": 1040,
+      "y": 120,
+      "text": "{mention} picked {button}, I picked *{bot}*.\nI win! 😎"
+    },
+    {
+      "id": 8,
+      "kind": "send",
+      "x": 1040,
+      "y": 240,
+      "text": "{mention} picked {button}, and so did I. It's a draw! 🤝"
+    }
+  ],
+  "links": [
+    {
+      "from": 1,
+      "to": 2
+    },
+    {
+      "from": 2,
+      "to": 3
+    },
+    {
+      "from": 2,
+      "port": 1,
+      "to": 3
+    },
+    {
+      "from": 2,
+      "port": 2,
+      "to": 3
+    },
+    {
+      "from": 3,
+      "to": 4
+    },
+    {
+      "from": 4,
+      "to": 5
+    },
+    {
+      "from": 5,
+      "to": 6
+    },
+    {
+      "from": 4,
+      "port": 1,
+      "to": 7
+    },
+    {
+      "from": 4,
+      "port": 2,
+      "to": 8
+    }
+  ]
+}

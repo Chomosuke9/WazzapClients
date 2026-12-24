@@ -128,6 +128,7 @@ var settingsViews = map[string]struct {
 	"snippets":       {settingExtras, "snippets"},
 	"gray":           {settingExtras, "gray"},
 	"commands":       {settingExtras, "commands"},
+	"bots":           {settingExtras, "bots"},
 	"transcripts":    {settingChats, "transcripts"},
 	"transcriptlang": {settingChats, "transcriptlang"},
 	"translations":   {settingChats, "translations"},
@@ -260,6 +261,8 @@ func settingsSubTitle(sub string) string {
 		return "Ethically gray features"
 	case "commands":
 		return "Your commands"
+	case "bots":
+		return "Bot builder"
 	case "snippets":
 		return "Snippets"
 	case "transcripts":
@@ -331,6 +334,8 @@ func (u *UI) settingsSubPage(sub string) []settingsSection {
 		return u.graySettings()
 	case "commands":
 		return u.userCommandSettings()
+	case "bots":
+		return u.botSettings()
 	case "snippets":
 		return u.snippetSettingsRows()
 	case "transcripts":

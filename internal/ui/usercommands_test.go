@@ -78,6 +78,7 @@ func TestUserCommand(t *testing.T) {
 	// It's in the picker of a new window, and runs.
 	command.SetUser(nil)
 	st.u.loadUserCommands()
+	st.until("read", func() bool { return command.Lookup("hello") != nil })
 	st.u.ShowPage("chats")
 	st.u.SelectID("rina")
 	for range 30 {
@@ -95,9 +96,8 @@ func TestUserCommand(t *testing.T) {
 		return slices.ContainsFunc(st.b.Messages("rina", 1000), func(m *model.Message) bool { return m.FromMe && m.Text == "Hello, Rina!" })
 	}
 	st.until("sent", sent)
-	if n := len(st.u.slash.notes["rina"]); n != 0 {
-		t.Fatalf("%d notes left", n)
-	}
+	// The run ends a little after what it sends, and takes its note along.
+	st.until("its note gone", func() bool { return len(st.u.slash.notes["rina"]) == 0 })
 
 	// Off and removed, it's just text.
 	c := st.u.userCmds[0]
@@ -127,6 +127,9 @@ func TestUserCommandConflicts(t *testing.T) {
 	st.b.SetPref(prefUserCommands, `[null,{"name":"old","source":"nope("},{"name":"kick","source":"command({ name: 'kick', description: 'd', text: 'x' })"}]`)
 	st.u.loadUserCommands()
 	st.u.ShowPage("commands")
+	st.until("read", func() bool {
+		return !slices.ContainsFunc(st.u.userCmds, func(c *userCommand) bool { return strings.Contains(c.err.Error(), "still") })
+	})
 	st.frame()
 	if r := settingRowByKey(t, st.u, "usercmd:old"); !strings.Contains(r.sub, "Doesn't work") {
 		t.Fatalf("row %q", r.sub)
@@ -264,18 +267,17 @@ func TestUserCommandSock(t *testing.T) {
 		`await sock.sendMessage("rina", { text: "a", poll: {} })`:                                         "both",
 		`await sock.sendMessage("rina", { text: " " })`:                                                   "nothing to send",
 		`await sock.sendMessage("rina", { image: "/etc/passwd" })`:                                        "pickFile",
-		`await sock.sendMessage("rina", { delete: { remoteJid: "rina", id: "no" } })`:                     "isn't stored",
+		`await sock.sendMessage("rina", { forward: { remoteJid: "rina", id: "no" } })`:                    "isn't stored",
 		`await sock.sendMessage("rina", { react: "x" })`:                                                  "react",
 		`await sock.sendMessage("rina", { poll: { name: "x", values: ["1"] } })`:                          "poll",
 		`await sock.sendMessage("rina", { text: "x", mentions: [1] })`:                                    "mentions",
 		`await sock.sendMessage("rina", { text: "x" }, { quoted: "y" })`:                                  "quoted",
 		`await sock.sendMessage("rina", { text: "x" }, { ephemeral: 1 })`:                                 `no "ephemeral"`,
-		`await sock.sendMessage("rina", { pin: { remoteJid: "rina", id: "no" } })`:                        "isn't stored",
+		`await sock.sendMessage("rina", { text: "x" }, { quoted: { remoteJid: "rina", id: "no" } })`:      "isn't stored",
 		`await sock.sendMessage({}, { text: "x" })`:                                                       "give a jid",
 		`let x = [1]; for (let i = 0; i < 40; i++) x = [x, x]; await sock.relayMessage("rina", { a: x })`: "too big",
 		`let x = [1]; for (let i = 0; i < 99; i++) x = [x]; await sock.relayMessage("rina", { a: x })`:    "too big",
 		`await sock.relayMessage("rina", { a: () => 1 })`:                                                 "can't hold",
-		`for (let i = 0; i < 99; i++) await sock.sendMessage("rina", { text: "spam" })`:                   "over 30 messages",
 		`await sock.groupUpdateSubject("rina", "x")`:                                                      "group",
 		`await sock.groupSettingUpdate("work", "x")`:                                                      "setting",
 		`await sock.chatModify({ wipe: true }, "rina")`:                                                   `no "wipe"`,
@@ -295,5 +297,26 @@ func TestUserCommandSock(t *testing.T) {
 		if f := st.runCommand("work", sockScript(body)); !strings.Contains(f, "offline") {
 			t.Errorf("offline: %s: %q", body, f)
 		}
+	}
+}
+
+// A command sends as many messages as it wants.
+func TestUserCommandManySends(t *testing.T) {
+	t.Cleanup(func() { command.SetUser(nil) })
+	st := newSlashTest(t, "rina")
+	if s := st.runCommand("rina", `command({ name: "many", description: "d", async run(ctx) {
+  for (let i = 0; i < 99; i++) await ctx.sock.sendMessage("rina", { text: "many" });
+  await ctx.note("done");
+} })`); s != "" {
+		t.Fatal(s)
+	}
+	n := 0
+	for _, m := range st.b.Messages("rina", 1000) {
+		if m.FromMe && m.Text == "many" {
+			n++
+		}
+	}
+	if n != 99 {
+		t.Errorf("sent %d", n)
 	}
 }

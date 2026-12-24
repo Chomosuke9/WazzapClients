@@ -111,6 +111,7 @@ type ixButtonState struct {
 	label, id, url, code, phone widget.Editor
 	flow, params                widget.Editor // another native flow's name and JSON
 	sections                    []*ixSectionState
+	made                        string // the ID it goes by while id is empty (model.IxMadeID)
 }
 
 type ixSectionState struct {
@@ -120,6 +121,24 @@ type ixSectionState struct {
 
 type ixRowState struct {
 	id, title, desc widget.Editor
+	made            string // as ixButtonState's
+}
+
+// ixID puts an ID in its field, or in made when it was made up.
+func ixID(ed *widget.Editor, made *string, id string) {
+	if model.IxMadeID(id) > 0 {
+		*made = id
+		return
+	}
+	ed.SetText(id)
+}
+
+// ixIDOf is what ixID was given, or what was typed since.
+func ixIDOf(ed *widget.Editor, made string) string {
+	if s := ed.Text(); trimSpace(s) != "" || made == "" {
+		return s
+	}
+	return made
 }
 
 func oneLine(eds ...*widget.Editor) {
@@ -153,13 +172,90 @@ func newIxButton(k model.IxButtonKind) *ixButtonState {
 func (u *UI) openInteractive() {
 	u.dialog = dialogState{kind: dialogInteractive}
 	ix := &u.dialog.ix
+	u.ixInit(ix)
+	u.requestFocus(&ix.body)
+}
+
+// ixInit makes an empty form with one quick reply.
+func (u *UI) ixInit(ix *ixState) {
 	ix.form.Axis = layout.Vertical
 	ix.header = model.IxHeaderNone
 	ix.side.Axis = layout.Vertical
 	oneLine(&ix.title, &ix.subtitle, &ix.footer, &ix.lat, &ix.lng, &ix.offer, &ix.offerCode, &ix.offerURL)
 	ix.list = newIxButton(model.IxSingleSelect)
 	ix.buttons = []*ixButtonState{newIxButton(model.IxQuickReply)}
-	u.requestFocus(&ix.body)
+}
+
+// setType makes it another type of message.
+func (ix *ixState) setType(t model.IxType) {
+	ix.typ = t
+	if t == model.IxTypeCarousel && len(ix.cards) == 0 {
+		ix.cards = []*ixCardState{newIxCard(), newIxCard()}
+	}
+	if kinds := ixKinds(t); t == model.IxTypeTemplate {
+		for _, b := range ix.buttons {
+			if !slices.Contains(kinds, b.kind) {
+				b.kind = kinds[0]
+			}
+		}
+	}
+}
+
+// load fills the form with a message written before (draft undoes it).
+func (ix *ixState) load(d *model.InteractiveDraft) {
+	button := func(b model.IxButton) *ixButtonState {
+		s := newIxButton(b.Kind)
+		for ed, v := range map[*widget.Editor]string{&s.label: b.Label, &s.url: b.URL, &s.code: b.Code, &s.phone: b.Phone, &s.flow: b.Flow, &s.params: b.Params} {
+			ed.SetText(v)
+		}
+		ixID(&s.id, &s.made, b.ID)
+		if len(b.Sections) > 0 {
+			s.sections = nil
+		}
+		for _, sec := range b.Sections {
+			n := newIxSection()
+			n.title.SetText(sec.Title)
+			n.rows = nil
+			for _, r := range sec.Rows {
+				row := newIxRow()
+				ixID(&row.id, &row.made, r.ID)
+				row.title.SetText(r.Title)
+				row.desc.SetText(r.Description)
+				n.rows = append(n.rows, row)
+			}
+			s.sections = append(s.sections, n)
+		}
+		return s
+	}
+	buttons := func(bs []model.IxButton) []*ixButtonState {
+		var out []*ixButtonState
+		for _, b := range bs {
+			out = append(out, button(b))
+		}
+		return out
+	}
+	ix.typ, ix.forMac = d.Type, d.CopyForMac
+	ix.header, ix.file, ix.thumb = d.Header.Kind, d.Header.File, d.Header.Thumb
+	for ed, v := range map[*widget.Editor]string{&ix.title: d.Header.Title, &ix.subtitle: d.Header.Subtitle, &ix.lat: d.Header.Lat, &ix.lng: d.Header.Lng,
+		&ix.body: d.Body, &ix.footer: d.Footer, &ix.offer: d.Offer.Text, &ix.offerCode: d.Offer.Code, &ix.offerURL: d.Offer.URL} {
+		ed.SetText(v)
+	}
+	for i, f := range ixOfferFor {
+		if f.d == d.Offer.For {
+			ix.offerFor = i
+		}
+	}
+	list := d.List
+	list.Kind = model.IxSingleSelect
+	ix.list, ix.buttons, ix.cards = button(list), buttons(d.Buttons), nil
+	for _, c := range d.Cards {
+		n := newIxCard()
+		n.header, n.file, n.thumb = c.Header.Kind, c.Header.File, c.Header.Thumb
+		n.body.SetText(c.Body)
+		n.footer.SetText(c.Footer)
+		n.buttons = buttons(c.Buttons)
+		ix.cards = append(ix.cards, n)
+	}
 }
 
 // draft is what the form holds.
@@ -209,10 +305,13 @@ func ixButtons(buttons []*ixButtonState) []model.IxButton {
 	for _, b := range buttons {
 		db := model.IxButton{Kind: b.kind, Label: b.label.Text(), ID: b.id.Text(), URL: b.url.Text(),
 			Code: b.code.Text(), Phone: b.phone.Text(), Flow: b.flow.Text(), Params: b.params.Text()}
+		if b.kind == model.IxQuickReply {
+			db.ID = ixIDOf(&b.id, b.made)
+		}
 		for _, s := range b.sections {
 			sec := model.ListSection{Title: s.title.Text()}
 			for _, r := range s.rows {
-				sec.Rows = append(sec.Rows, model.ListRow{ID: r.id.Text(), Title: r.title.Text(), Description: r.desc.Text()})
+				sec.Rows = append(sec.Rows, model.ListRow{ID: ixIDOf(&r.id, r.made), Title: r.title.Text(), Description: r.desc.Text()})
 			}
 			db.Sections = append(db.Sections, sec)
 		}
@@ -299,6 +398,7 @@ func (u *UI) interactivePanel(gtx C) D {
 	ix := &d.ix
 	p := u.pal
 	open := d.isOpen()
+	flow := d.flow // the message is a block's: nothing is sent, and IDs are given
 	select {
 	case r := <-ix.picked:
 		ix.picking = false
@@ -313,6 +413,10 @@ func (u *UI) interactivePanel(gtx C) D {
 	default:
 	}
 	if u.btn("ix:close").Clicked(gtx) {
+		if flow != nil {
+			u.flowWritten(flow)
+			return D{}
+		}
 		u.closeDialog()
 	}
 	for i, k := range model.IxHeaderKinds {
@@ -322,17 +426,7 @@ func (u *UI) interactivePanel(gtx C) D {
 	}
 	for i, t := range model.IxTypes {
 		if u.btn("ix:type:"+itoa(i)).Clicked(gtx) && ix.typ != t {
-			ix.typ = t
-			if t == model.IxTypeCarousel && len(ix.cards) == 0 {
-				ix.cards = []*ixCardState{newIxCard(), newIxCard()}
-			}
-			if kinds := ixKinds(t); t == model.IxTypeTemplate {
-				for _, b := range ix.buttons {
-					if !slices.Contains(kinds, b.kind) {
-						b.kind = kinds[0]
-					}
-				}
-			}
+			ix.setType(t)
 			ix.form.Position, ix.side.Position = layout.Position{}, layout.Position{}
 		}
 	}
@@ -358,9 +452,16 @@ func (u *UI) interactivePanel(gtx C) D {
 	u.ixButtonClicks(gtx, "ix:l:", &list, nil)
 	u.ixCardClicks(gtx, ix)
 	draft := ix.draft()
+	if flow != nil {
+		draft.Answers() // gives those without an ID theirs
+	}
 	problems := draft.Problems()
 	ready := draft.Ready()
 	if u.btn("ix:send").Clicked(gtx) && open {
+		if flow != nil {
+			u.flowWritten(flow)
+			return D{}
+		}
 		if !ready {
 			u.toast(problems[0].Text)
 		} else if u.selected != nil {
@@ -393,8 +494,38 @@ func (u *UI) interactivePanel(gtx C) D {
 				layout.Flexed(1, func(gtx C) D { return u.ixPreview(gtx, ix, draft, problems) }),
 			)
 		}),
-		layout.Rigid(func(gtx C) D { return u.formSendGrey(gtx, "ix:send", ready) }),
+		layout.Rigid(func(gtx C) D {
+			if flow == nil {
+				return u.formSendGrey(gtx, "ix:send", ready)
+			}
+			gtx.Constraints.Min.X = gtx.Constraints.Max.X
+			return layout.Inset{Top: 12, Bottom: 16, Left: 24, Right: 20}.Layout(gtx, func(gtx C) D {
+				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+					layout.Flexed(1, u.label(13, "Each quick reply, list row and location request gets a way on in the flow.", p.TextSecondary, labelOpts{maxLines: 2}).Layout),
+					layout.Rigid(layout.Spacer{Width: 16}.Layout),
+					layout.Rigid(func(gtx C) D { return u.dialogButton(gtx, "ix:send", dialogButton{label: "Done", primary: true}) }))
+			})
+		}),
 	)
+}
+
+// ixVars are the variables a flow's message can have, which go into ed.
+func (u *UI) ixVars(gtx C, ed *widget.Editor) D {
+	f := u.dialog.flow
+	if f == nil || f.block(f.writing) == nil {
+		return D{}
+	}
+	vars := f.vars(f.block(f.writing))
+	for i, v := range vars {
+		if u.btn("ix:var:" + itoa(i)).Clicked(gtx) {
+			ed.Insert("{" + v + "}")
+			u.requestFocus(ed)
+		}
+		vars[i] = "{" + v + "}"
+	}
+	return layout.Inset{Left: 24, Right: 24, Top: 8}.Layout(gtx, func(gtx C) D {
+		return u.ixPillsBy(gtx, func(i int) string { return "ix:var:" + itoa(i) }, vars, -1, 11.5)
+	})
 }
 
 // ixButtonClicks handles each button card's own controls: its kind, moving
@@ -539,6 +670,7 @@ func (u *UI) ixFormRows(ix *ixState, d *model.InteractiveDraft, problems []model
 		func(gtx C) D {
 			return u.descBoxField(gtx, "ix:emoji:body", &ix.body, "Message text (*bold*, _italic_ work)")
 		},
+		func(gtx C) D { return u.ixVars(gtx, &ix.body) },
 		heading("Footer", "optional"),
 		field(&ix.footer, "Small grey text under the message"),
 	)
@@ -603,6 +735,10 @@ func (u *UI) ixButtonCard(gtx C, d *model.InteractiveDraft, buttons []*ixButtonS
 	line := func(ed *widget.Editor, hint string) layout.FlexChild {
 		return layout.Flexed(1, func(gtx C) D { return u.pollLine(gtx, ed, hint, false) })
 	}
+	idHint, rowHint := "Reply ID", "ID"
+	if u.dialog.flow != nil {
+		idHint, rowHint = "Reply ID (optional)", "ID (optional)"
+	}
 	gap := layout.Rigid(layout.Spacer{Width: 12}.Layout)
 	pair := func(a, b layout.FlexChild) layout.Widget {
 		return func(gtx C) D { return layout.Flex{}.Layout(gtx, a, gap, b) }
@@ -657,7 +793,7 @@ func (u *UI) ixButtonCard(gtx C, d *model.InteractiveDraft, buttons []*ixButtonS
 				return u.ixPillsBy(gtx, func(i int) string { return key + "f:" + names[i] }, names, on, 11.5)
 			})
 	case model.IxQuickReply:
-		parts = append(parts, pair(line(&b.label, "Button text"), line(&b.id, "Reply ID")))
+		parts = append(parts, pair(line(&b.label, "Button text"), line(&b.id, idHint)))
 	case model.IxURL:
 		parts = append(parts, pair(line(&b.label, "Button text"), line(&b.url, "https://…")))
 	case model.IxCopy:
@@ -692,7 +828,7 @@ func (u *UI) ixButtonCard(gtx C, d *model.InteractiveDraft, buttons []*ixButtonS
 						return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 							layout.Flexed(3, func(gtx C) D { return u.pollLine(gtx, &row.title, "Row title", false) }),
 							gap,
-							layout.Flexed(2, func(gtx C) D { return u.pollLine(gtx, &row.id, "ID", false) }),
+							layout.Flexed(2, func(gtx C) D { return u.pollLine(gtx, &row.id, rowHint, false) }),
 							gap,
 							layout.Flexed(4, func(gtx C) D { return u.pollLine(gtx, &row.desc, "Description (optional)", false) }),
 							layout.Rigid(func(gtx C) D {
@@ -1162,6 +1298,7 @@ func (u *UI) ixCarouselRows(ix *ixState, problems []model.IxProblem, heading fun
 		func(gtx C) D {
 			return u.descBoxField(gtx, "ix:emoji:body", &ix.body, "Text over the cards (*bold*, _italic_ work)")
 		},
+		func(gtx C) D { return u.ixVars(gtx, &ix.body) },
 		heading("Cards", itoa(len(ix.cards))+" / "+itoa(model.IxMaxCards)),
 	}
 	for i := range ix.cards {

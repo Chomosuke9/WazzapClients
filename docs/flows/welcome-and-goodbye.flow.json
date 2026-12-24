@@ -1,0 +1,58 @@
+{
+  "wazzapFlow": 1,
+  "name": "Welcome and goodbye",
+  "about": "Greets who joins a group you administer, and waves off who leaves.",
+  "blocks": [
+    {
+      "id": 1,
+      "kind": "joins",
+      "x": 0,
+      "y": 0,
+      "admin": true
+    },
+    {
+      "id": 2,
+      "kind": "leaves",
+      "x": 0,
+      "y": 120,
+      "admin": true
+    },
+    {
+      "id": 3,
+      "kind": "send",
+      "x": 260,
+      "y": 0,
+      "text": "👋 Welcome to *{chat}*, {mention}!\n\nTell us about yourself: your name, where you're from and your favourite food."
+    },
+    {
+      "id": 4,
+      "kind": "set",
+      "x": 260,
+      "y": 120,
+      "text": "See you, {name}. Don't forget your shoes. 👟\n{name} has left. More snacks for us. 🥲\nBye {name}, the door is always open! 👋",
+      "save": "goodbye",
+      "how": 4
+    },
+    {
+      "id": 5,
+      "kind": "send",
+      "x": 520,
+      "y": 120,
+      "text": "{goodbye}"
+    }
+  ],
+  "links": [
+    {
+      "from": 1,
+      "to": 3
+    },
+    {
+      "from": 2,
+      "to": 4
+    },
+    {
+      "from": 4,
+      "to": 5
+    }
+  ]
+}

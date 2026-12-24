@@ -182,6 +182,7 @@ var (
 	icShare       = icon.Share
 	icRepeat      = icon.Repeat // a status update's Reshare
 	icRobot       = icon.SmartToy
+	icFork        = icon.Fork // the flow editor's If / Otherwise
 	icDevices     = icon.Devices
 	icGroupAdmins = icon.ManageAccounts
 )

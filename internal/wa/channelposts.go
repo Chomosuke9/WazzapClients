@@ -436,6 +436,7 @@ func (b *Backend) reactChannel(cli *whatsmeow.Client, jid types.JID, m *model.Me
 	counts, sid := b.store.postCounts(ctx, m.ChatID, m.ID)
 	if sid == 0 {
 		b.emit(model.NoticeEvent{Text: "Couldn't react to this update."})
+		b.doing(m)(errors.New("the channel's post isn't known by its number here"))
 		return
 	}
 	// Count it at once; the server's counts replace these later.
@@ -450,11 +451,14 @@ func (b *Backend) reactChannel(cli *whatsmeow.Client, jid types.JID, m *model.Me
 		m.ChatID, m.ID, meVoter, b.sendTime().UnixMilli(), emoji)
 	_ = b.store.putPost(ctx, m.ChatID, m.ID, 0, counts)
 	b.emitMessage(m.ChatID, m.ID)
+	done := b.doing(m)
 	go func() {
-		if err := cli.NewsletterSendReaction(ctx, jid, sid, emoji, ""); err != nil {
+		err := cli.NewsletterSendReaction(ctx, jid, sid, emoji, "")
+		if err != nil {
 			b.log.Warnf("react in channel %s: %v", m.ChatID, err)
 			b.emit(model.NoticeEvent{Text: "Couldn't send the reaction."})
 		}
+		done(err)
 	}()
 }
 

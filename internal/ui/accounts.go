@@ -15,7 +15,7 @@ import (
 	"gioui.org/widget"
 
 	"github.com/chomosuke9/wazzapclients/internal/accounts"
-	"github.com/chomosuke9/wazzapclients/internal/auto"
+	"github.com/chomosuke9/wazzapclients/internal/bot"
 	"github.com/chomosuke9/wazzapclients/internal/memtrim"
 	"github.com/chomosuke9/wazzapclients/internal/model"
 	"github.com/chomosuke9/wazzapclients/internal/notify"
@@ -430,7 +430,7 @@ func (h *host) closeAccount(next model.Backend) {
 	}
 	h.notes.clear()
 	var nextJob time.Time
-	if x, ok := h.b.(*auto.Backend); ok {
+	if x, ok := h.b.(*bot.Backend); ok {
 		nextJob = x.Next()
 	}
 	if !linked {

@@ -15,8 +15,8 @@ import (
 )
 
 // maxRead is the largest file ctx.readFile reads: all of it is held in
-// memory, and a third more as base64.
-const maxRead = 16 << 20
+// memory, and a third more as base64. Tests lower it.
+var maxRead int64 = 256 << 20
 
 // uint8s are bytes for a script: value makes them a Uint8Array.
 type uint8s []byte
@@ -42,7 +42,7 @@ func (r *run) readFile(args []goja.Value) (task, error) {
 	return func(answer func(any, error)) {
 		// Read off the UI goroutine: a file can be slow to come (a network
 		// drive, a cloud folder's placeholder). One read at a time, so a
-		// script's reads hold 16 MB at most, and none once it has ended.
+		// script's reads hold one file at a time, and none once it has ended.
 		r.c.Do(func() func() {
 			r.reading.Lock()
 			v, err := readPicked(ctx, f, enc)
@@ -78,7 +78,7 @@ func readPicked(ctx context.Context, f *file, enc string) (any, error) {
 	if err != nil {
 		return nil, pathless(err)
 	}
-	if len(data) > maxRead {
+	if int64(len(data)) > maxRead {
 		return nil, fmt.Errorf("it's over %d MB", maxRead>>20)
 	}
 	switch enc {

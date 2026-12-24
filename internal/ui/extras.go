@@ -162,6 +162,10 @@ func (u *UI) extrasSettings() []settingsSection {
 			{key: "snippets", title: "Snippets", sub: "Messages and payloads /snippet sends",
 				trailing: icChevronRight, run: func() { u.openSettingsSub("snippets") }},
 		}, note: "Commands run on this computer, from your account. Group commands work in groups you administer."},
+		{title: "Bots", rows: []settingRow{
+			{key: "bots", title: "Bot builder", sub: "When someone writes something, answer it or do something, with rules or your own JavaScript",
+				trailing: icChevronRight, run: func() { u.openSettingsSub("bots") }},
+		}},
 		{title: "Mentions", rows: []settingRow{
 			u.extraToggle(prefExtendedMentions, "Extended mentions",
 				"Type @admin in a group to mention its admins, or a custom mention, like @Tim frontend, for people you pick. In a private chat, type @ to mention the person you're talking to, or yourself",

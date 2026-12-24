@@ -26,6 +26,7 @@ import (
 
 	"github.com/chomosuke9/wazzapclients/internal/accounts"
 	"github.com/chomosuke9/wazzapclients/internal/auto"
+	"github.com/chomosuke9/wazzapclients/internal/bot"
 	"github.com/chomosuke9/wazzapclients/internal/linkpreview"
 	"github.com/chomosuke9/wazzapclients/internal/model"
 	recorder "github.com/chomosuke9/wazzapclients/internal/record"
@@ -100,13 +101,22 @@ type UI struct {
 	lists      []*model.ChatList
 	listsStale bool
 	// auto is the backend's scheduled messages and AFK (see withAuto).
-	auto    *auto.Backend
-	conn    model.ConnEvent
-	sync    model.SyncEvent // the history sync's progress (syncprogress.go)
-	syncBar follower        // its dialog's bar
-	catchUp catchUp         // the missed messages' progress (catchup.go)
-	me      string
-	meID    string
+	auto *auto.Backend
+	// bots are the account's bots (bots.go), and botDrafts their forms
+	// closed without saving, by ID.
+	bots      *bot.Backend
+	botDrafts map[string]*botForm
+	botNote   string // under the Bot builder page's New bot
+	// flows is the flow editor's, the host's (flowpanel.go).
+	flows *flowKept
+	// openBotNext is the bot to open once the dialog showing has closed.
+	openBotNext string
+	conn        model.ConnEvent
+	sync        model.SyncEvent // the history sync's progress (syncprogress.go)
+	syncBar     follower        // its dialog's bar
+	catchUp     catchUp         // the missed messages' progress (catchup.go)
+	me          string
+	meID        string
 	// fetchLink reads a page for a link preview: linkpreview.Fetch, or a
 	// stand-in in tests.
 	fetchLink func(ctx context.Context, link string) (*linkpreview.Preview, error)
@@ -453,7 +463,7 @@ var timeNow = time.Now
 // New builds the UI on top of a backend. Call Start before the first frame.
 func New(b model.Backend) *UI {
 	b, a := withAuto(b)
-	u := &UI{th: newTheme(), now: timeNow, backend: b, auto: a, fetchLink: linkpreview.Fetch}
+	u := &UI{th: newTheme(), now: timeNow, backend: b, auto: a, bots: botsOf(b), flows: &flowKept{}, fetchLink: linkpreview.Fetch}
 	u.SetDark(true)
 	u.doodles = true
 	u.autoPhotos = true
@@ -950,9 +960,14 @@ func (u *UI) layoutWindow(gtx C) D {
 		u.layoutPicker(gtx, image.Point{}, gtx.Constraints.Max.X)
 	}
 	u.layoutReplies(gtx)
-	u.layoutCtxMenu(gtx)
+	if u.ctx.kind != ctxFlow {
+		u.layoutCtxMenu(gtx)
+	}
 	u.layoutReactions(gtx)
 	u.layoutDialog(gtx)
+	if u.ctx.kind == ctxFlow {
+		u.layoutCtxMenu(gtx) // over the flow editor
+	}
 	if u.picker.shown() && u.picker.mode == pickField {
 		// For a text field, which is often a dialog's: over it.
 		u.layoutPicker(gtx, image.Point{}, gtx.Constraints.Max.X)
@@ -1390,6 +1405,8 @@ func (u *UI) escape() {
 		u.closeReactions()
 	case u.picker.open && u.picker.mode == pickField:
 		u.closePicker() // over the dialog its field is in
+	case u.dialog.isOpen() && u.dialog.flow != nil:
+		u.flowEscape(u.dialog.flow)
 	case u.dialog.isOpen():
 		u.closeDialog()
 	case u.replies.isOpen():
@@ -1478,6 +1495,7 @@ func (u *UI) escape() {
 func (u *UI) applyEvents() {
 	u.takeTranscripts()
 	u.takeTranslations()
+	u.drainSlashDone() // with no composer on screen too
 	for _, ev := range u.backend.Poll() {
 		u.rowGen++ // see rowcache.go
 		switch e := ev.(type) {
@@ -1881,6 +1899,10 @@ func (u *UI) ShowOverlay(name string, x, y int) {
 		// Any page ShowPage knows, such as a settings page (page:blocked).
 		u.ShowPage(pg)
 		u.applyEvents()
+		return
+	}
+	if strings.HasPrefix(name, "flow-") { // a kind of block's form: flow-choose
+		u.showFlowPreview(name)
 		return
 	}
 	var lastIn, lastOut, img, sticker *model.Message
@@ -2432,6 +2454,10 @@ func (u *UI) ShowOverlay(name string, x, y int) {
 		u.openInteractive()
 		u.ixDemo()
 		u.ixDemoMedia(name)
+	case "bots", "botrule", "botsteps", "botcode", "botnew":
+		u.showBotPreview(name)
+	case "flow", "flowempty", "flowtodo", "flowtry", "flowmany", "flowmessage", "flowbuilder", "flowmenu", "flowimport":
+		u.showFlowPreview(name)
 	case "interactivedemo":
 		u.openInteractive()
 		u.ixDemo()
