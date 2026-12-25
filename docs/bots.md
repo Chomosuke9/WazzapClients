@@ -56,8 +56,8 @@ fill it in on the right. A block that still needs something says so.
 too, but stays off. Closing the editor without saving keeps your changes until the app closes. With
 nothing selected, the right side shows what the flow did lately.
 
-To write a flow as a file instead, by hand or with an AI, see [Writing a flow as a file](flows.md): it lists every
-block with its fields.
+[Drawing a flow](drawing-flows.md) goes through a first flow step by step, and says which block does what. To write
+one as a file instead, by hand or with an AI, see [Writing a flow as a file](flows.md): it lists every block with its fields.
 
 | Blocks | |
 | --- | --- |
@@ -89,11 +89,11 @@ Your bots, saves them all to a zip. **Import flows** takes such files, several a
 
 | | |
 | --- | --- |
-| **Rock paper scissors** | `.rps`, a game with buttons, which counts each person's wins |
-| **Photo to sticker** | `.s`, a sticker of a photo |
-| **Welcome and goodbye** | greets who joins a group, and says goodbye to who leaves |
-| **Anti group links** | deletes links to other groups, and removes who sends a third one; it needs you to be an admin |
-| **Weather** | `.weather London`, the weather, from wttr.in |
+| [**Rock paper scissors**](flows/rock-paper-scissors.flow.json) | `.rps`, a game with buttons, which counts each person's wins |
+| [**Photo to sticker**](flows/photo-to-sticker.flow.json) | `.s`, a sticker of a photo |
+| [**Welcome and goodbye**](flows/welcome-and-goodbye.flow.json) | greets who joins a group, and says goodbye to who leaves |
+| [**Anti group links**](flows/anti-group-links.flow.json) | deletes links to other groups, and removes who sends a third one; it needs you to be an admin |
+| [**Weather**](flows/weather.flow.json) | `.weather London`, the weather, from wttr.in |
 
 Commands begin with a dot or a slash, and anyone may use them, you too, unless the start says otherwise. Weather
 sends the city asked for to wttr.in.

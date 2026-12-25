@@ -1,8 +1,8 @@
 # Writing a flow as a file
 
 A flow can be written by hand, or by an AI, as a `.flow.json` file, and imported: **Settings > Extra
-features > Bot builder > Import flows**. This page has everything such a file can hold. What flows
-are, and how to draw one instead, is in [Bot builder](bots.md#flows).
+features > Bot builder > Import flows**. This page has everything such a file can hold. How to draw
+one instead is in [Drawing a flow](drawing-flows.md).
 
 Contents: [a whole file](#a-whole-file) · [the file](#the-file) · [wires and ports](#wires-and-ports) ·
 [values](#values) · [every kind of block](#every-kind-of-block) · [recipes](#recipes) · [bigger flows](#bigger-flows) ·

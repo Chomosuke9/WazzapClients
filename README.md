@@ -4,11 +4,11 @@
 
 # WazzapClients
 
-**A native WhatsApp desktop client, without a browser inside it.**
+**A light WhatsApp desktop client that can answer for you.**
 
+Draw a bot, run a group with slash commands, or blur every chat while you share your screen.
 WazzapClients is written in Go and draws its own interface on the GPU: no WebView, no
-Electron, no Chromium. It looks and works like the official desktop app while using a
-small fraction of its memory.
+Electron, no Chromium, and a small fraction of the official app's memory.
 
 [![Build](https://github.com/chomosuke9/wazzapclients/actions/workflows/build.yml/badge.svg)](https://github.com/chomosuke9/wazzapclients/actions/workflows/build.yml)
 [![Release](https://img.shields.io/github/v/release/chomosuke9/wazzapclients?include_prereleases&sort=semver)](https://github.com/chomosuke9/wazzapclients/releases)
@@ -16,7 +16,7 @@ small fraction of its memory.
 ![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux-25D366)
 [![License](https://img.shields.io/badge/license-MPL--2.0-blue)](LICENSE)
 
-[Download](#installation) · [Features](#features) · [Build from source](#building-from-source) · [Known limitations](#known-limitations) · [Contributing](#contributing)
+[Website](https://chomosuke9.github.io/WazzapClients/) · [Download](#installation) · [Features](#features) · [Build from source](#building-from-source) · [Known limitations](#known-limitations) · [Contributing](#contributing)
 
 <img src="docs/screenshots/hero.png" alt="WazzapClients in its light and dark themes" width="900">
 
@@ -26,7 +26,7 @@ small fraction of its memory.
 
 - [Why WazzapClients](#why-wazzapclients)
 - [Features](#features)
-- [Optional features](#optional-features)
+- [The WhatsApp part](#the-whatsapp-part)
 - [Installation](#installation)
 - [Building from source](#building-from-source)
 - [Smartwatch access and headless mode](#smartwatch-access-and-headless-mode)
@@ -46,14 +46,98 @@ whatsmeow.
 
 - **Lightweight.** One executable. Caches are capped by size, and after ten idle seconds
   the app returns memory to the operating system.
-- **Familiar.** Layouts, sizes and colors are measured against screenshots of the official
-  app, so there is nothing new to learn.
+- **Programmable.** Bots and slash commands run inside the app, from your own account, with no
+  server to rent.
 - **Local.** Messages are stored in a SQLite database on your computer. Transcription and
   translation also run on your computer.
 - **Always connected.** Closing the window frees its GPU memory while the app keeps running
-  in the tray, so notifications still arrive.
+  in the tray, so notifications still arrive and bots still answer.
 
 ## Features
+
+Features that WhatsApp itself doesn't offer are **off until you enable them** in
+*Settings > Extra features*. They only use what WhatsApp lets every linked device do, and
+they run from your own account.
+
+### Bots
+
+The **[Bot builder](docs/bots.md)** answers messages for you, in one of three ways:
+
+- **a rule**, filled in as a form;
+- **a flow**, drawn by dragging blocks and wiring them up, with buttons, lists and carousels to
+  answer. See [how to draw one](docs/drawing-flows.md), or import [a few to start from](docs/bots.md#flows-to-import);
+- **a JavaScript bot**, with most of [Baileys' functions](docs/bots.md#every-function-of-sock),
+  files, the network and other programs at hand.
+
+<img src="docs/screenshots/flow.png" alt="The flow editor, with a flow being tried in the chat beside it" width="900">
+
+### Commands, privacy and more
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/slash.png" alt="Slash command picker"></td>
+    <td width="50%"><img src="docs/screenshots/calc.png" alt="The /calc command"></td>
+  </tr>
+  <tr>
+    <td><b>Slash commands.</b> Type <code>/</code> to manage a group you administer, make stickers, send saved snippets and more. You can also <a href="docs/commands.md">write your own</a> in JavaScript.</td>
+    <td><b><code>/calc</code></b> calculates as you type and picks up the amounts in the message you reply to.</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/interactive.png" alt="The Interactive message builder"></td>
+    <td><img src="docs/screenshots/privacy.png" alt="Privacy mode"></td>
+  </tr>
+  <tr>
+    <td><b><a href="docs/interactive-builder.md">Interactive messages</a></b>: buttons, lists, carousels and offers, as businesses send them. The builder says which WhatsApp apps show each.</td>
+    <td><b>Privacy mode</b> turns names and messages into bars and blurs pictures until you point at them. Toggle it with Ctrl+Shift+P.</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/scheduled.png" alt="Scheduled messages and AFK"></td>
+    <td><img src="docs/screenshots/translate.png" alt="Translated messages"></td>
+  </tr>
+  <tr>
+    <td><b><code>/afk</code></b> replies for you while you're away. Scheduled messages need no switch: they are WhatsApp's own.</td>
+    <td><b>Translation on your computer</b> with Firefox's translation models. Languages download only when you ask for them.</td>
+  </tr>
+</table>
+
+Also available:
+
+- **Extended mentions:** `@admin`, and names of your own for a set of people in a group.
+- **Palettes** such as [Catppuccin](docs/screenshots/palette.png), Tokyo Night or Gruvbox, and
+  emoji in 2D, animated, 3D or a pack of your own.
+- **[Smartwatch access and headless mode](#smartwatch-access-and-headless-mode)**, to run it on
+  a machine without a display.
+- **Raw photo quality**, Block screen recording (Windows) and Premium stickers.
+
+A separate page, *Ethically gray features*, contains features that show more than the
+sender intended, such as Keep deleted messages, Edit history, `/ghost` and `/whisper`.
+Each has its own switch and asks you to acknowledge a privacy warning before it turns on.
+
+See **[Optional features](docs/extra-features.md)** for every slash command, snippet
+variables, `/whisper`, `/catch` and the ethically gray features in detail.
+
+## The WhatsApp part
+
+Chats, groups, communities, channels, status, stickers, polls and voice messages are here too,
+laid out as in the official app. What isn't is under [Known limitations](#known-limitations).
+
+<details>
+<summary><b>Everything it covers</b></summary>
+
+| Area | Features |
+| --- | --- |
+| **Messaging** | Drafts per chat, @mentions, a formatting toolbar, edits, link previews, albums, documents, disappearing messages, WhatsApp's scheduled messages (right-click or hold the send button, or Ctrl+Shift+Enter) |
+| **Media** | Voice messages, video notes and videos played by the system's own decoders (no bundled codecs); voice message recording; voice message transcripts in 38 languages made locally with [whisper.cpp](https://github.com/ggml-org/whisper.cpp) |
+| **Chats** | Pinned, archived and muted chats, Favourites and custom lists, member tags, group reactions, call history, Meta AI responses with code blocks and tables |
+| **Privacy** | App lock, Chat lock for chats locked on your phone, Advanced chat privacy, Privacy mode for screen sharing |
+| **Desktop** | Tray icon, unread count on the taskbar button (Windows), start at login, system notifications with Mark as read and Reply (Windows and KDE), `whatsapp:` and wa.me links, drag and drop, full keyboard navigation and shortcuts, font size from 80% to 200% |
+| **Accounts** | Several linked accounts, each either kept connected, checked every few minutes or left off |
+| **Updates** | Automatic updates from signed GitHub releases, downloading only what changed |
+
+</details>
+
+<details>
+<summary><b>Screenshots</b></summary>
 
 <table>
   <tr>
@@ -89,98 +173,32 @@ whatsmeow.
     <td><b>Message info</b> shows who each of your messages was delivered to and read by, and when.</td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/translate.png" alt="Translated messages"></td>
     <td><img src="docs/screenshots/stickers.png" alt="Sticker reactions"></td>
+    <td><img src="docs/screenshots/status.png" alt="Status updates"></td>
   </tr>
   <tr>
-    <td><b>Translation on your computer</b> with Firefox's translation models. Languages download only when you ask for them.</td>
     <td><b>Sticker reactions</b> along the bubble, sticker packs, Lottie stickers and stickers with sound.</td>
-  </tr>
-</table>
-
-### Status, channels and communities
-
-<table>
-  <tr>
-    <td width="33%"><img src="docs/screenshots/status.png" alt="Status updates"></td>
-    <td width="33%"><img src="docs/screenshots/channels.png" alt="Channels"></td>
-    <td width="33%"><img src="docs/screenshots/communities.png" alt="Communities"></td>
-  </tr>
-  <tr>
     <td>View and post <b>status updates</b>, with per-audience privacy and a list of who viewed yours.</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/channels.png" alt="Channels"></td>
+    <td><img src="docs/screenshots/communities.png" alt="Communities"></td>
+  </tr>
+  <tr>
     <td>Follow, read and react to <b>channels</b>, and post to your own.</td>
     <td><b>Communities</b> with their announcements and groups.</td>
   </tr>
-</table>
-
-### Photo editor and themes
-
-<table>
   <tr>
-    <td width="33%"><img src="docs/screenshots/editor.png" alt="Drawing, text and emoji on a photo"></td>
-    <td width="33%"><img src="docs/screenshots/filter.png" alt="Photo filters"></td>
-    <td width="33%"><img src="docs/screenshots/palette.png" alt="The Catppuccin palette"></td>
+    <td><img src="docs/screenshots/editor.png" alt="Drawing, text and emoji on a photo"></td>
+    <td><img src="docs/screenshots/filter.png" alt="Photo filters"></td>
   </tr>
   <tr>
     <td>Crop, rotate, draw, and add text, shapes, emoji and stickers before sending.</td>
     <td>Filters, and Standard or HD quality. Pick, paste or drop files onto the window.</td>
-    <td>Light and dark themes, WhatsApp's chat themes, or a palette such as Catppuccin, Tokyo Night or Gruvbox.</td>
   </tr>
 </table>
 
-### Also included
-
-| Area | Features |
-| --- | --- |
-| **Messaging** | Drafts per chat, @mentions, a formatting toolbar, edits, link previews, albums, documents, disappearing messages, WhatsApp's scheduled messages (right-click or hold the send button, or Ctrl+Shift+Enter) |
-| **Media** | Voice messages, video notes and videos played by the system's own decoders (no bundled codecs); voice message recording; voice message transcripts in 38 languages made locally with [whisper.cpp](https://github.com/ggml-org/whisper.cpp) |
-| **Chats** | Pinned, archived and muted chats, Favourites and custom lists, member tags, group reactions, call history, Meta AI responses with code blocks and tables |
-| **Privacy** | App lock, Chat lock for chats locked on your phone, Advanced chat privacy, Privacy mode for screen sharing |
-| **Desktop** | Tray icon, unread count on the taskbar button (Windows), start at login, system notifications with Mark as read and Reply (Windows and KDE), `whatsapp:` and wa.me links, drag and drop, full keyboard navigation and shortcuts, font size from 80% to 200% |
-| **Accounts** | Several linked accounts, each either kept connected, checked every few minutes or left off |
-| **Updates** | Automatic updates from signed GitHub releases, downloading only what changed |
-
-## Optional features
-
-Features that WhatsApp itself doesn't offer are **off until you enable them** in
-*Settings > Extra features*. They only use what WhatsApp lets every linked device do, and
-they run from your own account.
-
-<table>
-  <tr>
-    <td width="50%"><img src="docs/screenshots/slash.png" alt="Slash command picker"></td>
-    <td width="50%"><img src="docs/screenshots/calc.png" alt="The /calc command"></td>
-  </tr>
-  <tr>
-    <td><b>Slash commands.</b> Type <code>/</code> to manage a group you administer, make stickers, send saved snippets and more. You can also <a href="docs/commands.md">write your own</a> in JavaScript.</td>
-    <td><b><code>/calc</code></b> calculates as you type and picks up the amounts in the message you reply to.</td>
-  </tr>
-  <tr>
-    <td><img src="docs/screenshots/scheduled.png" alt="Scheduled messages and AFK"></td>
-    <td><img src="docs/screenshots/privacy.png" alt="Privacy mode"></td>
-  </tr>
-  <tr>
-    <td><b><code>/afk</code></b> replies for you while you're away. Scheduled messages need no switch: they are WhatsApp's own.</td>
-    <td><b>Privacy mode</b> turns names and messages into bars and blurs pictures until you point at them. Toggle it with Ctrl+Shift+P.</td>
-  </tr>
-</table>
-
-**[Bot builder](docs/bots.md)** answers messages for you: rules made in a form, flows drawn by dragging
-blocks, with buttons, lists and carousels to answer, or JavaScript bots with most of
-[Baileys' functions](docs/bots.md#every-function-of-sock), files, the network and other programs at hand.
-There are [a few flows to import](docs/bots.md#flows-to-import) and start from.
-
-<img src="docs/screenshots/flow.png" alt="The flow editor, with a flow being tried in the chat beside it" width="900">
-
-Also available: Extended mentions (`@admin` and custom groups of people), Raw photo
-quality, Block screen recording, Premium stickers and Smartwatch access.
-
-A separate page, *Ethically gray features*, contains features that show more than the
-sender intended, such as Keep deleted messages, Edit history, `/ghost` and `/whisper`.
-Each has its own switch and asks you to acknowledge a privacy warning before it turns on.
-
-See **[Optional features](docs/extra-features.md)** for every slash command, snippet
-variables, `/whisper`, `/catch` and the ethically gray features in detail.
+</details>
 
 ## Installation
 
