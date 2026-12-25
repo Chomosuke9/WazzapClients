@@ -1,0 +1,67 @@
+name: Website
+
+# Builds website/ and puts it on GitHub Pages:
+# https://chomosuke9.github.io/WazzapClients/
+on:
+  push:
+    branches: [main]
+    # What the page is made of (website/main.go).
+    paths:
+      - website/**
+      - docs/**
+      - README.md
+      - internal/ui/icon/symbols.go
+      - .github/workflows/pages.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: website/go.mod
+          cache-dependency-path: website/go.sum
+
+      - name: Check
+        working-directory: website
+        run: |
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          for f in *.js; do node --check "$f"; done
+
+      # Fails on a link inside the page that leads nowhere.
+      - name: Build
+        working-directory: website
+        run: go run .
+
+      - uses: actions/configure-pages@v6
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: website/public
+
+      - uses: actions/deploy-pages@v5
+        id: deploy

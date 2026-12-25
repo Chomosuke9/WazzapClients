@@ -1,0 +1,36 @@
+<h1>Check a flow</h1>
+<p>Paste a flow's file here, such as one an AI wrote, and see it drawn, what the app would say about it, and what doesn't look right: a misspelled field, a wire that leads nowhere, a value that nothing gives. Then try it. It's read on this page and goes nowhere else.</p>
+<p>What a file can hold is in <a href="#docs-flows">Flows as files</a>. To have an AI write one, give it that page.</p>
+<p class="give" hidden><button class="btn line" type="button">Copy that page for an AI</button></p>
+<div class="ix check" id="check" hidden>
+  <div class="bar"><b id="check-name">A flow's file</b><button type="button" data-do="open">Open a file</button><button type="button" data-do="example">Use an example</button><button type="button" data-do="clear">Clear</button></div>
+  <textarea aria-labelledby="check-name" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="Paste the JSON here, or drop a .flow.json file"></textarea>
+  <input type="file" accept=".json,application/json" hidden>
+  <p class="aloud" role="status"></p>
+  <!-- With mistakes in it, to show what's found. -->
+  <script type="application/json">
+{
+  "wazzapFlow": 1,
+  "name": "Coffee orders",
+  "about": "Takes an order. Try: .coffee",
+  "blocks": [
+    { "id": 1, "kind": "message", "match": "command", "lines": [".coffee"] },
+    { "id": 2, "kind": "buttons", "text": "What would you like, {first}?", "lines": ["Coffee", "Tea"] },
+    { "id": 3, "kind": "ask", "text": "How many cups?", "want": 1, "unit": 1, "save": "cups" },
+    { "id": 4, "kind": "set", "save": "total", "txt": "{cups}", "how": 1 },
+    { "id": 5, "kind": "send", "text": "{cups} x {button}, that's {totl} in all!" },
+    { "id": 6, "kind": "send", "text": "Still there? Write .coffee to begin again." }
+  ],
+  "links": [
+    { "from": 1, "to": 2 },
+    { "from": 2, "port": 0, "to": 3 },
+    { "from": 2, "port": 1, "to": 3 },
+    { "from": 3, "port": 0, "to": 4 },
+    { "from": 3, "port": 2, "to": 6 },
+    { "from": 4, "to": 5 }
+  ]
+}
+  </script>
+</div>
+<div id="checked"></div>
+<noscript><p>Checking needs JavaScript.</p></noscript>

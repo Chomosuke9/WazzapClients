@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WazzapClients</title>
+<meta name="description" content="A light, native WhatsApp client for Windows and Linux with bots, slash commands and a privacy mode of its own.">
+<link rel="canonical" href="https://chomosuke9.github.io/WazzapClients/">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://chomosuke9.github.io/WazzapClients/">
+<meta property="og:title" content="WazzapClients">
+<meta property="og:description" content="A light WhatsApp client that can answer for you, for Windows and Linux.">
+<meta property="og:image" content="https://chomosuke9.github.io/WazzapClients/img/app-default-dark.webp">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="img/icon.png">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Roboto+Flex:opsz,wdth,wght@8..144,25..151,100..1000&amp;family=Anton&amp;family=Roboto+Mono:wght@400;500&amp;display=swap">
+<link rel="stylesheet" href="style.css">
+<script>try { const p = localStorage.getItem('palette'); if (/^(catppuccin|tokyonight|gruvbox|everforest|solarized|ayu)$/.test(p)) document.documentElement.dataset.pal = p } catch {}</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <a class="brand" href="#top"><img src="img/icon.png" alt="" width="32" height="32">WazzapClients</a>
+  <nav aria-label="Site">
+    <a href="#bots">Bots</a>
+    <a href="#features">Features</a>
+    <a href="#docs-start">Docs</a>
+    <a href="https://github.com/chomosuke9/wazzapclients">GitHub</a>
+    <a class="get" href="#install">Download</a>
+  </nav>
+</header>
+
+<main id="main">
+<div id="showcase">
+
+<section class="hero" id="top">
+  <div class="say">
+    <h1>A light WhatsApp client that can answer for you</h1>
+    <p>WazzapClients is an unofficial, native app for Windows and Linux, with no browser inside.</p>
+    <p>Draw a bot, run a group with slash commands, or blur every chat while you share your screen. WhatsApp's own app does none of that. <a href="#bots">See how bots work</a></p>
+    <p class="act">
+      <a class="btn" href="https://github.com/chomosuke9/wazzapclients/releases/latest/download/WazzapClients-Setup.exe">Download for Windows</a>
+      <a class="btn line" href="https://github.com/chomosuke9/wazzapclients/releases/latest/download/WazzapClients-linux-amd64.tar.gz">Download for Linux</a>
+    </p>
+    <fieldset id="pals">
+      <legend>The app comes with color palettes. Try one on this page:</legend>
+    </fieldset>
+  </div>
+  <div class="versus">
+    <div class="win">
+      <picture><source media="(prefers-color-scheme:dark)" srcset="img/app-default-dark.webp"><img id="shot-app" src="img/app-default-light.webp" width="1600" height="1000" alt="WazzapClients with a group chat open beside the chat list, every message in plain text"></picture>
+      <picture><source media="(prefers-color-scheme:dark)" srcset="img/web-dark.webp"><img id="shot-web" src="img/web-light.webp" width="1600" height="1000" alt="WhatsApp Web with the same chats and the same group open, in nearly the same places"></picture>
+      <div class="split" id="split" role="slider" tabindex="0" aria-label="How much of the picture is WazzapClients, the rest being WhatsApp Web" aria-valuemin="0" aria-valuemax="100" hidden><b>WazzapClients</b><b>WhatsApp Web</b><span><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M9 6l-6 6 6 6M15 6l6 6-6 6"/></svg></span></div>
+    </div>
+    <p>Drag the edge to compare. WhatsApp Web is a real screenshot, with made-up chats put in place of its own. <a href="#light">See what each takes to keep open</a></p>
+  </div>
+</section>
+
+{{with .Bench}}<section class="bench" id="light">
+  <h2>What it costs to keep open</h2>
+  <p class="lead">The developer's main account, for {{.Length}} each: WhatsApp Web and WazzapClients from the moment they were opened, and WazzapClients again from the moment its window was closed, when messages, notifications and bots go on in the background.</p>
+{{template "chart" .One}}
+  <p class="fine">Watched once each, while nobody was using them. WhatsApp Web was still working when the time was up, so it may take less once it's done. WazzapClients takes more after hours of use, and with more accounts.</p>
+  <div class="more">
+    <h3>With three accounts</h3>
+    <p>WazzapClients with three accounts connected at the same time:</p>
+    <ul>
+      <li><b>The main account</b></li>
+      <li><b>A spare account</b>, which isn't busy</li>
+      <li><b>A bot's account</b>, which is very busy</li>
+    </ul>
+    <p><b>Most of its performance settings were turned up all the way</b>: a 128 MB picture cache (32 by default), 64 MB for animated emojis (16), unlimited stickers playing (6), and Least CPU, which lets more memory pile up.</p>
+{{template "chart" .Three}}
+    <p class="fine">The climb near the end with the window open is from using the app. The accounts share one process, so there is no telling them apart. WhatsApp Web had one account, so it can't be compared with these.</p>
+  </div>
+  <details>
+    <summary>How it was measured</summary>
+    <ul>
+      <li>On {{.Date}}, on Linux {{.Kernel}} with an {{.CPU}}. The computer was in use for other things meanwhile, and short of free memory. Nothing was measured on Windows, and WhatsApp's own app for it wasn't either.</li>
+      <li>WhatsApp Web ran in the developer's own Chromium 160.0.8184.0, already logged in and in the only tab. The browser's one extension counts too, with 36 MB at the end and under a second of CPU time.</li>
+      <li>WazzapClients was the build that became v0.68.0, which fixes memory that grew over hours; {{.Length}} are too short to show that. With one account it was on the default performance settings.</li>
+      <li>Memory is what all of a program's processes hold for themselves, with their part of what they share and what was swapped out (PSS). Graphics memory isn't in it.</li>
+      <li>CPU time is what all of them used over the {{.Length}}, starting included when the window was open.</li>
+      <li>To measure it yourself: <a href="https://github.com/chomosuke9/wazzapclients/tree/main/website/bench"><code>website/bench</code></a>.</li>
+    </ul>
+  </details>
+</section>
+{{end}}
+<section class="facts" aria-label="In numbers">
+  <p><b>17 MB</b> is the whole Windows installer. No WebView, Electron or Chromium comes with it.</p>
+  <p><b>10 seconds</b> without a frame, and the app hands memory back to the system.</p>
+  <p><b>2 MB</b> or so for each extra account kept connected in the background while it's quiet, and about 10 more if its history is big.</p>
+  <p><b>0 servers</b> of ours. Messages live in a SQLite file on your computer.</p>
+</section>
+
+<section class="bots" id="bots">
+  <h2>Draw a bot, then talk to it</h2>
+  <p class="lead">Drag blocks onto the canvas, pull wires between them, and try the flow in the chat beside it before anyone else sees it. It needs no server: it runs on this computer while the app does, with the window closed too.</p>
+  <div class="flow" id="flow">
+    <noscript><img src="img/flow.webp" width="2000" height="1250" alt="The flow editor: a message block leads to buttons, which lead to a question and a price list. The chat on the right tries it."></noscript>
+    <!-- Drawn, and run in the chat beside it, by flowview.js. -->
+    <script type="application/json">
+{
+  "wazzapFlow": 1,
+  "name": "Order bot",
+  "about": "Takes an order and asks where to bring it. Try: menu",
+  "blocks": [
+    { "id": 1, "kind": "message", "x": 0, "y": 0, "lines": ["menu"] },
+    { "id": 2, "kind": "buttons", "x": 260, "y": 0, "text": "Hi {first}! Coffee?", "lines": ["Order", "Price list", "Are you open?"] },
+    { "id": 3, "kind": "ask", "x": 520, "y": 0, "text": "How many cups?", "save": "cups", "want": 1, "unit": 1 },
+    { "id": 4, "kind": "interactive", "x": 520, "y": 180, "unit": 1, "message": {
+      "Type": 3, "Body": "Small is $5, large is $8.", "Offer": { "Text": "Second cup half off", "Code": "TWOCUPS" },
+      "Buttons": [{ "Kind": 0, "Label": "Order" }] } },
+    { "id": 5, "kind": "hours", "x": 520, "y": 360, "clock": "08:00", "until": "17:00" },
+    { "id": 6, "kind": "ask", "x": 780, "y": 0, "text": "Where should we bring them?", "save": "place", "unit": 1 },
+    { "id": 7, "kind": "send", "x": 780, "y": 200, "text": "Still there? Write menu to start again." },
+    { "id": 8, "kind": "send", "x": 780, "y": 360, "text": "Yes, until 17:00 ☕" },
+    { "id": 9, "kind": "send", "x": 780, "y": 460, "text": "Not now. We open at 08:00." },
+    { "id": 10, "kind": "send", "x": 1040, "y": 0, "text": "Cups: {cups}\nTo: {place}\nOn its way! 🛵" }
+  ],
+  "links": [
+    { "from": 1, "to": 2 },
+    { "from": 2, "port": 0, "to": 3 },
+    { "from": 2, "port": 1, "to": 4 },
+    { "from": 2, "port": 2, "to": 5 },
+    { "from": 3, "port": 0, "to": 6 },
+    { "from": 3, "port": 1, "to": 7 },
+    { "from": 4, "port": 0, "to": 3 },
+    { "from": 4, "port": 1, "to": 7 },
+    { "from": 5, "port": 0, "to": 8 },
+    { "from": 5, "port": 1, "to": 9 },
+    { "from": 6, "port": 0, "to": 10 },
+    { "from": 6, "port": 1, "to": 7 }
+  ]
+}
+    </script>
+  </div>
+  <div class="ways">
+    <div><h3>Fill in a rule</h3><p>When a message contains your words, in the chats you choose, do this: reply, react, send a file or wait.</p><p><a href="#docs-bots-rules">Rules</a></p></div>
+    <div><h3>Draw a flow</h3><p>Buttons, lists, questions, polls, values and timers, each a block. Flows can be shared as files, and a few come ready to import.</p><p><a href="#docs-bots-flows">Flows</a></p></div>
+    <div><h3>Write JavaScript</h3>
+<pre><code>bot.command("ping", (ctx) => ctx.reply("pong"));</code></pre>
+    <p>Or bring a bot written for Baileys: most of its functions are here.</p><p><a href="#docs-bots-javascript-bots">JavaScript bots</a></p></div>
+  </div>
+  <p class="fine">Turn it on in Settings &gt; Extra features &gt; Bot builder. WhatsApp can restrict accounts that send many automatic messages. Keep bots to people who expect an answer.</p>
+</section>
+
+<section class="extras" id="features">
+  <div class="row">
+    <div class="words">
+      <h2>Type a slash, get things done</h2>
+      <p class="lead">Type / in the message box and pick one. The group commands work where you're an admin.</p>
+      <ul class="cmds">
+        <li><code>/calc</code> works out a sum, and picks up the amounts in the message you reply to</li>
+        <li><code>/sticker</code> turns a photo, video or GIF into a sticker, meme text included</li>
+        <li><code>/afk</code> answers for you until you're back</li>
+        <li><code>/snippet</code> sends a message you saved, with the name and date filled in</li>
+        <li><code>/raffle</code> draws winners from a group's members</li>
+        <li><code>/lockdown</code> lets only admins write, until you lift it</li>
+      </ul>
+      <p><a href="#docs-extras-slash-commands">Every command</a></p>
+    </div>
+    <div>
+      <img id="calc-still" src="img/calc.webp" loading="lazy" width="1200" height="772" alt="The /calc command splitting a bill of 38,000 three ways">
+      <div class="demo" id="demo" hidden>
+        <svg hidden><!-- Material Symbols, Apache-2.0 --><symbol id="i-calc" viewBox="0 -960 960 960"><path d="M315.2-317.2v63q0 10.84 7.11 17.92 7.12 7.08 18 7.08 10.65 0 17.77-7.08 7.12-7.08 7.12-17.92v-63h63q10.59 0 17.79-7.11 7.21-7.12 7.21-18 0-10.65-7.21-17.77-7.2-7.12-17.79-7.12h-63v-63q0-10.59-7.24-17.79-7.24-7.21-18-7.21t-17.76 7.21q-7 7.2-7 17.79v63h-63q-10.84 0-17.92 7.24-7.08 7.24-7.08 18t7.08 17.76q7.08 7 17.92 7h63Zm237.84 53h152q10.16 0 17.08-7.11 6.92-7.12 6.92-18 0-10.65-6.62-17.27-6.62-6.62-17.38-6.62h-153q-10.4 0-17.2 6.62-6.8 6.62-6.8 17.39 0 10.76 7.09 17.88 7.08 7.11 17.91 7.11Zm0-107h151q10.6 0 17.8-7.11 7.2-7.12 7.2-18 0-10.65-7.2-17.77-7.2-7.12-17.8-7.12h-151q-10.83 0-17.91 7.24-7.09 7.24-7.09 18t7.09 17.76q7.08 7 17.91 7ZM267.2-605h146q10.59 0 17.79-7.12 7.21-7.11 7.21-18 0-10.88-7.21-17.88-7.2-7-17.79-7h-146q-10.84 0-17.92 7.12-7.08 7.11-7.08 18 0 10.88 7.08 17.88 7.08 7 17.92 7Zm-85.05 490.98q-27.6 0-47.86-20.27-20.27-20.26-20.27-47.86v-595.7q0-27.7 20.27-48.03 20.26-20.34 47.86-20.34h595.7q27.7 0 48.03 20.34 20.34 20.33 20.34 48.03v595.7q0 27.6-20.34 47.86-20.33 20.27-48.03 20.27h-595.7Zm0-68.13h595.7v-595.7h-595.7v595.7Zm0-595.7v595.7-595.7Zm443.89 184.81 43 43q7.4 8 17.67 8 10.27 0 18.33-8 7.76-7.76 7.76-17.85 0-10.09-7.76-18.15l-43-43 43-43q7.76-7.4 7.76-17.67 0-10.27-7.76-18.33-8.06-7.76-18.33-7.76-10.27 0-17.67 7.76l-43 43-43-43q-7.63-7.76-17.93-7.76-10.31 0-18.07 7.76-8 8.06-8 18.33 0 10.27 8 17.67l43 43-43 43q-8 7.71-8 18.12 0 10.4 8 17.88 7.4 8 17.67 8 10.27 0 18.33-8l43-43Z"/></symbol><symbol id="i-sticker" viewBox="0 -960 960 960"><path d="M182.15-182.15h395.7v-165.94q0-14.42 9.82-24.24 9.82-9.82 24.24-9.82h165.94v-395.7h-595.7v595.7Zm0 68.13q-28.1 0-48.12-20.01-20.01-20.02-20.01-48.12v-595.7q0-28.2 20.01-48.28 20.02-20.09 48.12-20.09h595.7q28.2 0 48.28 20.09 20.09 20.08 20.09 48.28v390.22q0 14.14-5.72 26.96t-14.91 22.02L621.35-134.41q-9.25 9.21-21.98 14.8-12.72 5.59-26.76 5.59H182.15Zm257.13-303.83H333.35q-13.26 0-22.23-9.08t-8.97-22.5q0-13.32 9.04-22.19 9.04-8.86 22.4-8.86h105.69q13.26 0 22.23 9.01 8.97 9.02 8.97 22.34 0 13.33-8.97 22.3-8.97 8.98-22.23 8.98Zm187.37-162.63h-293.3q-13.26 0-22.23-9.08t-8.97-22.5q0-13.33 9.04-22.31 9.04-8.98 22.4-8.98h293.06q13.26 0 22.23 9.16t8.97 22.48q0 13.33-8.97 22.28-8.97 8.95-22.23 8.95Zm-444.5 398.33v-595.7 595.7Z"/></symbol><symbol id="i-afk" viewBox="0 -960 960 960"><path d="M484.11-76.41q-84.77 0-158.94-32.29-74.18-32.28-129.17-87.27-55-54.98-87.29-129.13-32.3-74.15-32.3-158.9 0-131.04 76.31-236.8 76.3-105.77 200.63-148.4 19.87-7.15 37.22 4.41 17.34 11.55 16.3 32.14-5.09 86.32 24.93 166.39 30.03 80.06 91.83 141.63 61.57 61.8 142.01 92.21 80.45 30.4 166.53 25.55 19.87-1.04 31.53 16.59 11.65 17.63 5.21 36.78-41.43 124.52-147.29 200.8-105.86 76.29-237.51 76.29Zm-.11-68.37q96.89 0 176.62-54.61t129.49-139.02q-88.57-8.96-170.37-42.58-81.81-33.62-144.35-95.9-62.78-62.04-95.9-143.23-33.12-81.18-42.32-168.75-84.17 48-138.28 127.99T144.78-484q0 141.54 98.84 240.38T484-144.78Zm-9.11-332.11Z"/></symbol><symbol id="i-snippet" viewBox="0 -960 960 960"><path d="M350.43-249.52H609.8q13.26 0 22.23-9.08t8.97-22.51q0-13.32-8.97-22.18t-22.23-8.86H350.2q-13.26 0-22.23 9.01T319-280.8q0 13.32 9.04 22.3t22.39 8.98Zm0-170H609.8q13.26 0 22.23-9.08t8.97-22.51q0-13.32-8.97-22.18t-22.23-8.86H350.2q-13.26 0-22.23 9.01T319-450.8q0 13.32 9.04 22.3t22.39 8.98ZM222.15-74.02q-27.6 0-47.86-20.27-20.27-20.26-20.27-47.86v-675.7q0-27.7 20.27-48.03 20.26-20.34 47.86-20.34h332.89q14.15 0 26.97 5.72 12.82 5.72 22.01 14.91l181.57 181.57q9.19 9.19 14.91 22.01 5.72 12.82 5.72 26.97v492.89q0 27.6-20.34 47.86-20.33 20.27-48.03 20.27h-515.7Zm326.7-591.89v-151.94h-326.7v675.7h515.7v-489.7H582.91q-14.42 0-24.24-9.82-9.82-9.82-9.82-24.24Zm-326.7-151.94v186-186 675.7-675.7Z"/></symbol><symbol id="i-raffle" viewBox="0 -960 960 960"><path d="M303.7-253.59q20.89 0 35.39-14.61 14.5-14.62 14.5-35.5 0-20.89-14.62-35.39t-35.5-14.5q-20.88 0-35.38 14.62-14.5 14.62-14.5 35.5 0 20.88 14.61 35.38 14.62 14.5 35.5 14.5Zm0-352.82q20.89 0 35.39-14.62t14.5-35.5q0-20.88-14.62-35.38-14.62-14.5-35.5-14.5-20.88 0-35.38 14.61-14.5 14.62-14.5 35.5 0 20.89 14.61 35.39 14.62 14.5 35.5 14.5ZM480.12-430q20.88 0 35.38-14.62 14.5-14.62 14.5-35.5 0-20.88-14.62-35.38-14.62-14.5-35.5-14.5-20.88 0-35.38 14.62-14.5 14.62-14.5 35.5 0 20.88 14.62 35.38 14.62 14.5 35.5 14.5Zm176.41 176.41q20.88 0 35.38-14.61 14.5-14.62 14.5-35.5 0-20.89-14.61-35.39-14.62-14.5-35.5-14.5-20.89 0-35.39 14.62t-14.5 35.5q0 20.88 14.62 35.38 14.62 14.5 35.5 14.5Zm0-352.82q20.88 0 35.38-14.62 14.5-14.62 14.5-35.5 0-20.88-14.61-35.38-14.62-14.5-35.5-14.5-20.89 0-35.39 14.61-14.5 14.62-14.5 35.5 0 20.89 14.62 35.39t35.5 14.5ZM182.15-114.02q-27.6 0-47.86-20.27-20.27-20.26-20.27-47.86v-595.7q0-27.7 20.27-48.03 20.26-20.34 47.86-20.34h595.7q27.7 0 48.03 20.34 20.34 20.33 20.34 48.03v595.7q0 27.6-20.34 47.86-20.33 20.27-48.03 20.27h-595.7Zm0-68.13h595.7v-595.7h-595.7v595.7Zm0-595.7v595.7-595.7Z"/></symbol><symbol id="i-lockdown" viewBox="0 -960 960 960"><path d="M222.15-74.5q-28.1 0-48.12-20.01-20.01-20.02-20.01-48.12v-429.7q0-28.2 20.01-48.28 20.02-20.09 48.12-20.09h65.22v-90.73q0-80.37 56.27-136.86 56.26-56.49 136.41-56.49t136.36 56.49q56.22 56.49 56.22 136.86v90.73h65.22q28.2 0 48.28 20.09 20.09 20.08 20.09 48.28v429.7q0 28.1-20.09 48.12-20.08 20.01-48.28 20.01h-515.7Zm0-68.13h515.7v-429.7h-515.7v429.7Zm258.02-137.85q31.83 0 54.33-22.03t22.5-52.97q0-30-22.67-54.5t-54.5-24.5q-31.83 0-54.33 24.5t-22.5 55q0 30.5 22.67 52.5t54.5 22ZM355.5-640.7h249v-90.68q0-52.39-36.15-88.71-36.15-36.32-88.18-36.32-52.02 0-88.34 36.32-36.33 36.32-36.33 88.71v90.68ZM222.15-142.63v-429.7 429.7Z"/></symbol><symbol id="i-back" viewBox="0 -960 960 960"><path d="m560.24-434.89 85.5 85.26q9.48 9.72 22.31 9.72 12.84 0 22.56-9.77 9.72-9.77 9.72-23.06 0-13.28-9.72-23L605.35-480l84.26-84.5q9.72-9.78 9.72-22.59 0-12.8-9.72-22.4-9.72-9.6-23.06-9.6-13.33 0-22.81 9.48l-83.5 84.5-85.5-85.5q-9.78-9.48-22.47-9.48-12.68 0-22.4 9.6-9.72 9.6-9.72 22.9 0 13.31 9.72 23.09l85.26 84.5-85.5 84.5q-9.72 9.78-9.6 22.47.12 12.68 9.89 22.4 9.77 9.72 23.06 9.72 13.28 0 23-9.72l84.26-84.26ZM352.15-154.02q-16.47 0-30.91-7.27-14.44-7.26-23.78-20.08L104.61-439.22q-13.68-17.83-13.68-40.62t13.68-40.94l191.85-257.85q9.34-12.93 23.78-20.26 14.44-7.33 30.91-7.33h467.7q28.45 0 48.41 19.96 19.96 19.96 19.96 48.41v515.7q0 28.35-19.96 48.24t-48.41 19.89h-466.7Zm-.24-67.89h467.18v-516.18H351.91L159.07-480l192.84 258.09ZM489.2-480Z"/></symbol><symbol id="i-copy" viewBox="0 -960 960 960"><path d="M306.22-198.09q-27.6 0-47.87-20.26-20.26-20.27-20.26-47.87v-555.69q0-27.7 20.26-48.04 20.27-20.33 47.87-20.33h435.69q27.7 0 48.04 20.33 20.33 20.34 20.33 48.04v555.69q0 27.6-20.33 47.87-20.34 20.26-48.04 20.26H306.22Zm0-68.13h435.69v-555.69H306.22v555.69ZM178.09-69.72q-27.7 0-48.04-20.33-20.33-20.34-20.33-48.04v-589.76q0-14.42 9.87-24.24 9.87-9.82 24.49-9.82t24.31 9.82q9.7 9.82 9.7 24.24v589.76h469.76q14.42 0 24.24 9.87 9.82 9.88 9.82 24.49 0 14.62-9.82 24.32-9.82 9.69-24.24 9.69H178.09Zm128.13-196.5v-555.69 555.69Z"/></symbol><symbol id="i-send" viewBox="0 -960 960 960"><path d="M162.24-174.89q-17.15 6.96-32.45-2.74-15.29-9.7-15.29-27.85v-194.5L424.63-480 114.5-562.02v-192.5q0-18.15 15.29-27.85 15.3-9.7 32.45-2.98l650.09 273.52q20.63 8.96 20.63 31.83 0 22.87-20.63 31.83L162.24-174.89Z"/></symbol><symbol id="i-close" viewBox="0 -960 960 960"><path d="M480-432.26 272.87-225.13q-10.2 10.2-23.87 10.2-13.67 0-23.87-10.2-10.2-10.2-10.2-23.87 0-13.67 10.2-23.87L432.26-480 225.13-687.13q-10.2-10.2-10.2-23.87 0-13.67 10.2-23.87 10.2-10.2 23.87-10.2 13.67 0 23.87 10.2L480-527.74l207.13-207.13q10.2-10.2 23.87-10.2 13.67 0 23.87 10.2 10.2 10.2 10.2 23.87 0 13.67-10.2 23.87L527.74-480l207.13 207.13q10.2 10.2 10.2 23.87 0 13.67-10.2 23.87-10.2 10.2-23.87 10.2-13.67 0-23.87-10.2L480-432.26Z"/></symbol><symbol id="i-term" viewBox="0 -960 960 960"><path d="M142.15-154.02q-27.6 0-47.86-20.27-20.27-20.26-20.27-47.86v-515.7q0-27.7 20.27-48.03 20.26-20.34 47.86-20.34h675.7q27.7 0 48.03 20.34 20.34 20.33 20.34 48.03v515.7q0 27.6-20.34 47.86-20.33 20.27-48.03 20.27h-675.7Zm0-68.13h675.7v-431.7h-675.7v431.7ZM361-438l-83-83q-9-9-8.5-21t9.5-21q9-9 21-9t21 9l100.89 100.89q10.2 10.28 10.2 24.15t-10.2 24.07L321-313q-9 9-21 9t-21-9q-9-9-9-21t9-21l82-83Zm159 150q-13 0-21.5-8.5T490-318q0-13 8.5-21.5T520-348h160q13 0 21.5 8.5T710-318q0 13-8.5 21.5T680-288H520Z"/></symbol><symbol id="i-reply" viewBox="0 -960 960 960"><path d="m245.33-489.93 135.06 135.06q9.96 10.2 9.58 23.87-.38 13.67-10.34 23.87-10.2 10.2-24.49 10.2t-24.25-10.2l-193-192.76Q127.7-510.09 127.7-524t10.19-24.11l194-193.76q10.2-10.2 24.37-10.2 14.17 0 24.37 10.2 9.96 10.2 9.96 24.37 0 14.17-9.96 24.13l-135.3 135.3h398.58q86.68 0 144.49 57.82 57.82 57.82 57.82 144.25v127.91q0 14.68-9.82 24.37-9.81 9.7-24.49 9.7-14.67 0-24.37-9.7-9.69-9.69-9.69-24.37V-356q0-58.57-37.69-96.25-37.68-37.68-96.25-37.68H245.33Z"/></symbol></svg>
+        <div class="who"><b>Product Team</b><span>Andre, Bima, Clara, Dewi, You</span></div>
+        <div class="talk" id="talk" role="log" aria-label="Messages" tabindex="0"></div>
+        <form class="box" id="box">
+          <div class="quoted" id="quoted" hidden></div>
+          <div class="field"><div class="echo" id="echo" aria-hidden="true"></div><textarea id="slash" rows="1" aria-label="Message" aria-autocomplete="list" aria-describedby="slash-help" placeholder="Type / for commands" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="send"></textarea></div>
+          <button class="send" id="send" aria-label="Send"><svg><use href="#i-send"/></svg></button>
+        </form>
+        <div class="sheet" id="sheet" hidden>
+          <div id="picks"><div class="head" id="head"></div><ul id="rows" role="listbox" aria-label="Commands"></ul></div>
+          <div class="pad" id="pad">
+            <div class="keys" id="keys" role="group" aria-label="Calculator"></div>
+            <div class="side">
+              <p class="sum" id="sum"></p>
+              <output class="ans" id="ans"></output>
+              <div class="chips" id="chips" role="group" aria-label="Numbers in the message"></div>
+              <div class="acts"><button type="button" id="copy"><svg><use href="#i-copy"/></svg><span aria-live="polite">Copy answer</span></button><button type="submit" form="box" class="go"><svg><use href="#i-send"/></svg>Send</button></div>
+            </div>
+          </div>
+        </div>
+        <input type="file" id="pic" accept="image/*" hidden>
+      </div>
+      <p class="fine" id="slash-help" hidden>Type here, it works. Nothing is sent, and a picture you give /sticker stays in your browser.</p>
+    </div>
+  </div>
+  <div class="row flip">
+    <div class="words">
+      <h2>Share your screen, not your chats</h2>
+      <p class="lead">Privacy mode turns names and messages into bars and blurs pictures until you point at them. Ctrl+Shift+P switches it.</p>
+      <p><button class="btn line" id="hide" type="button" hidden>Try it on this page</button></p>
+      <p>On Windows, the app can also stay out of screen recordings altogether.</p>
+    </div>
+    <div class="peek" id="peek">
+      <img src="img/privacy.webp" loading="lazy" width="1440" height="960" alt="The app with names and messages drawn as bars and pictures blurred">
+      <img src="img/privacy-off.webp" loading="lazy" width="1440" height="960" alt="">
+    </div>
+  </div>
+  <div class="row alone">
+    <div class="words">
+      <h2>Send buttons, lists and carousels</h2>
+      <p class="lead">The messages businesses send, from your own account. Before you send one, the builder says which WhatsApp apps will show it.</p>
+      <p><a href="#docs-interactive">Interactive messages</a></p>
+    </div>
+    <div>
+      <img id="ix-still" src="img/interactive.webp" loading="lazy" width="1500" height="1138" alt="The Interactive message builder: a menu with a list of drinks, its preview, and a check that every WhatsApp app shows it">
+      <svg hidden><!-- Material Symbols, Apache-2.0 --><symbol id="i-add" viewBox="0 -960 960 960"><path d="M445.93-445.93H228.09q-14.43 0-24.25-9.88-9.82-9.87-9.82-24.37 0-14.49 9.82-24.19 9.82-9.7 24.25-9.7h217.84v-217.84q0-14.4 9.88-24.35 9.87-9.96 24.37-9.96 14.49 0 24.19 9.96 9.7 9.95 9.7 24.35v217.84h217.84q14.4 0 24.35 9.88 9.96 9.87 9.96 24.37 0 14.49-9.96 24.19-9.95 9.7-24.35 9.7H514.07v217.84q0 14.43-9.88 24.25-9.87 9.82-24.37 9.82-14.49 0-24.19-9.82-9.7-9.82-9.7-24.25v-217.84Z"/></symbol><symbol id="i-emoji" viewBox="0 -960 960 960"><path d="M624.57-531.57q22.97 0 39.2-16.22Q680-564.02 680-587t-16.23-39.21q-16.23-16.22-39.2-16.22-22.98 0-39.09 16.14-16.11 16.14-16.11 39.21 0 23.06 16.1 39.29 16.1 16.22 39.1 16.22Zm-289.14 0q22.98 0 39.09-16.14 16.11-16.14 16.11-39.21 0-23.06-16.1-39.29-16.1-16.22-39.1-16.22-22.97 0-39.2 16.22Q280-609.98 280-587t16.23 39.21q16.23 16.22 39.2 16.22ZM480.01-74.02q-84.21 0-158.28-31.86-74.08-31.86-129.03-86.82-54.96-54.95-86.82-129.02-31.86-74.06-31.86-158.27 0-84.21 31.86-158.28 31.86-74.08 86.78-129.05 54.92-54.97 129-86.93 74.08-31.97 158.31-31.97t158.33 31.95q74.1 31.95 129.06 86.88 54.95 54.94 86.9 129.05 31.96 74.1 31.96 158.36 0 84.24-31.97 158.31-31.96 74.08-86.93 129-54.97 54.93-129.04 86.79-74.06 31.86-158.27 31.86ZM480-480Zm0 337.85q141.42 0 239.63-98.22 98.22-98.21 98.22-239.63 0-141.42-98.22-239.63-98.21-98.22-239.63-98.22-141.42 0-239.63 98.22-98.22 98.21-98.22 239.63 0 141.42 98.22 239.63 98.21 98.22 239.63 98.22ZM479.5-261q57.94 0 106.82-26.48 48.88-26.48 78.88-73.59 6-11.84-.93-22.96-6.92-11.12-20.76-11.12H316.4q-14.25 0-20.93 11-6.67 11-.43 22.84 29.76 47.13 78.62 73.72Q422.52-261 479.5-261Z"/></symbol><symbol id="i-down" viewBox="0 -960 960 960"><path d="M480-351.93q-6.72 0-12.67-2.48-5.96-2.48-11.44-7.96L258.13-560.13q-10.2-10.2-9.7-24.37.5-14.17 10.7-24.37 10.2-10.2 24.37-10.2 14.17 0 24.37 10.2L480-435.74l173.13-173.13q10.2-10.2 23.87-9.7 13.67.5 23.87 10.7 10.2 10.2 10.2 24.37 0 14.17-10.2 24.37L504.11-362.37q-5.48 5.48-11.44 7.96-5.95 2.48-12.67 2.48Z"/></symbol><symbol id="i-left" viewBox="0 -960 960 960"><path d="m411.74-481 174.13 174.13q10.2 10.2 9.7 23.87-.5 13.67-10.7 23.87-10.2 10.2-24.37 10.2-14.17 0-24.37-10.2L338.37-456.89q-5.48-5.48-7.96-11.44-2.48-5.95-2.48-12.67t2.48-12.67q2.48-5.96 7.96-11.44l198.76-198.76q10.2-10.2 24.37-10.2 14.17 0 24.37 10.2 10.2 10.2 10.2 24.37 0 14.17-10.2 24.37L411.74-481Z"/></symbol><symbol id="i-right" viewBox="0 -960 960 960"><path d="M524.26-481 350.13-655.13q-10.2-10.2-9.7-23.87.5-13.67 10.7-23.87 10.2-10.2 24.37-10.2 14.17 0 24.37 10.2l197.76 197.76q5.48 5.48 7.96 11.44 2.48 5.95 2.48 12.67t-2.48 12.67q-2.48 5.96-7.96 11.44L398.87-258.13q-10.2 10.2-23.87 9.7-13.67-.5-23.87-10.7-10.2-10.2-10.2-24.37 0-14.17 10.2-24.37L524.26-481Z"/></symbol><symbol id="i-delete" viewBox="0 -960 960 960"><path d="M259.09-114.02q-28.45 0-48.41-19.89-19.96-19.89-19.96-48.24v-565.94h-11q-14.43 0-24.25-9.87t-9.82-24.37q0-14.5 9.82-24.19 9.82-9.7 24.25-9.7h164.21q0-14.67 9.83-24.49 9.82-9.81 24.24-9.81h203.76q14.42 0 24.25 9.95 9.82 9.96 9.82 24.35h164.45q14.43 0 24.25 9.87t9.82 24.37q0 14.5-9.82 24.2-9.82 9.69-24.25 9.69h-11v565.94q0 28.35-19.96 48.24t-48.41 19.89H259.09Zm441.82-634.07H259.09v565.94h441.82v-565.94ZM396.1-266.24q13.66 0 22.76-9.25 9.1-9.26 9.1-22.66v-335.18q0-13.4-9.31-22.65-9.31-9.26-22.78-9.26-13.78 0-22.88 9.26-9.1 9.25-9.1 22.65v335.18q0 13.4 9.27 22.66 9.28 9.25 22.94 9.25Zm168.32 0q13.49 0 22.71-9.25 9.22-9.26 9.22-22.66v-335.18q0-13.4-9.37-22.65-9.37-9.26-22.93-9.26-13.57 0-22.79 9.26-9.22 9.25-9.22 22.65v335.18q0 13.4 9.44 22.66 9.44 9.25 22.94 9.25ZM259.09-748.09v565.94-565.94Z"/></symbol><symbol id="i-list" viewBox="0 -960 960 960"><path d="M412.5-193.93q-14.66 0-24.48-9.88-9.82-9.87-9.82-24.37 0-14.49 9.82-24.19 9.82-9.7 24.48-9.7h399.41q14.4 0 24.35 9.88 9.96 9.87 9.96 24.37 0 14.49-9.96 24.19-9.95 9.7-24.35 9.7H412.5Zm0-252q-14.66 0-24.48-9.88-9.82-9.87-9.82-24.37 0-14.49 9.82-24.19 9.82-9.7 24.48-9.7h399.41q14.4 0 24.35 9.88 9.96 9.87 9.96 24.37 0 14.49-9.96 24.19-9.95 9.7-24.35 9.7H412.5Zm0-253q-14.66 0-24.48-9.88-9.82-9.87-9.82-24.37 0-14.49 9.82-24.19 9.82-9.7 24.48-9.7h399.41q14.4 0 24.35 9.88 9.96 9.87 9.96 24.37 0 14.49-9.96 24.19-9.95 9.7-24.35 9.7H412.5ZM186.47-157.17q-29.59 0-50.64-20.14-21.05-20.15-21.05-50.25 0-29.87 20.64-50.57 20.63-20.7 50.67-20.7 30.03 0 50.07 21.12t20.04 50.78q0 28.83-20.49 49.29-20.48 20.47-49.24 20.47Zm0-252q-29.59 0-50.64-20.83-21.05-20.82-21.05-50.07 0-29.24 21.11-50t50.7-20.76q28.76 0 49.18 20.83 20.43 20.82 20.43 50.07 0 29.24-20.49 50-20.48 20.76-49.24 20.76Zm-1-253q-29.17 0-49.93-20.83-20.76-20.82-20.76-50.07 0-29.24 20.82-50 20.81-20.76 49.99-20.76 29.17 0 49.89 20.83 20.72 20.82 20.72 50.07 0 29.24-20.78 50t-49.95 20.76Z"/></symbol><symbol id="i-image" viewBox="0 -960 960 960"><path d="M182.15-114.02q-27.6 0-47.86-20.27-20.27-20.26-20.27-47.86v-595.7q0-27.7 20.27-48.03 20.26-20.34 47.86-20.34h595.7q27.7 0 48.03 20.34 20.34 20.33 20.34 48.03v595.7q0 27.6-20.34 47.86-20.33 20.27-48.03 20.27h-595.7Zm0-68.13h595.7v-595.7h-595.7v595.7Zm0 0v-595.7 595.7Zm84.57-92.7h427.56q10.06 0 14.73-9.1 4.66-9.11-1.05-18.25l-116.29-156q-5.55-6.71-13.71-6.83-8.16-.12-13.63 6.83L446-305.59 366.91-414.2q-5.79-6.95-13.95-6.83-8.16.12-13.63 6.83l-85.29 112q-6.71 9.14-2.05 18.25 4.67 9.1 14.73 9.1Z"/></symbol><symbol id="i-video" viewBox="0 -960 960 960"><path d="M142.15-154.02q-27.6 0-47.86-20.27-20.27-20.26-20.27-47.86v-515.7q0-27.7 20.27-48.03 20.26-20.34 47.86-20.34h515.7q27.7 0 48.03 20.34 20.34 20.33 20.34 48.03V-525l130.41-130.41q7.72-7.96 18.65-3.85 10.94 4.11 10.94 15.28v327.96q0 11.17-10.94 15.28-10.93 4.11-18.65-3.85L726.22-435v212.85q0 27.6-20.34 47.86-20.33 20.27-48.03 20.27h-515.7Zm0-68.13h515.7v-515.7h-515.7v515.7Zm0 0v-515.7 515.7Z"/></symbol><symbol id="i-doc" viewBox="0 -960 960 960"><path d="M350.43-249.52H609.8q13.26 0 22.23-9.08t8.97-22.51q0-13.32-8.97-22.18t-22.23-8.86H350.2q-13.26 0-22.23 9.01T319-280.8q0 13.32 9.04 22.3t22.39 8.98Zm0-170H609.8q13.26 0 22.23-9.08t8.97-22.51q0-13.32-8.97-22.18t-22.23-8.86H350.2q-13.26 0-22.23 9.01T319-450.8q0 13.32 9.04 22.3t22.39 8.98ZM222.15-74.02q-27.6 0-47.86-20.27-20.27-20.26-20.27-47.86v-675.7q0-27.7 20.27-48.03 20.26-20.34 47.86-20.34h332.89q14.15 0 26.97 5.72 12.82 5.72 22.01 14.91l181.57 181.57q9.19 9.19 14.91 22.01 5.72 12.82 5.72 26.97v492.89q0 27.6-20.34 47.86-20.33 20.27-48.03 20.27h-515.7Zm326.7-591.89v-151.94h-326.7v675.7h515.7v-489.7H582.91q-14.42 0-24.24-9.82-9.82-9.82-9.82-24.24Zm-326.7-151.94v186-186 675.7-675.7Z"/></symbol><symbol id="i-info" viewBox="0 -960 960 960"><path d="M483.13-277.37q13.92 0 23.21-9.38 9.29-9.38 9.29-23.25v-177.37q0-13.87-9.42-23.25-9.41-9.38-23.34-9.38-13.92 0-23.21 9.38-9.29 9.38-9.29 23.25V-310q0 13.87 9.42 23.25 9.41 9.38 23.34 9.38ZM480-590.41q15.55 0 26.07-10.23 10.52-10.24 10.52-25.36 0-16.24-10.52-26.92-10.51-10.67-26.05-10.67-15.81 0-26.21 10.67-10.4 10.68-10.4 26.8 0 15.27 10.52 25.49 10.52 10.22 26.07 10.22Zm.3 516.39q-84.2 0-158.04-31.88-73.84-31.88-129.16-87.2-55.32-55.32-87.2-129.2-31.88-73.88-31.88-158.17 0-84.28 31.88-158.2 31.88-73.91 87.16-128.74 55.28-54.84 129.18-86.82 73.9-31.99 158.21-31.99 84.3 0 158.25 31.97 73.94 31.97 128.75 86.77 54.82 54.8 86.79 128.88 31.98 74.08 31.98 158.33 0 84.24-31.99 158.07-31.98 73.84-86.82 128.95-54.83 55.1-128.87 87.17Q564.5-74.02 480.3-74.02Zm.2-68.13q140.54 0 238.95-98.75 98.4-98.76 98.4-239.6 0-140.54-98.22-238.95-98.21-98.4-239.75-98.4-140.16 0-238.95 98.22-98.78 98.21-98.78 239.75 0 140.16 98.75 238.95 98.76 98.78 239.6 98.78ZM480-480Z"/></symbol><symbol id="i-open" viewBox="0 -960 960 960"><path d="M182.15-114.02q-27.6 0-47.86-20.27-20.27-20.26-20.27-47.86v-595.7q0-27.7 20.27-48.03 20.26-20.34 47.86-20.34h242.78q14.43 0 24.25 10.01 9.82 10.02 9.82 24.49 0 14.48-9.82 24.18-9.82 9.69-24.25 9.69H182.15v595.7h595.7v-242.78q0-14.43 9.87-24.25t24.35-9.82q14.48 0 24.31 9.82 9.84 9.82 9.84 24.25v242.78q0 27.6-20.34 47.86-20.33 20.27-48.03 20.27h-595.7Zm595.7-615.33L411.37-362.63q-10.38 10.2-23.84 9.58-13.46-.62-23.66-10.82-10.2-10.2-10.2-23.75t10.2-23.75l366.48-366.48H553.07q-14.43 0-24.25-9.87T519-812.07q0-14.48 9.82-24.31 9.82-9.84 24.25-9.84h258.84q14.4 0 24.35 9.96 9.96 9.95 9.96 24.35v258.84q0 14.43-10.01 24.25-10.02 9.82-24.49 9.82-14.48 0-24.18-9.82-9.69-9.82-9.69-24.25v-176.28Z"/></symbol><symbol id="i-call" viewBox="0 -960 960 960"><path d="M795.48-114.02q-117.46 0-239.02-56.48-121.57-56.48-225.41-160.32-103.83-103.83-160.43-225.52-56.6-121.68-56.6-238.9 0-21.71 14.57-36.34 14.56-14.64 36.17-14.64h140q18.07 0 30.34 11.56 12.27 11.55 16.99 30.38l26.93 121.81q2.55 17.23-.67 30.76-3.22 13.54-13.36 23.2l-100.73 99.34q25.04 42.08 53.09 78.65 28.04 36.56 62.32 69.61 36.05 37.28 75.25 67.46 39.21 30.19 81.82 52.75l96.19-98.71q11.68-12.68 26.74-17.16 15.07-4.47 30.4-1.52l114.21 25.29q18.83 5.19 30.38 19.15 11.56 13.96 11.56 32.45v136.44q0 21.74-14.65 36.24-14.65 14.5-36.09 14.5ZM230.2-590.87l80.76-80.33-22.76-106.65H182.63q1.76 40.57 12.77 85.86t34.8 101.12Zm369.71 363.96q39.81 18.52 86.73 30.28 46.93 11.76 91.21 14v-106l-99.42-20.57-78.52 82.29ZM230.2-590.87Zm369.71 363.96Z"/></symbol><symbol id="i-place" viewBox="0 -960 960 960"><path d="M480-163.78q131.8-119.57 194.83-215.8 63.02-96.22 63.02-173.14 0-116.58-74.7-190.86-74.71-74.27-183.16-74.27t-183.14 74.27q-74.7 74.28-74.7 190.86 0 76.92 64.52 173.02Q351.2-283.59 480-163.78Zm-.31 68.8q-11.17 0-22.41-3.74t-19.67-11.98q-43.44-38.47-93.15-88.21-49.72-49.74-92.08-107.1-42.36-57.36-70.36-120.2-28-62.83-28-126.51 0-152.32 98.36-242.91 98.35-90.59 227.62-90.59t227.74 90.59q98.48 90.59 98.48 242.91 0 63.68-28.12 126.51-28.12 62.84-70.48 120.2t-92.08 107.1q-49.71 49.74-92.91 88.21-8.71 8.24-20.24 11.98-11.53 3.74-22.7 3.74ZM480-560Zm.09 71.67q29.87 0 50.84-20.94 20.98-20.95 20.98-50.82t-21.06-50.84q-21.07-20.98-50.94-20.98-29.87 0-50.73 21.06-20.85 21.07-20.85 50.94 0 29.87 20.94 50.73 20.95 20.85 50.82 20.85Z"/></symbol><symbol id="i-tag" viewBox="0 -960 960 960"><path d="M861.26-382.59 577.41-98.74q-13.5 13.44-30.38 20.15-16.88 6.72-34.03 6.72-17.15 0-34.03-6.72-16.88-6.71-30.38-20.15L98.22-449.11q-12.44-12.43-19.39-28.94-6.96-16.5-6.96-34.71v-284.61q0-37.44 26.66-64.1 26.66-26.66 64.1-26.66h284.61q18.08 0 35.03 7.22 16.95 7.21 29.38 19.89l349.61 350.13q13.67 13.67 20.01 30.59 6.34 16.91 6.34 34.04 0 17.12-6.34 33.68t-20.01 29.99ZM513-162.87l283.37-283.37L446-797.13H162.87v283.37L513-162.87ZM262.36-638.09q24.79 0 42.17-17.35 17.38-17.35 17.38-42.14t-17.35-42.17q-17.35-17.38-42.14-17.38t-42.17 17.35q-17.38 17.35-17.38 42.14t17.35 42.17q17.35 17.38 42.14 17.38ZM480-480Z"/></symbol><symbol id="i-ticks" viewBox="0 -960 960 960"><path d="M88.37-436.39q-10.2-10.2-9.82-24.37.38-14.17 10.58-24.37 10.2-10.2 24.37-10.2 14.17 0 24.37 10.2L294-328l12.55 12.55 12.56 12.56q9.96 9.96 10.07 23.63.12 13.67-9.83 23.63l-1 1q-10.44 10.43-24.23 10.31-13.79-.11-23.99-10.31L88.37-436.39ZM464-333.98l359.89-359.65q9.96-10.2 24.13-10.32 14.18-.12 24.61 10.08 10.2 10.2 10.2 24.49t-10.2 24.49L488.11-260.37q-10.2 10.2-24.11 10.2t-24.11-10.2l-182-182q-10.19-10.2-9.69-24.37.5-14.17 10.93-24.61 10.2-9.95 24.37-9.95 14.17 0 24.13 9.95L464-333.98Zm233.37-311.63-209.5 209.5q-10.2 10.2-23.87 9.7-13.67-.5-23.87-10.7-10.2-9.96-10.2-24.13 0-14.17 10.2-24.37l208.5-208.5q10.2-10.19 24.37-10.19 14.17 0 24.37 10.19 9.96 10.2 9.96 24.37 0 14.17-9.96 24.13Z"/></symbol><symbol id="i-play" viewBox="0 -960 960 960"><path d="M314.02-254.65v-456.7q0-15.91 10.21-25.11 10.22-9.19 23.75-9.19 4.53 0 9.16 1.12 4.62 1.12 9.31 3.58l359.29 229.6q7.84 5.48 11.87 12.44 4.04 6.95 4.04 15.91t-4.04 15.91q-4.03 6.96-11.87 12.44l-359.29 229.6q-4.69 2.46-9.32 3.46t-9.16 1q-13.56 0-23.75-9.02-10.2-9.02-10.2-25.04Z"/></symbol><symbol id="i-help" viewBox="0 -960 960 960"><path d="M483.55-247q16.45 0 28.17-11.75 11.71-11.74 11.71-28.34 0-16.61-11.74-28.17-11.75-11.57-28.32-11.57t-28.16 11.58q-11.6 11.57-11.6 28.33 0 16.49 11.66 28.2Q466.92-247 483.55-247ZM480.3-74.02q-84.2 0-158.04-31.88-73.84-31.88-129.16-87.2-55.32-55.32-87.2-129.2-31.88-73.88-31.88-158.17 0-84.28 31.88-158.2 31.88-73.91 87.16-128.74 55.28-54.84 129.18-86.82 73.9-31.99 158.21-31.99 84.3 0 158.25 31.97 73.94 31.97 128.75 86.77 54.82 54.8 86.79 128.88 31.98 74.08 31.98 158.33 0 84.24-31.99 158.07-31.98 73.84-86.82 128.95-54.83 55.1-128.87 87.17Q564.5-74.02 480.3-74.02Zm.2-68.13q140.54 0 238.95-98.75 98.4-98.76 98.4-239.6 0-140.54-98.22-238.95-98.21-98.4-239.75-98.4-140.16 0-238.95 98.22-98.78 98.21-98.78 239.75 0 140.16 98.75 238.95 98.76 98.78 239.6 98.78ZM480-480Zm2.3-176.17q28.77 0 50.7 17.76 21.93 17.77 21.93 45.11 0 25.37-15.05 44.29-15.05 18.91-34.03 35.1-23 19.24-40.12 42.79-17.12 23.55-17.12 52.69 0 11.6 8.9 18.52 8.9 6.91 20.77 6.91 12.72 0 21.19-8.48 8.48-8.48 11.44-20.95 3.24-20.29 15.63-36.7 12.39-16.41 29.17-29.7 24.53-19.97 40.29-47.24 15.76-27.27 15.76-58.53 0-50.68-37.26-84.78t-88.39-34.1q-36.45 0-69.76 15.36t-55.02 44.84q-7.24 10.48-6.64 22.69.61 12.21 10.32 19.7 12.14 8.24 25.2 5.12 13.07-3.12 21.7-14.6 12.27-16.95 30.78-26.37 18.51-9.43 39.61-9.43Z"/></symbol><symbol id="i-check" viewBox="0 -960 960 960"><path d="m378-338.22 359.89-359.65q10.49-10.2 24.64-10.2 14.14 0 24.34 10.25t10.2 24.44q0 14.2-10.2 24.49L402.11-264.37q-10.28 10.2-24.15 10.2t-24.07-10.2L172.37-445.89q-10.2-10.36-9.82-24.57.38-14.21 10.63-24.41t24.44-10.2q14.2 0 24.49 10.2L378-338.22Z"/></symbol><symbol id="i-no" viewBox="0 -960 960 960"><path d="m480-436.09 122.04 122.05q9.48 9.47 21.96 9.47t22.2-9.47q9.47-9.72 9.47-22.08 0-12.36-9.47-22.08L523.91-480 646.2-602.04q9.23-9.48 9.35-21.96.12-12.48-9.35-22.2-9.72-9.47-22.08-9.47-12.36 0-22.08 9.47L480-523.91 357.96-646.2q-9.48-9.23-21.84-9.35-12.36-.12-22.08 9.35-9.47 9.72-9.47 22.08 0 12.36 9.47 22.08L436.09-480 314.04-357.96q-9.47 9.48-9.47 21.84t9.47 22.08q9.72 9.47 22.08 9.47 12.36 0 22.08-9.47L480-436.09ZM182.15-114.02q-27.58 0-47.86-20.27-20.27-20.28-20.27-47.86v-595.7q0-27.58 20.27-47.98 20.28-20.39 47.86-20.39h595.7q27.58 0 47.98 20.39 20.39 20.4 20.39 47.98v595.7q0 27.58-20.39 47.86-20.4 20.27-47.98 20.27h-595.7Z"/></symbol><symbol id="i-up" viewBox="0 -960 960 960"><path transform="rotate(180 480 -480)" d="M480-351.93q-6.72 0-12.67-2.48-5.96-2.48-11.44-7.96L258.13-560.13q-10.2-10.2-9.7-24.37.5-14.17 10.7-24.37 10.2-10.2 24.37-10.2 14.17 0 24.37 10.2L480-435.74l173.13-173.13q10.2-10.2 23.87-9.7 13.67.5 23.87 10.7 10.2 10.2 10.2 24.37 0 14.17-10.2 24.37L504.11-362.37q-5.48 5.48-11.44 7.96-5.95 2.48-12.67 2.48Z"/></symbol></svg>
+      <div class="ix" id="ix" role="group" aria-label="The Interactive message builder" hidden></div>
+      <p class="fine" id="ix-help" hidden>This is the app's builder, working. Change the message and press its buttons. Nothing is sent, and the files you choose stay in your browser.</p>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="more">
+  <h2>Bend it to how you work</h2>
+  <div class="tiles">
+    <figure><img src="img/mentions.webp" loading="lazy" width="820" height="520" alt="Typing @t in a group offers two teams, each with its members" class="low-left"><figcaption><h3>Mention a whole team</h3><p>Name a set of people in a group and mention them at once, or every admin with <code>@admin</code>.</p></figcaption></figure>
+    <figure><img src="img/owncmd.webp" loading="lazy" width="820" height="520" alt="A command called /order, with a quantity and an item to fill in" class="low-left"><figcaption><h3>Commands of your own</h3><p>A template with blanks, or a script in JavaScript. <a href="#docs-commands">Write one</a></p></figcaption></figure>
+    <figure><img src="img/translate.webp" loading="lazy" width="1080" height="330" alt="Three messages, one translated into English and one being translated" class="topleft"><figcaption><h3>Translated on your computer</h3><p>With Firefox's models. Voice messages become text here too, in 38 languages.</p></figcaption></figure>
+  </div>
+  <dl class="also">
+    <div><dt>Several accounts at once</dt><dd>Each one kept connected, checked every few minutes, or left off until you open it.</dd></div>
+    <div><dt>Your own emoji and palettes</dt><dd>Flat, animated or 3D emoji, or a pack you bring. Catppuccin, Tokyo Night, Gruvbox and more for the colors.</dd></div>
+    <div><dt>Without a screen</dt><dd>Run it headless on a home server, and read and answer from an Amazfit watch. The watch app is still in development. <a href="#docs-start-smartwatch-access-and-headless-mode">How it runs</a></dd></div>
+    <div><dt>Ethically gray features</dt><dd>Keeping deleted messages, seeing what an edited one said, reading unseen. They show more than the sender meant to, so each has its own switch and a warning to read first. <a href="#docs-extras-ethically-gray-features">What they do</a></dd></div>
+  </dl>
+  <p class="fine">What WhatsApp itself doesn't offer is off until you turn it on in Settings &gt; Extra features.</p>
+</section>
+
+<section class="usual" id="limits">
+  <div>
+    <h2>The WhatsApp part</h2>
+    <p>Chats, groups, communities, channels, status, stickers, polls, voice messages and search are here, and laid out as you know them.</p>
+  </div>
+  <div>
+    <h3>What's missing</h3>
+    <ul>
+      <li>Calls: they show in the chat, but you can't make or take them.</li>
+      <li>View once media from official apps: WhatsApp sends it only to your phone.</li>
+      <li>Answering an event, and reporting to WhatsApp.</li>
+      <li>macOS: there is no package, and it isn't tested.</li>
+    </ul>
+    <p><a href="#docs-start-known-limitations">All known limitations</a></p>
+  </div>
+</section>
+
+<section class="install" id="install">
+  <h2>Install it</h2>
+  <p class="lead">Neither installer needs administrator rights. After that, the app updates itself.</p>
+  <div class="os">
+    <div>
+      <h3>Windows</h3>
+      <p><a class="btn" href="https://github.com/chomosuke9/wazzapclients/releases/latest/download/WazzapClients-Setup.exe">Installer, 17 MB</a></p>
+      <p><a href="https://github.com/chomosuke9/wazzapclients/releases/latest/download/WazzapClients-windows-amd64.exe">Portable .exe, 60 MB</a></p>
+    </div>
+    <div>
+      <h3>Linux</h3>
+      <p><a class="btn" href="https://github.com/chomosuke9/wazzapclients/releases/latest/download/WazzapClients-linux-amd64.tar.gz">Package, 22 MB</a></p>
+      <pre><code>tar xf WazzapClients-linux-amd64.tar.gz
+./WazzapClients/install.sh</code></pre>
+      <p><a href="https://github.com/chomosuke9/wazzapclients/releases/latest/download/WazzapClients-linux-amd64">Single executable, 60 MB</a></p>
+    </div>
+    <div>
+      <h3>Look around first</h3>
+      <p>Demo mode has made-up chats and no network. From a <a href="#docs-start-building-from-source">copy of the source</a>:</p>
+      <pre><code>go run ./cmd/wazzap -demo</code></pre>
+    </div>
+  </div>
+  <p class="risk"><b>Before you link your account:</b> this is an unofficial client. Using one may violate WhatsApp's Terms of Service and can get your account banned. Use it at your own risk.</p>
+</section>
+</div>
+
+<div id="docs">
+  <aside>
+    <label for="find">Search the docs</label>
+    <input id="find" type="search" autocomplete="off" placeholder="sticker, sendMessage">
+    <div id="found" role="status"></div>
+    <nav class="pages scroll" aria-label="Documentation">
+      {{range .Docs}}<div><a href="#{{.ID}}">{{.Title}}</a><ul>{{range .Sections}}<li><a href="#{{.ID}}">{{.Title}}</a></li>{{end}}</ul></div>
+      {{end}}
+    </nav>
+  </aside>
+  <div class="arts">
+  {{range .Docs}}<article id="{{.ID}}">
+{{.HTML}}</article>
+  {{end}}
+  </div>
+</div>
+</main>
+
+<footer>
+  <p>WazzapClients is not affiliated with, endorsed by or sponsored by WhatsApp LLC or Meta Platforms, Inc. "WhatsApp" is a trademark of WhatsApp LLC, used only to say what the app works with.</p>
+  <nav aria-label="Project">
+    <a href="https://github.com/chomosuke9/wazzapclients">Source</a>
+    <a href="https://github.com/chomosuke9/wazzapclients/releases">Releases</a>
+    <a href="https://github.com/chomosuke9/wazzapclients/issues">Issues</a>
+    <a href="https://github.com/chomosuke9/wazzapclients/blob/main/LICENSE">MPL-2.0</a>
+    <a href="https://github.com/chomosuke9/wazzapclients/blob/main/THIRD_PARTY_NOTICES.md">Third-party notices</a>
+  </nav>
+</footer>
+<div class="toast" id="toast" role="status"></div>
+<svg hidden><!-- Material Symbols, Apache-2.0; the fork is the app's own -->{{.FlowIcons}}<symbol id="i-f-if" viewBox="0 0 100 100"><path d="M13 50H36M36 50 56 26H86M73 13 86 26 73 39M36 50 56 74H86M73 61 86 74 73 87" fill="none" stroke="currentColor" stroke-width="8.8" stroke-linecap="round" stroke-linejoin="round"/></symbol></svg>
+<script src="calc.js"></script>
+<script src="slash.js"></script>
+<script src="interactive.js"></script>
+<script src="chat.js"></script>
+<script src="builder.js"></script>
+<script src="flow.js"></script>
+<script src="flowview.js"></script>
+<script src="site.js"></script>
+</body>
+</html>
+{{define "chart"}}    <div class="meter">
+      <div class="graph">
+        <div class="area" aria-hidden="true">
+          {{range .Ticks}}<i style="top:{{.Top}}%"><span>{{.MB}}{{if eq .MB "0"}} MB{{end}}</span></i>{{end}}
+          <svg viewBox="0 0 {{.Last}} {{.Top}}" preserveAspectRatio="none">{{range .Runs}}<path class="l-{{.ID}}" d="{{.Path}}"/>{{end}}</svg>
+          {{range .Runs}}<s class="l-{{.ID}}" style="top:{{.EndTop}}%"></s>{{if .Label}}<b style="top:{{.Label}}%">{{.Name}}</b>{{end}}{{end}}
+        </div>
+        <div class="when"><p><span>Start</span><span>{{.Length}}</span></p></div>
+      </div>
+      <table>
+        <thead><tr><th scope="col"><span class="aloud">What was measured</span></th>{{range .Runs}}<th scope="col"><i class="l-{{.ID}}"></i>{{.Name}} <span>{{.What}}</span></th>{{end}}</tr></thead>
+        <tbody>
+          <tr><th scope="row">Memory after {{.Length}}</th>{{range .Runs}}<td><b>{{.End}}</b> MB</td>{{end}}</tr>
+          <tr><th scope="row">Median meanwhile</th>{{range .Runs}}<td>{{.Median}} MB</td>{{end}}</tr>
+          <tr><th scope="row">At most</th>{{range .Runs}}<td>{{.High}} MB</td>{{end}}</tr>
+          <tr><th scope="row">Graphics memory, besides</th>{{range .Runs}}<td>{{.GPU}} MB</td>{{end}}</tr>
+          <tr><th scope="row">CPU time</th>{{range .Runs}}<td>{{.CPU}} s</td>{{end}}</tr>
+          <tr><th scope="row">Of one core</th>{{range .Runs}}<td>{{.Core}}%</td>{{end}}</tr>
+          <tr><th scope="row">Processes</th>{{range .Runs}}<td>{{.Procs}}</td>{{end}}</tr>
+        </tbody>
+      </table>
+    </div>{{end}}
