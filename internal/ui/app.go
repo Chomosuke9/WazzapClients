@@ -151,6 +151,7 @@ type UI struct {
 	players             players    // animated stickers on screen
 	fx                  stickerFX  // premium stickers' effects (stickerfx.go)
 	bars                map[*widget.List]*scrollbar
+	row                 shownRow // the list row being laid out
 
 	page         page
 	statusSeen   time.Time // when the Status page was last open

@@ -60,6 +60,26 @@ func (b *scrollbar) glide() {
 	}
 }
 
+// shownRow is where the row being laid out is in its list, for what is too
+// tall to draw whole.
+type shownRow struct {
+	on   bool // the rest is known
+	view int  // the list's height
+	edge int  // the row's top, from the list's, or its bottom with up
+	up   bool
+}
+
+// part is from where to where something height px tall, which is most of the
+// row, can show. It has a list's height to spare on either side, for what
+// else is in the row and for the list moving while it's laid out.
+func (r shownRow) part(height int) (top, bottom int) {
+	top = -r.edge
+	if r.up {
+		top = height - r.edge
+	}
+	return top - r.view, top + 2*r.view
+}
+
 // scrollList lays out a vertical list with WhatsApp's thin overlay scrollbar
 // and smooth wheel scrolling.
 func (u *UI) scrollList(gtx C, l *widget.List, n int, el layout.ListElement) D {
@@ -87,11 +107,40 @@ func (u *UI) barList(gtx C, l *widget.List, n int, el layout.ListElement) D {
 	}
 
 	b.resize(n)
+	// The rows are laid out from Position.First on, and when that leaves room
+	// above them, upwards from there.
+	was, first, start := u.row, l.Position.First, -l.Position.Offset
+	known := first <= n && !(l.ScrollToEnd && !l.Position.BeforeEnd)
+	room, above, below := gtx.Constraints.Max.Y, start, start
 	dims := l.List.Layout(gtx, n, func(gtx C, i int) D {
+		u.row = shownRow{on: known, view: room, edge: below, up: i < first}
+		if u.row.up {
+			u.row.edge = above
+		}
 		d := el(gtx, i)
 		b.note(i, d.Size.Y)
+		if i < first {
+			above -= d.Size.Y + l.Gap
+		} else {
+			below += d.Size.Y + l.Gap
+		}
 		return d
 	})
+	u.row = was
+	if known {
+		// The list may have moved since, as when its end came up: the rows
+		// drew what shows somewhere else then.
+		at := -l.Position.Offset
+		for i := l.Position.First; i < first; i++ {
+			at += int(b.h[i]) - 1 + l.Gap
+		}
+		for i := first; i < min(l.Position.First, n); i++ {
+			at -= int(b.h[i]) - 1 + l.Gap
+		}
+		if at < start-room || at > start+room {
+			gtx.Execute(op.InvalidateCmd{})
+		}
+	}
 
 	pos := l.Position
 	view := dims.Size.Y

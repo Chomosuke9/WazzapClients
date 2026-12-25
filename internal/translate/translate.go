@@ -449,6 +449,12 @@ func (e *Engine) closeIdle() {
 	e.work.Lock()
 	defer e.work.Unlock()
 	e.closeRuntime()
+	// The compiled translator stays in the cache's memory, about 34 MB of it.
+	// It's on disk too, and read back from there in under 50 ms.
+	if e.cache != nil {
+		e.cache.Close(context.Background())
+		e.cache = nil
+	}
 }
 
 // Loaded reports whether a translator is in memory.

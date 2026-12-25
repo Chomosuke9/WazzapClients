@@ -814,7 +814,12 @@ func (u *UI) botStepCard(gtx C, f *botForm, st *botStep, i int) D {
 // codeBox is what code is written on: a shade off the dialog.
 func codeBox(p *Palette) color.NRGBA { return mix(p.Dialog, p.Search, 0.6) }
 
+// codeEditor is a box of code, as tall as the code in a list's row: only the
+// lines that can show are drawn then. All of 30 KB of it took 100 ms a frame.
 func (u *UI) codeEditor(gtx C, ed *widget.Editor) D {
+	if ed.Shown = nil; u.row.on {
+		ed.Shown = u.row.part
+	}
 	e := u.editor(ed, "// JavaScript")
 	e.TextSize, e.Color, e.HintColor, e.Font.Typeface = 13, u.pal.Text, u.pal.TextSecondary, monoTypeface
 	return e.Layout(gtx)

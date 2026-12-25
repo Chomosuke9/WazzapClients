@@ -74,6 +74,21 @@ What `gio.patch` does (marked `WazzapClients patch`):
   at the pictures of earlier, busier frames, which stayed reachable until a
   frame drew as many: closing the emoji picker with its animated emojis left
   ~50 MB of their frames in the heap.
+- `text/lru.go`, `text/shaper.go`: the shaper's caches of laid out paragraphs
+  and of text outlines are bounded by bytes too (8 and 16 MB), not only by
+  1000 entries. An entry is as big as its text, and every key pressed in a
+  paragraph makes a new one of all of it: 1200 keys in a message of 12,000
+  characters kept over 900 MB until the window closed. What was used in the
+  last 250 ms stays whatever it takes, or it would be made again every frame.
+  `text/lru_test.go` checks it, and the app's `TestLongTextMemory`.
+- `gpu/gpu.go`: a path that is outside the viewport or the clips it's in gets
+  no vertices (`drawOps.hidden`); upstream built them for all of a long text,
+  most of it scrolled away. The room a busy frame took for vertices goes once
+  frames need less than a quarter of it (60 MB stayed before).
+  `gpu/hidden_test.go` checks both.
+- `widget/editor.go`, `widget/text.go`: `Editor.Shown` tells an editor as tall
+  as its text, in a list that scrolls, which part of it can show, and only
+  those lines are painted. The code editors use it (`codeEditor`).
 - Keyboard use (`internal/ui/keyboard.go`). `io/key`: `key.FocusTrap`, an
   `event.Op` tag that keeps Tab, Shift-Tab and the new `key.MoveFocusCmd`
   among the focusable handlers recorded after it (a menu or dialog), and

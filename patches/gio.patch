@@ -2784,7 +2784,7 @@ index 0945e7a..6ba224d 100644
  	r.freelist = r.freelist[:0]
  	for i, v := range r.cache {
 diff --git a/gpu/gpu.go b/gpu/gpu.go
-index bd8950f..494fa19 100644
+index bd8950f..67ed6eb 100644
 --- a/gpu/gpu.go
 +++ b/gpu/gpu.go
 @@ -66,6 +66,8 @@ type renderer struct {
@@ -2933,7 +2933,7 @@ index bd8950f..494fa19 100644
  		if !ok {
  			// The clip area is at most the entire screen. Hopefully no
  			// screen is larger than GL_MAX_TEXTURE_SIZE.
-@@ -888,6 +923,11 @@ func (r *renderer) drawLayers(layers []opacityLayer, ops []imageOp) {
+@@ -888,13 +923,25 @@ func (r *renderer) drawLayers(layers []opacityLayer, ops []imageOp) {
  
  func (d *drawOps) reset(viewport image.Point) {
  	d.viewport = viewport
@@ -2945,7 +2945,13 @@ index bd8950f..494fa19 100644
  	d.imageOps = d.imageOps[:0]
  	d.pathOps = d.pathOps[:0]
  	d.pathOpCache = d.pathOpCache[:0]
-@@ -895,6 +935,7 @@ func (d *drawOps) reset(viewport image.Point) {
++	// WazzapClients patch: a frame that built many paths left room for all
++	// their vertices here until the window closed (60 MB after 30 KB of code
++	// was on the screen). The frames after it build next to none.
++	if cap(d.vertCache) > maxVertCache && len(d.vertCache) < cap(d.vertCache)/4 {
++		d.vertCache = nil
++	}
+ 	d.vertCache = d.vertCache[:0]
  	d.transStack = d.transStack[:0]
  	d.layers = d.layers[:0]
  	d.opacityStack = d.opacityStack[:0]
@@ -2953,7 +2959,7 @@ index bd8950f..494fa19 100644
  }
  
  func (d *drawOps) collect(root *op.Ops, viewport image.Point) {
-@@ -906,6 +947,7 @@ func (d *drawOps) collect(root *op.Ops, viewport image.Point) {
+@@ -906,6 +953,7 @@ func (d *drawOps) collect(root *op.Ops, viewport image.Point) {
  		ops = &root.Internal
  	}
  	d.reader.Reset(ops)
@@ -2961,7 +2967,38 @@ index bd8950f..494fa19 100644
  	d.collectOps(&d.reader, viewf)
  }
  
-@@ -1015,6 +1057,12 @@ loop:
+@@ -950,6 +998,30 @@ func (d *drawOps) addClipPath(state *drawState, aux []byte, auxKey opKey, bounds
+ 	state.cpath = npath
+ }
+ 
++// maxVertCache is how much room for vertices is kept whatever was used of
++// it (WazzapClients patch).
++const maxVertCache = 1 << 20
++
++// hidden reports whether a path within bounds, before the transform, is
++// outside everything that shows: the viewport and the clips it's in
++// (WazzapClients patch). Upstream built the vertices of every path of a
++// frame, those of long texts scrolled out of view too.
++func (d *drawOps) hidden(state *drawState, bounds f32.Rectangle, tr f32.Affine2D, off f32.Point, viewport f32.Rectangle) bool {
++	if state.cpath != nil {
++		viewport = state.cpath.intersect.Intersect(viewport)
++	}
++	if viewport.Empty() {
++		return true
++	}
++	// A pixel more on every side, before and after the transform: a stroke's
++	// width is rounded in its bounds, and edges are smooth.
++	bounds.Min, bounds.Max = bounds.Min.Sub(f32.Pt(1, 1)), bounds.Max.Add(f32.Pt(1, 1))
++	a, b := tr.Transform(bounds.Min), tr.Transform(bounds.Max)
++	c, e := tr.Transform(f32.Pt(bounds.Max.X, bounds.Min.Y)), tr.Transform(f32.Pt(bounds.Min.X, bounds.Max.Y))
++	return max(a.X, b.X, c.X, e.X)+off.X+1 < viewport.Min.X || min(a.X, b.X, c.X, e.X)+off.X-1 > viewport.Max.X ||
++		max(a.Y, b.Y, c.Y, e.Y)+off.Y+1 < viewport.Min.Y || min(a.Y, b.Y, c.Y, e.Y)+off.Y-1 > viewport.Max.Y
++}
++
+ func (d *drawOps) save(id int, state f32.Affine2D) {
+ 	if extra := id - len(d.states) + 1; extra > 0 {
+ 		for range extra {
+@@ -1015,6 +1087,12 @@ loop:
  			d.layers[idx].opEnd = len(d.imageOps)
  			d.opacityStack = d.opacityStack[:n-1]
  
@@ -2974,7 +3011,23 @@ index bd8950f..494fa19 100644
  		case ops.TypeStroke:
  			quads.key.strokeWidth = decodeStrokeOp(encOp.Data)
  
-@@ -1062,9 +1110,11 @@ loop:
+@@ -1037,7 +1115,14 @@ loop:
+ 				// cache key such that it will be equal only if the transform is the
+ 				// same also. Use cached data if we have it.
+ 				quads.key = quads.key.SetTransform(trans)
+-				if v, ok := d.pathCache.get(quads.key); ok {
++				if v, ok := d.pathCache.get(quads.key); !ok && d.hidden(&state, bounds, trans, off, viewport) {
++					// WazzapClients patch: nothing drawn in it shows, so it
++					// needs no vertices. An empty clip stands for it.
++					d.addClipPath(&state, nil, opKey{}, f32.Rectangle{}, off)
++					state.cpath.rect = false // as with its outline: see rasterBegin
++					quads = quadsOp{}
++					continue
++				} else if ok {
+ 					// Since the GPU data exists in the cache aux will not be used.
+ 					// Why is this not used for the offset shapes?
+ 					bounds = v.bounds
+@@ -1062,9 +1147,11 @@ loop:
  			state.cpath = state.cpath.parent
  
  		case ops.TypeColor:
@@ -2986,7 +3039,7 @@ index bd8950f..494fa19 100644
  			state.matType = materialLinearGradient
  			op := decodeLinearGradientOp(encOp.Data)
  			state.stop1 = op.stop1
-@@ -1072,9 +1122,11 @@ loop:
+@@ -1072,9 +1159,11 @@ loop:
  			state.color1 = op.color1
  			state.color2 = op.color2
  		case ops.TypeImage:
@@ -2998,7 +3051,7 @@ index bd8950f..494fa19 100644
  			// Transform (if needed) the painting rectangle and if so generate a clip path,
  			// for those cases also compute a partialTrans that maps texture coordinates between
  			// the new bounding rectangle and the transformed original paint rectangle.
-@@ -1108,9 +1160,11 @@ loop:
+@@ -1108,9 +1197,11 @@ loop:
  			mat := state.materialFor(bnd, off, partialTrans, bounds)
  
  			rect := state.cpath == nil || state.cpath.rect
@@ -3011,7 +3064,7 @@ index bd8950f..494fa19 100644
  				d.imageOps = d.imageOps[:0]
  				d.clearColor = mat.color.Opaque()
  				d.clear = true
-@@ -1205,7 +1259,7 @@ func (r *renderer) uploadImages(cache *textureCache, ops []imageOp) {
+@@ -1205,7 +1296,7 @@ func (r *renderer) uploadImages(cache *textureCache, ops []imageOp) {
  	for i := range ops {
  		img := &ops[i]
  		m := img.material
@@ -3295,6 +3348,127 @@ index 0000000..a2be073
 +		// outside it below.
 +		wantColor(t, img, 230, 123, color.NRGBA{G: 0xff, A: 0xff})
 +		wantColor(t, img, 222, 197, color.NRGBA{})
++	}
++}
+diff --git a/gpu/hidden_test.go b/gpu/hidden_test.go
+new file mode 100644
+index 0000000..4e9a6dc
+--- /dev/null
++++ b/gpu/hidden_test.go
+@@ -0,0 +1,115 @@
++// SPDX-License-Identifier: Unlicense OR MIT
++
++package gpu
++
++// WazzapClients patch: paths that don't show need no vertices.
++
++import (
++	"image"
++	"image/color"
++	"math"
++	"testing"
++
++	"gioui.org/f32"
++	"gioui.org/op"
++	"gioui.org/op/clip"
++	"gioui.org/op/paint"
++)
++
++// circle draws a circle 20 px wide around the origin.
++func circle(o *op.Ops) {
++	paint.FillShape(o, color.NRGBA{R: 0xff, A: 0xff}, clip.Ellipse(image.Rect(-10, -10, 10, 10)).Op(o))
++}
++
++func TestHiddenPaths(t *testing.T) {
++	size := image.Pt(100, 100)
++	for _, c := range []struct {
++		name  string
++		draw  func(o *op.Ops)
++		paths int // that show
++	}{
++		{"inside", func(o *op.Ops) { defer op.Offset(image.Pt(50, 50)).Push(o).Pop(); circle(o) }, 1},
++		{"at the edge", func(o *op.Ops) { defer op.Offset(image.Pt(50, 109)).Push(o).Pop(); circle(o) }, 1},
++		{"below", func(o *op.Ops) { defer op.Offset(image.Pt(50, 200)).Push(o).Pop(); circle(o) }, 0},
++		{"left", func(o *op.Ops) { defer op.Offset(image.Pt(-50, 50)).Push(o).Pop(); circle(o) }, 0},
++		{"outside its clip", func(o *op.Ops) {
++			defer clip.Rect(image.Rect(0, 0, 30, 30)).Push(o).Pop()
++			defer op.Offset(image.Pt(60, 60)).Push(o).Pop()
++			circle(o)
++		}, 0},
++		{"in an empty clip", func(o *op.Ops) {
++			defer clip.Rect(image.Rect(200, 0, 300, 30)).Push(o).Pop()
++			defer op.Offset(image.Pt(60, 60)).Push(o).Pop()
++			circle(o)
++		}, 0},
++		{"turned into view", func(o *op.Ops) {
++			// A quarter turn takes (50, -50) to (50, 50).
++			defer op.Affine(f32.AffineId().Rotate(f32.Point{}, math.Pi/2)).Push(o).Pop()
++			defer op.Offset(image.Pt(50, -50)).Push(o).Pop()
++			circle(o)
++		}, 1},
++		{"scaled into view", func(o *op.Ops) {
++			defer op.Affine(f32.AffineId().Scale(f32.Point{}, f32.Pt(0.1, 0.1))).Push(o).Pop()
++			defer op.Offset(image.Pt(500, 500)).Push(o).Pop()
++			circle(o)
++		}, 1},
++		{"one hidden before one that shows", func(o *op.Ops) {
++			for _, y := range []int{500, 50} {
++				st := op.Offset(image.Pt(50, y)).Push(o)
++				circle(o)
++				st.Pop()
++			}
++		}, 1},
++	} {
++		var o op.Ops
++		c.draw(&o)
++		d := drawOps{pathCache: newOpCache()}
++		d.reset(size)
++		d.collect(&o, size)
++		// Turned or scaled, what's painted is a path of its own.
++		paths := 0
++		for _, p := range d.pathOps {
++			if p.pathKey.outline {
++				paths++
++			}
++		}
++		if paths != c.paths {
++			t.Errorf("%s: %d paths have vertices, want %d", c.name, paths, c.paths)
++		}
++		if n := len(d.imageOps); n != c.paths {
++			t.Errorf("%s: %d draws, want %d", c.name, n, c.paths)
++		}
++		if (len(d.vertCache) > 0) != (c.paths > 0) {
++			t.Errorf("%s: %d bytes of vertices", c.name, len(d.vertCache))
++		}
++	}
++}
++
++// TestVertCache checks that the room a busy frame took for its vertices goes
++// after it, and stays while it's used.
++func TestVertCache(t *testing.T) {
++	size := image.Pt(1000, 1000)
++	d := drawOps{pathCache: newOpCache()}
++	frame := func(circles int) int {
++		var o op.Ops
++		for i := range circles {
++			st := op.Offset(image.Pt(i%1000, i/1000)).Push(&o)
++			circle(&o)
++			st.Pop()
++		}
++		d.reset(size)
++		d.collect(&o, size)
++		return cap(d.vertCache)
++	}
++	busy := frame(5000)
++	if busy <= maxVertCache {
++		t.Fatalf("%d bytes aren't busy enough", busy)
++	}
++	if n := frame(5000); n != busy {
++		t.Errorf("%d bytes after another busy frame, not %d", n, busy)
++	}
++	frame(1)
++	if n := frame(1); n > maxVertCache {
++		t.Errorf("%d bytes stay after quiet frames", n)
 +	}
 +}
 diff --git a/gpu/internal/opengl/opengl.go b/gpu/internal/opengl/opengl.go
@@ -4236,10 +4410,20 @@ index ac152ff..bdcce6b 100644
 +	return dist
 +}
 diff --git a/internal/ops/ops.go b/internal/ops/ops.go
-index 182b753..7f2f710 100644
+index 182b753..bdfc3e9 100644
 --- a/internal/ops/ops.go
 +++ b/internal/ops/ops.go
-@@ -77,6 +77,10 @@ const (
+@@ -40,6 +40,9 @@ type Ops struct {
+ 	stacks     [_StackKind]stack
+ }
+ 
++// Size is how many bytes o's operations take (WazzapClients patch).
++func (o *Ops) Size() int { return cap(o.data) }
++
+ type OpType byte
+ 
+ type Shape byte
+@@ -77,6 +80,10 @@ const (
  	TypeSemanticSelected
  	TypeSemanticEnabled
  	TypeActionInput
@@ -4250,7 +4434,7 @@ index 182b753..7f2f710 100644
  )
  
  type StackID struct {
-@@ -153,6 +157,8 @@ const (
+@@ -153,6 +160,8 @@ const (
  	TypeSemanticSelectedLen = 2
  	TypeSemanticEnabledLen  = 2
  	TypeActionInputLen      = 1 + 1
@@ -4259,7 +4443,7 @@ index 182b753..7f2f710 100644
  )
  
  func (op *ClipOp) Decode(data []byte) {
-@@ -426,6 +432,8 @@ var opProps = [0x100]opProp{
+@@ -426,6 +435,8 @@ var opProps = [0x100]opProp{
  	TypeSemanticSelected: {Size: TypeSemanticSelectedLen, NumRefs: 0},
  	TypeSemanticEnabled:  {Size: TypeSemanticEnabledLen, NumRefs: 0},
  	TypeActionInput:      {Size: TypeActionInputLen, NumRefs: 0},
@@ -4268,7 +4452,7 @@ index 182b753..7f2f710 100644
  }
  
  func (t OpType) props() (size, numRefs uint32) {
-@@ -495,3 +503,38 @@ func (t OpType) String() string {
+@@ -495,3 +506,38 @@ func (t OpType) String() string {
  		panic("unknown OpType")
  	}
  }
@@ -4738,8 +4922,219 @@ index e8fe5ac..33f0ca7 100644
  			Y: -fixedToFloat(g.Offset.Y),
  		}
  		builder.Move(pos.Sub(lastPos))
+diff --git a/text/lru.go b/text/lru.go
+index 556a79f..70172af 100644
+--- a/text/lru.go
++++ b/text/lru.go
+@@ -5,6 +5,8 @@ package text
+ import (
+ 	"image"
+ 	"sync/atomic"
++	"time"
++	"unsafe"
+ 
+ 	giofont "gioui.org/font"
+ 	"gioui.org/io/system"
+@@ -19,17 +21,47 @@ type entry[K comparable, V any] struct {
+ 	next, prev *entry[K, V]
+ 	key        K
+ 	v          V
++	// size is about how many bytes v takes, and used when it was last asked
++	// for (WazzapClients patch: see lru.bytes).
++	size int
++	used time.Duration
+ }
+ 
+ // lru is a generic least-recently-used cache.
+ type lru[K comparable, V any] struct {
+ 	m          map[K]*entry[K, V]
+ 	head, tail *entry[K, V]
++	// bytes adds up the entries' sizes (WazzapClients patch). Upstream
++	// bounds the cache by its entries alone, and an entry is as big as its
++	// text: typing in a paragraph of 12,000 characters kept a layout of all
++	// of it for each of the last 1000 keys pressed, over 900 MB.
++	bytes int
+ }
+ 
++const (
++	// maxLayoutBytes and maxPathBytes are how much the layouts and the
++	// outlines of text may take before the ones used longest ago go. A
++	// screen full of small text needs about 1 MB and 10 MB.
++	maxLayoutBytes = 8 << 20
++	maxPathBytes   = 16 << 20
++	// inUse is how long ago an entry was used at most to stay whatever it
++	// takes: what every frame draws would be made again every frame if it
++	// went.
++	inUse = 250 * time.Millisecond
++)
++
++var (
++	lruStart = time.Now()
++	// lruNow is a variable for tests.
++	lruNow = func() time.Duration { return time.Since(lruStart) }
++)
++
+ // Get fetches the value associated with the given key, if any.
+ func (l *lru[K, V]) Get(k K) (V, bool) {
+ 	if lt, ok := l.m[k]; ok {
++		if lt.size > 0 {
++			lt.used = lruNow()
++		}
+ 		l.remove(lt)
+ 		l.insert(lt)
+ 		return lt.v, true
+@@ -40,7 +72,11 @@ func (l *lru[K, V]) Get(k K) (V, bool) {
+ 
+ // Put inserts the given value with the given key, evicting old
+ // cache entries if necessary.
+-func (l *lru[K, V]) Put(k K, v V) {
++func (l *lru[K, V]) Put(k K, v V) { l.put(k, v, 0, 0) }
++
++// put is Put for a value that takes size bytes, in a cache that may hold
++// about limit of them (WazzapClients patch).
++func (l *lru[K, V]) put(k K, v V, size, limit int) {
+ 	if l.m == nil {
+ 		l.m = make(map[K]*entry[K, V])
+ 		l.head = new(entry[K, V])
+@@ -48,16 +84,35 @@ func (l *lru[K, V]) Put(k K, v V) {
+ 		l.head.prev = l.tail
+ 		l.tail.next = l.head
+ 	}
+-	val := &entry[K, V]{key: k, v: v}
++	val := &entry[K, V]{key: k, v: v, size: size}
++	if size > 0 {
++		val.used = lruNow()
++	}
++	if old, ok := l.m[k]; ok {
++		l.drop(old)
++	}
+ 	l.m[k] = val
+ 	l.insert(val)
++	l.bytes += size
+ 	if len(l.m) > maxSize {
++		l.drop(l.tail.next)
++	}
++	for l.bytes > limit && len(l.m) > 1 {
+ 		oldest := l.tail.next
+-		l.remove(oldest)
+-		delete(l.m, oldest.key)
++		if val.used-oldest.used < inUse {
++			break
++		}
++		l.drop(oldest)
+ 	}
+ }
+ 
++// drop takes e out of the cache.
++func (l *lru[K, V]) drop(e *entry[K, V]) {
++	l.remove(e)
++	delete(l.m, e.key)
++	l.bytes -= e.size
++}
++
+ // remove cuts e out of the lru linked list.
+ func (l *lru[K, V]) remove(e *entry[K, V]) {
+ 	e.next.prev = e.prev
+@@ -123,7 +178,10 @@ func (c *glyphLRU[V]) Get(key uint64, gs []Glyph) (V, bool) {
+ 	return v, false
+ }
+ 
+-func (c *glyphLRU[V]) Put(key uint64, glyphs []Glyph, v V) {
++func (c *glyphLRU[V]) Put(key uint64, glyphs []Glyph, v V) { c.put(key, glyphs, v, 0, 0) }
++
++// put is Put for a value that takes size bytes: see lru.put.
++func (c *glyphLRU[V]) put(key uint64, glyphs []Glyph, v V, size, limit int) {
+ 	gids := make([]glyphInfo, len(glyphs))
+ 	firstX := fixed.I(0)
+ 	for i, glyph := range glyphs {
+@@ -137,7 +195,20 @@ func (c *glyphLRU[V]) Put(key uint64, glyphs []Glyph, v V) {
+ 		glyphs: gids,
+ 		v:      v,
+ 	}
+-	c.cache.Put(key, val)
++	c.cache.put(key, val, size, limit)
++}
++
++// size is about how many bytes d takes (WazzapClients patch).
++func (d document) size() int {
++	n := cap(d.lines) * int(unsafe.Sizeof(line{}))
++	for i := range d.lines {
++		l := &d.lines[i]
++		n += cap(l.runs)*int(unsafe.Sizeof(runLayout{})) + cap(l.visualOrder)*int(unsafe.Sizeof(int(0)))
++		for j := range l.runs {
++			n += cap(l.runs[j].Glyphs) * int(unsafe.Sizeof(glyph{}))
++		}
++	}
++	return n
+ }
+ 
+ type pathCache = glyphLRU[clip.PathSpec]
+diff --git a/text/lru_test.go b/text/lru_test.go
+index 809b56e..cb7d3a5 100644
+--- a/text/lru_test.go
++++ b/text/lru_test.go
+@@ -5,6 +5,7 @@ package text
+ import (
+ 	"strconv"
+ 	"testing"
++	"time"
+ 
+ 	"gioui.org/op/clip"
+ )
+@@ -53,3 +54,51 @@ func testLRU(t *testing.T, put func(i int), get func(i int) bool) {
+ 		t.Fatalf("key %d was not evicted", i)
+ 	}
+ }
++
++// TestLRUBytes checks that big entries go once they take more than the
++// limit, whatever their number, but not those in use (WazzapClients patch).
++func TestLRUBytes(t *testing.T) {
++	defer func(f func() time.Duration) { lruNow = f }(lruNow)
++	var now time.Duration
++	lruNow = func() time.Duration { return now }
++	var c lru[int, string]
++	has := func(k int) bool { _, ok := c.m[k]; return ok }
++	for i := range 100 {
++		now += time.Second
++		c.put(i, "", 100, 1000)
++	}
++	if len(c.m) != 10 || c.bytes != 1000 || !has(90) || has(89) {
++		t.Fatalf("%d entries of %d bytes stay", len(c.m), c.bytes)
++	}
++	// One that's asked for outlives those that aren't.
++	for i := range 20 {
++		now += time.Second
++		c.put(100+i, "", 100, 1000)
++		if _, ok := c.Get(99); !ok {
++			t.Fatal("one in use went")
++		}
++	}
++	// Put again, it counts once.
++	for range 5 {
++		c.put(119, "", 100, 1000)
++	}
++	if len(c.m) != 10 || c.bytes != 1000 {
++		t.Errorf("%d entries of %d bytes after putting one again", len(c.m), c.bytes)
++	}
++	// All of a frame stays, however big: it's asked for again in the next.
++	now += time.Second
++	for i := range 50 {
++		c.put(200+i, "", 100, 1000)
++	}
++	for i := range 50 {
++		if !has(200 + i) {
++			t.Fatalf("%d went while in use", i)
++		}
++	}
++	// And goes after it.
++	now += time.Second
++	c.put(300, "", 5000, 1000)
++	if len(c.m) != 1 || c.bytes != 5000 {
++		t.Errorf("%d entries of %d bytes beside one over the limit", len(c.m), c.bytes)
++	}
++}
 diff --git a/text/shaper.go b/text/shaper.go
-index e156c10..1a4651f 100644
+index e156c10..6cbb872 100644
 --- a/text/shaper.go
 +++ b/text/shaper.go
 @@ -15,6 +15,7 @@ import (
@@ -4829,6 +5224,24 @@ index e156c10..1a4651f 100644
  // layoutParagraph shapes and wraps a paragraph using the provided parameters.
  func (l *Shaper) layoutParagraph(params Parameters, asStr string) document {
  	// Alignment is not part of the cache key because changing it does not impact shaping.
+@@ -456,7 +500,7 @@ func (l *Shaper) layoutParagraph(params Parameters, asStr string) document {
+ 		return l
+ 	}
+ 	lines := l.shaper.LayoutRunes(params, []rune(asStr))
+-	l.layoutCache.Put(lk, lines)
++	l.layoutCache.put(lk, lines, lines.size()+len(asStr), maxLayoutBytes) // WazzapClients patch: see lru.bytes
+ 	return lines
+ }
+ 
+@@ -642,7 +686,7 @@ func (l *Shaper) Shape(gs []Glyph) clip.PathSpec {
+ 	}
+ 	pathOps := new(op.Ops)
+ 	shape = l.shaper.Shape(pathOps, gs)
+-	l.pathCache.Put(key, gs, shape)
++	l.pathCache.put(key, gs, shape, pathOps.Internal.Size(), maxPathBytes) // WazzapClients patch: see lru.bytes
+ 	return shape
+ }
+ 
 diff --git a/widget/button.go b/widget/button.go
 index f03e3f1..b5952c8 100644
 --- a/widget/button.go
@@ -4854,20 +5267,25 @@ index f03e3f1..b5952c8 100644
  			key.FocusFilter{Target: t},
  			key.Filter{Focus: t, Name: key.NameReturn},
 diff --git a/widget/editor.go b/widget/editor.go
-index 9db7a48..b5a4287 100644
+index 9db7a48..88afaed 100644
 --- a/widget/editor.go
 +++ b/widget/editor.go
-@@ -70,6 +70,9 @@ type Editor struct {
+@@ -70,6 +70,14 @@ type Editor struct {
  	// PaintSelectionWhenUnfocused controls whether the selection is highlighted
  	// even when the editor does not have focus.
  	PaintSelectionWhenUnfocused bool
 +	// AutoDirection resolves each paragraph's base direction from its first
 +	// strong character (UAX #9 P2-P3). (WazzapClients patch.)
 +	AutoDirection bool
++	// Shown, if set, says from where to where of the editor's height, in px,
++	// can show, and only the lines there are painted (WazzapClients patch).
++	// An editor as tall as its text, in a list that scrolls, paints all of
++	// it otherwise: Gio has no way to tell it which part is on the screen.
++	Shown func(height int) (top, bottom int)
  
  	buffer *editBuffer
  	// scratch is a byte buffer that is reused to efficiently read portions of text
-@@ -368,7 +371,7 @@ func (e *Editor) processKey(gtx layout.Context) (EditorEvent, bool) {
+@@ -368,7 +376,7 @@ func (e *Editor) processKey(gtx layout.Context) (EditorEvent, bool) {
  	caret, _ := e.text.Selection()
  	atBeginning := caret == 0
  	atEnd := caret == e.text.Len()
@@ -4876,7 +5294,7 @@ index 9db7a48..b5a4287 100644
  		atEnd, atBeginning = atBeginning, atEnd
  	}
  	filters := []event.Filter{
-@@ -494,7 +497,7 @@ func (e *Editor) processKey(gtx layout.Context) (EditorEvent, bool) {
+@@ -494,7 +502,7 @@ func (e *Editor) processKey(gtx layout.Context) (EditorEvent, bool) {
  
  func (e *Editor) command(gtx layout.Context, k key.Event) (EditorEvent, bool) {
  	direction := 1
@@ -4885,7 +5303,7 @@ index 9db7a48..b5a4287 100644
  		direction = -1
  	}
  	moveByWord := k.Modifiers.Contain(key.ModShortcutAlt)
-@@ -516,7 +519,11 @@ func (e *Editor) command(gtx layout.Context, k key.Event) (EditorEvent, bool) {
+@@ -516,7 +524,11 @@ func (e *Editor) command(gtx layout.Context, k key.Event) (EditorEvent, bool) {
  			e.text.MoveWord(1*direction, selAct)
  		}
  	}
@@ -4898,7 +5316,7 @@ index 9db7a48..b5a4287 100644
  		switch k.Name {
  		// Initiate a paste operation, by requesting the clipboard contents; other
  		// half is in Editor.processKey() under clipboard.Event.
-@@ -637,6 +644,7 @@ func (e *Editor) initBuffer() {
+@@ -637,6 +649,7 @@ func (e *Editor) initBuffer() {
  	e.text.Mask = e.Mask
  	e.text.WrapPolicy = e.WrapPolicy
  	e.text.DisableSpaceTrim = true
@@ -4906,6 +5324,81 @@ index 9db7a48..b5a4287 100644
  }
  
  // Update the state of the editor in response to input events. Update consumes editor
+@@ -805,6 +818,7 @@ func (e *Editor) paintSelection(gtx layout.Context, material op.CallOp) {
+ // glyphs.
+ func (e *Editor) paintText(gtx layout.Context, material op.CallOp) {
+ 	e.initBuffer()
++	e.text.shown = e.Shown
+ 	e.text.PaintText(gtx, material)
+ }
+ 
+diff --git a/widget/editor_test.go b/widget/editor_test.go
+index 8322e43..53c627d 100644
+--- a/widget/editor_test.go
++++ b/widget/editor_test.go
+@@ -9,6 +9,7 @@ import (
+ 	"io"
+ 	"math/rand"
+ 	"reflect"
++	"strings"
+ 	"testing"
+ 	"testing/quick"
+ 	"time"
+@@ -20,6 +21,7 @@ import (
+ 	"gioui.org/font"
+ 	"gioui.org/font/gofont"
+ 	"gioui.org/font/opentype"
++	"gioui.org/internal/ops"
+ 	"gioui.org/io/input"
+ 	"gioui.org/io/key"
+ 	"gioui.org/io/pointer"
+@@ -1372,3 +1374,46 @@ func textBaseline(e *Editor, lineNum int) float32 {
+ 	start := e.text.closestToLineCol(lineNum, 0)
+ 	return float32(start.y)
+ }
++
++// TestEditorShown checks that only the lines that can show are painted, and
++// all of those (WazzapClients patch).
++func TestEditorShown(t *testing.T) {
++	e := new(Editor)
++	gtx := layout.Context{Ops: new(op.Ops), Constraints: layout.Constraints{Max: image.Pt(1000, 1e6)}, Locale: english}
++	cache := text.NewShaper(text.NoSystemFonts(), text.WithCollection(gofont.Collection()))
++	e.SetText(strings.Repeat("a line of text\n", 500) + "the end")
++	// Each line is painted by itself.
++	paint := func(shown func(int) (int, int)) (lines, height int) {
++		gtx.Ops.Reset()
++		e.Shown = shown
++		dims := e.Layout(gtx, cache, font.Font{}, 10, op.CallOp{}, op.CallOp{})
++		var r ops.Reader
++		r.Reset(&gtx.Ops.Internal)
++		for o, ok := r.Decode(); ok; o, ok = r.Decode() {
++			if ops.OpType(o.Data[0]) == ops.TypePaint {
++				lines++
++			}
++		}
++		return lines, dims.Size.Y
++	}
++	all, height := paint(nil)
++	if all != 501 {
++		t.Fatalf("%d of 501 lines painted", all)
++	}
++	per := float64(height) / 501
++	for _, c := range []struct{ top, bottom int }{{0, 100}, {-500, 100}, {height / 2, height/2 + 300}, {height - 100, height}, {height - 100, height + 500}, {-300, -200}} {
++		n, h := paint(func(got int) (int, int) {
++			if got != height {
++				t.Errorf("asked about a height of %d, not %d", got, height)
++			}
++			return c.top, c.bottom
++		})
++		if h != height {
++			t.Errorf("%v: %d px tall, not %d", c, h, height)
++		}
++		want := float64(max(0, min(c.bottom, height)-max(c.top, 0))) / per
++		if float64(n) < want || float64(n) > want+4 {
++			t.Errorf("%v: %d lines painted, want about %.1f", c, n, want)
++		}
++	}
++}
 diff --git a/widget/index.go b/widget/index.go
 index 8db6c0e..814dce2 100644
 --- a/widget/index.go
@@ -4963,7 +5456,7 @@ index 8db6c0e..814dce2 100644
  			return g.positions[next], true
  		}
 diff --git a/widget/text.go b/widget/text.go
-index 69c3078..9e04fa8 100644
+index 69c3078..db6c073 100644
 --- a/widget/text.go
 +++ b/widget/text.go
 @@ -12,6 +12,7 @@ import (
@@ -4992,7 +5485,17 @@ index 69c3078..9e04fa8 100644
  	// Mask replaces the visual display of each rune in the contents with the given rune.
  	// Newline characters are not masked. When non-zero, the unmasked contents
  	// are accessed by Len, Text, and SetText.
-@@ -299,6 +304,10 @@ func (e *textView) Layout(gtx layout.Context, lt *text.Shaper, font font.Font, s
+@@ -103,6 +108,9 @@ type textView struct {
+ 	}
+ 
+ 	scrollOff image.Point
++
++	// shown is Editor.Shown (WazzapClients patch).
++	shown func(height int) (top, bottom int)
+ }
+ 
+ func (e *textView) Changed() bool {
+@@ -299,6 +307,10 @@ func (e *textView) Layout(gtx layout.Context, lt *text.Shaper, font font.Font, s
  		e.params.DisableSpaceTrim = e.DisableSpaceTrim
  		e.invalidate()
  	}
@@ -5003,7 +5506,37 @@ index 69c3078..9e04fa8 100644
  
  	e.makeValid()
  
-@@ -668,13 +677,67 @@ func (e *textView) MoveTextEnd(selAct selectionAction) {
+@@ -337,16 +349,25 @@ func (e *textView) PaintText(gtx layout.Context, material op.CallOp) {
+ 		material: material,
+ 	}
+ 
+-	startGlyph := 0
++	// WazzapClients patch: only the lines that can show are painted.
++	top, bottom := viewport.Min.Y, viewport.Max.Y
++	if e.shown != nil {
++		from, to := e.shown(e.viewSize.Y)
++		top, bottom = max(top, viewport.Min.Y+from), min(bottom, viewport.Min.Y+to)
++	}
++	startGlyph, seen, endGlyph := 0, 0, len(e.index.glyphs)
+ 	for _, line := range e.index.lines {
+-		if line.descent.Ceil()+line.yOff >= viewport.Min.Y {
++		if line.yOff-line.ascent.Ceil() > bottom {
++			endGlyph = seen
+ 			break
+ 		}
+-		startGlyph += line.glyphs
++		if seen += line.glyphs; line.descent.Ceil()+line.yOff < top {
++			startGlyph = seen
++		}
+ 	}
+ 	var glyphs [32]text.Glyph
+ 	line := glyphs[:0]
+-	for _, g := range e.index.glyphs[startGlyph:] {
++	for _, g := range e.index.glyphs[startGlyph:endGlyph] {
+ 		var ok bool
+ 		if line, ok = it.paintGlyph(gtx, e.shaper, g, line); !ok {
+ 			break
+@@ -668,13 +689,67 @@ func (e *textView) MoveTextEnd(selAct selectionAction) {
  	e.clampCursorToGraphemes()
  }
  
@@ -5072,7 +5605,7 @@ index 69c3078..9e04fa8 100644
  	e.updateSelection(selAct)
  	e.clampCursorToGraphemes()
  }
-@@ -685,7 +748,11 @@ func (e *textView) MoveLineEnd(selAct selectionAction) {
+@@ -685,7 +760,11 @@ func (e *textView) MoveLineEnd(selAct selectionAction) {
  	caret := e.closestToRune(e.caret.start)
  	caret = e.closestToLineCol(caret.lineCol.line, math.MaxInt)
  	e.caret.start = caret.runes

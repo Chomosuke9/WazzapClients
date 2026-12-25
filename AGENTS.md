@@ -183,6 +183,17 @@ Gotchas already found in the pinned version (v0.10.x):
   frame change made and freed a texture, thousands a second for a message of
   animated emojis, and the graphics driver's memory grew by gigabytes. An animated
   emoji's frames are cells of one sheet, drawn a cell at a time (`drawEmojiAnim`).
+- Gio's shaper kept its last 1000 paragraphs laid out, whatever their size, and
+  typing makes a new one of the whole paragraph with every key: 1200 keys in a
+  message of 3,000 characters kept 270 MB until the window closed, and in one of
+  12,000 900 MB. `patches/gio.patch` bounds the layouts and the outlines by bytes
+  (`text/lru.go`). Bound a cache of what people write by bytes, never by entries.
+- An editor as tall as its text, in a list's row, paints all of it every frame,
+  and past 1000 runs of 32 glyphs its outlines no longer fit Gio's cache and are
+  made anew: 30 KB of code in the flow editor took 100 ms and 200 MB of garbage a
+  frame. `u.row.part` (`shownRow`, `scrollbar.go`) says which part of the row
+  being laid out can show; give it to the editor as `Shown` (Gio's patch), as
+  `codeEditor` does. Outside a list (`u.row.on` unset) leave `Shown` nil.
 - `x/image/draw`'s `CatmullRom` allocates dst width x src height x 32 bytes (157 MB to fit
   a 12 MP photo to a screen). Downscale with `photo.Shrink` (`internal/photo`). Go's JPEG decoder
   keeps all of a progressive JPEG's coefficients (~7.5 bytes/pixel), so big pictures
@@ -861,7 +872,8 @@ Gotchas already found in the pinned version (v0.10.x):
   side, and others go through it (`TranslateViaPivoting`). wazero's own allocator keeps WASM
   memory in a Go slice it copies at every growth (a model's 433 MB peaked at 1.5 GB), so it's
   mapped outside the heap (`mem_*.go`, `experimental.WithMemoryAllocator`), where untouched
-  pages cost nothing (~250 MB resident), and the runtime closes after a minute idle. fastText's
+  pages cost nothing (~250 MB resident), and the runtime closes after a minute idle, with the code it was compiled to
+  (34 MB more, read back from disk in under 50 ms). fastText's
   `lid.176.ftz` (Firefox's, through slavabobik/fasttext) tells a message's language; casual
   Indonesian reads as Malay or Javanese as often, so a language's score counts its kin's. A
   message goes line by line as HTML: formatting as tags, and mentions, links and code as

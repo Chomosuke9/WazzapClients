@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/tetratelabs/wazero"
 )
 
 // fakeFile makes a file of the table, and the content it checks out with.
@@ -223,5 +225,24 @@ func TestTranslate(t *testing.T) {
 	e.closeIdle()
 	if e.Loaded() {
 		t.Error("still loaded")
+	}
+}
+
+// TestIdleCache checks that what the translator was compiled to leaves the
+// memory with it, and is read back from disk.
+func TestIdleCache(t *testing.T) {
+	e := New(t.TempDir())
+	for range 2 {
+		cache, err := wazero.NewCompilationCacheWithDir(filepath.Join(e.dir, "cache"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.cache = cache
+		if e.closeIdle(); e.cache != nil {
+			t.Fatal("the compiled translator stayed in memory")
+		}
+	}
+	if _, err := os.Stat(filepath.Join(e.dir, "cache")); err != nil {
+		t.Error("it isn't on disk any more:", err)
 	}
 }
