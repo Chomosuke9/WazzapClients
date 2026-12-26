@@ -6,6 +6,7 @@ import (
 
 	"gioui.org/op"
 
+	"github.com/chomosuke9/wazzapclients/internal/daytime"
 	"github.com/chomosuke9/wazzapclients/internal/model"
 )
 
@@ -20,7 +21,7 @@ func muteStatus(c *model.Chat) string {
 	case c.MuteUntil.IsZero():
 		return "Muted always"
 	}
-	return "Muted until " + shortDate(c.MuteUntil) + " " + c.MuteUntil.Format("15:04")
+	return "Muted until " + shortDate(c.MuteUntil) + " " + daytime.Format(c.MuteUntil)
 }
 
 // muteRow is a chat's mute in its menus: a submenu of WhatsApp's

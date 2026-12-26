@@ -74,7 +74,7 @@ func TestCustomMentionsExtra(t *testing.T) {
 	if slices.ContainsFunc(u.convMenuItems(u.selected), func(it menuItem) bool { return it.key == "mentions" }) {
 		t.Error("in the ⋮ menu while off")
 	}
-	u.ShowPage("extras")
+	u.ShowPage(extraMessages)
 	settingRowByKey(t, u, prefExtendedMentions).run()
 	if b.Pref(prefExtendedMentions) != "on" || !offered() || !adminOffered() {
 		t.Error("not offered once on")

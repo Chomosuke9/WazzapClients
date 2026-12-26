@@ -16,7 +16,6 @@ import (
 	"gioui.org/unit"
 	xdraw "golang.org/x/image/draw"
 
-	"github.com/chomosuke9/wazzapclients/internal/mock"
 	"github.com/chomosuke9/wazzapclients/internal/ui"
 )
 
@@ -37,7 +36,7 @@ import (
 // "viewer-click" clicks the thumbnail at -at to include its real origin.
 func film(name, chat string, x, y, w, h int, scale float32, step time.Duration) (*image.RGBA, error) {
 	const frames = 6
-	b := mock.New()
+	b := demo()
 	u := ui.New(b)
 	u.Start(func() {})
 	u.SetDark(!light)

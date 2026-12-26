@@ -11,6 +11,7 @@ import (
 	"gioui.org/op/clip"
 	"gioui.org/widget"
 
+	"github.com/chomosuke9/wazzapclients/internal/daytime"
 	"github.com/chomosuke9/wazzapclients/internal/ui/icon"
 
 	"github.com/chomosuke9/wazzapclients/internal/model"
@@ -24,7 +25,7 @@ import (
 // newEventState is the event being written.
 type newEventState struct {
 	name, desc, place widget.Editor
-	date, time        widget.Editor // the start: 2006-01-02 and 15:04, local time
+	date, time        widget.Editor // the start: eventDate and the system's clock, local time
 	ends              bool
 	endDate, endTime  widget.Editor
 	guests            bool // "Allow guests"
@@ -41,7 +42,7 @@ func (u *UI) openNewEvent() {
 	}
 	start := eventStart(u.now().Local())
 	ev.date.SetText(eventDate(start))
-	ev.time.SetText(start.Format("15:04"))
+	ev.time.SetText(daytime.Format(start))
 	u.requestFocus(&ev.name)
 }
 
@@ -129,7 +130,7 @@ func (u *UI) newEventPanel(gtx C) D {
 			}
 			end := start.Add(2 * time.Hour)
 			ev.endDate.SetText(eventDate(end))
-			ev.endTime.SetText(end.Format("15:04"))
+			ev.endTime.SetText(daytime.Format(end))
 		}
 	}
 	// Enter moves to the next one-line field.

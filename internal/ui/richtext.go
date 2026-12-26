@@ -179,7 +179,8 @@ const (
 	decoStrike                       // struck through
 	decoPill                         // a mention of you, on a rounded tint
 	decoLink                         // a link, underlined until hovered
-	decoMention                      // a mention of someone, underlined while hovered
+	decoMention                      // a mention that opens, underlined while hovered
+	decoName                         // a mention that says a name (privacy mode)
 )
 
 // pillFor says which mentions get a pill: the ones that notify you.
@@ -207,6 +208,19 @@ func (pf pillFor) pilled(mention string) bool {
 // custom mention with people, which open the list of their people.
 func groupMentionMark(mention string) bool {
 	return strings.ContainsRune(mention, model.MentionAdmins) || strings.ContainsRune(mention, model.MentionGroup)
+}
+
+// mentionNames reports whether a mention, as marked, says a name: anyone's
+// (yours too) or a custom mention's, but not "@all", "@admin" or "@You".
+func mentionNames(mention string) bool {
+	switch r, _ := utf8.DecodeRuneInString(mention); r {
+	case model.MentionAdmins:
+		return false
+	case model.MentionNotifies:
+		t := mentionMarks.Replace(mention)
+		return groupMentionMark(mention) || t != "@all" && t != "@You"
+	}
+	return true
 }
 
 // mentionMarks are the invisible marks around and inside a mention.
@@ -287,6 +301,9 @@ func (u *UI) richSpans(text string, size unit.Sp, col color.NRGBA, italic bool, 
 			mf.Weight = max(mf.Weight, font.Medium)
 			name := rest[:j]
 			prev := cur
+			if mentionNames(name) {
+				cur |= decoName
+			}
 			if pills.pilled(name) {
 				// NBSPs pad the name inside its pill, and keep it on one line.
 				cur |= decoPill
@@ -599,6 +616,10 @@ func (u *UI) layoutSpansAligned(gtx C, spans []styledtext.SpanStyle, deco []span
 	if hide := u.secret; hide > 0 {
 		return u.layoutHiddenSpans(gtx, st, hide, onSpan, carets)
 	}
+	if hide := u.secretOf(secretNames); hide > 0 {
+		onSpan = hideMentions(gtx, &st, deco, hide, onSpan)
+		spans = st.Styles
+	}
 	var all spanDeco
 	for _, d := range deco {
 		all |= d
@@ -645,6 +666,32 @@ func (u *UI) layoutSpansAligned(gtx C, spans []styledtext.SpanStyle, deco []span
 	}
 	st.Carets = carets
 	return st.Layout(gtx, fn)
+}
+
+// hideMentions hides the names mentioned in text that shows, when privacy
+// mode hides names: it fades them in st by hide and returns onSpan with a
+// bar drawn for each. "@all" and "@admin" say nothing of who's here.
+func hideMentions(gtx C, st *styledtext.TextStyle, deco []spanDeco, hide float32, onSpan func(gtx C, idx int, d D)) func(gtx C, idx int, d D) {
+	hidden := func(i int) bool { return i < len(deco) && deco[i]&decoName != 0 }
+	if !slices.ContainsFunc(deco, func(d spanDeco) bool { return d&decoName != 0 }) {
+		return onSpan
+	}
+	shown := st.Styles
+	st.Styles = slices.Clone(shown)
+	for i := range st.Styles {
+		if hidden(i) {
+			st.Styles[i].Color = faded(shown[i].Color, 1-hide)
+			st.Styles[i].Hidden = hide >= 0.5 // its emojis don't fade
+		}
+	}
+	return func(gtx C, idx int, d D) {
+		if hidden(idx) {
+			redactBar(gtx, d.Size.X, d.Baseline, gtx.Sp(shown[idx].Size), shown[idx].Color, hide)
+		}
+		if onSpan != nil {
+			onSpan(gtx, idx, d)
+		}
+	}
 }
 
 // layoutHiddenSpans is layoutSpans in privacy mode: a bar for each span's

@@ -116,7 +116,7 @@ func TestPrivateMention(t *testing.T) {
 	if u.extendedMentions || u.mentionQuery() != nil {
 		t.Fatal("offered while off")
 	}
-	u.ShowPage("extras")
+	u.ShowPage(extraMessages)
 	settingRowByKey(t, u, prefExtendedMentions).run()
 	if st.b.Pref(prefExtendedMentions) != "on" || !New(st.b).extendedMentions {
 		t.Fatal("the switch wasn't kept")

@@ -30,6 +30,9 @@ type SpanStyle struct {
 	Size    unit.Sp
 	Color   color.NRGBA
 	Content string
+	// Hidden lays the span out without painting it, as TextStyle.Hidden
+	// does all of them.
+	Hidden bool
 
 	idx     int
 	runeOff int // runes of the text before Content
@@ -438,7 +441,7 @@ func (t TextStyle) Layout(gtx layout.Context, spanFn func(gtx layout.Context, id
 		for _, seg := range ln.segs {
 			seg.offset.X += pad
 			seg.offset.Y = y + ln.ascent - seg.ascent
-			if !t.Hidden {
+			if !t.Hidden && !seg.span.Hidden {
 				seg.span.Layout(gtx, seg)
 			}
 			if spanFn != nil {

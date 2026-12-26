@@ -11,6 +11,7 @@ import (
 	"gioui.org/text"
 	"gioui.org/widget"
 
+	"github.com/chomosuke9/wazzapclients/internal/daytime"
 	"github.com/chomosuke9/wazzapclients/internal/model"
 	"github.com/chomosuke9/wazzapclients/internal/ui/icon"
 	"github.com/chomosuke9/wazzapclients/internal/ui/styledtext"
@@ -292,7 +293,7 @@ func (u *UI) channelInfoRows(gtx C, c *model.Chat) []layout.Widget {
 	if !ch.Created.IsZero() {
 		rows = append(rows, func(gtx C) D {
 			return layout.Inset{Left: infoPadX, Right: 24, Bottom: 14}.Layout(gtx,
-				u.label(14, "Created "+shortDate(ch.Created)+" at "+ch.Created.Format("15:04"), p.TextSecondary, labelOpts{maxLines: 1}).Layout)
+				u.label(14, "Created "+shortDate(ch.Created)+" at "+daytime.Format(ch.Created), p.TextSecondary, labelOpts{maxLines: 1}).Layout)
 		})
 	}
 	if ch.Following {

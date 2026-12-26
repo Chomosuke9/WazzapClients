@@ -20,6 +20,7 @@ import (
 	"gioui.org/text"
 	"gioui.org/unit"
 
+	"github.com/chomosuke9/wazzapclients/internal/daytime"
 	"github.com/chomosuke9/wazzapclients/internal/model"
 	"github.com/chomosuke9/wazzapclients/internal/textdirection"
 	"github.com/chomosuke9/wazzapclients/internal/ui/icon"
@@ -281,7 +282,7 @@ func (u *UI) layoutConvHeader(gtx C, c *model.Chat) D {
 	return background(gtx, p.Panel, 0, func(gtx C) D {
 		return vcenter(gtx, gtx.Dp(64), func(gtx C) D {
 			return layout.Inset{Left: 17, Right: 16}.Layout(gtx, func(gtx C) D {
-				sub := c.Presence
+				sub := u.presence(c)
 				if ch := u.channelByID(c.ID); ch != nil {
 					sub = followers(ch.Followers)
 				}
@@ -345,7 +346,7 @@ func (u *UI) layoutConvHeader(gtx C, c *model.Chat) D {
 				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 					layout.Flexed(1, func(gtx C) D {
 						return clickable(gtx, &u.conv.header, func(gtx C) D {
-							defer u.hiding(gtx, "header", u.conv.header.Hovered())()
+							defer u.hiding(gtx, secretNames, "header", u.conv.header.Hovered())()
 							gtx.Constraints.Min.X = gtx.Constraints.Max.X
 							return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 								layout.Rigid(func(gtx C) D {
@@ -757,7 +758,7 @@ func (u *UI) layoutMessageRow(gtx C, c *model.Chat, r convRow, maxW, margin int)
 	// Privacy mode shows the message under the pointer, or being used.
 	reveal := u.hovered[m.ID] || u.btn("chev:"+m.ID).Hovered() || (u.ctx.isOpen() && u.ctx.msg == m) || u.textSel.id == m.ID
 	reveal = reveal || u.hovered["cards:"+m.ID]
-	unhide := u.hiding(gtx, "msg:"+m.ID, reveal)
+	unhide := u.hiding(gtx, secretMessages, "msg:"+m.ID, reveal)
 	bubble := record(cgtx, func(gtx C) D { return u.layoutMessage(gtx, c, r, maxW) })
 	cardH := u.conv.cardH
 	// A carousel's cards go under the message, across the whole row and
@@ -993,7 +994,7 @@ func deletedTag(m *model.Message) (tag, name string) {
 }
 
 func (u *UI) layoutMeta(gtx C, m *model.Message, col color.NRGBA, tickCol *color.NRGBA) D {
-	secret := u.secret
+	secretName := u.secretOf(secretNames)
 	defer u.unhidden()()
 	gtx.Constraints.Min = image.Point{}
 	var children []layout.FlexChild
@@ -1025,7 +1026,7 @@ func (u *UI) layoutMeta(gtx C, m *model.Message, col color.NRGBA, tickCol *color
 			// Cut short rather than push the time out, and hidden in
 			// privacy mode.
 			l := u.label(12.5, name, u.pal.Danger)
-			l.hide = secret
+			l.hide = secretName
 			children = append(children,
 				layout.Rigid(layout.Spacer{Width: 3}.Layout),
 				layout.Flexed(1, func(gtx C) D {
@@ -1056,7 +1057,7 @@ func (u *UI) layoutMeta(gtx C, m *model.Message, col color.NRGBA, tickCol *color
 			layout.Rigid(layout.Spacer{Width: 4}.Layout),
 			layout.Rigid(u.label(12.5, compactCount(m.Views)+" • ", col).Layout))
 	}
-	children = append(children, layout.Rigid(u.label(12.5, m.Time.Format("15:04"), col).Layout))
+	children = append(children, layout.Rigid(u.label(12.5, daytime.Format(m.Time), col).Layout))
 	// A channel's updates have no receipts: one that went shows one tick.
 	if m.FromMe && m.Kind != model.KindDeleted && m.Call == nil {
 		r := m.Receipt
@@ -1233,7 +1234,7 @@ func (u *UI) recordBubble(gtx C, c *model.Chat, m *model.Message, tail bool, max
 			// Someone you haven't saved: their number at the line's other
 			// end, as on WhatsApp. The name gives way first.
 			senderPhone = record(cgtx, func(gtx C) D {
-				return u.label(13, m.SenderPhone, secondary, labelOpts{maxLines: 1}).Layout(gtx)
+				return u.labelOf(secretNames, 13, m.SenderPhone, secondary, labelOpts{maxLines: 1}).Layout(gtx)
 			})
 			sgtx.Constraints.Max.X = max(0, sgtx.Constraints.Max.X-senderPhone.size.X-phoneGap)
 		}
@@ -1299,6 +1300,9 @@ func (u *UI) recordBubble(gtx C, c *model.Chat, m *model.Message, tail bool, max
 	case m.Kind == model.KindDeleted:
 		text, textCol, italic = m.DeletedNote(), secondary, true
 		lead = iconW(icBlock, 19, secondary)
+		if m.DeletedBy != "" {
+			defer u.as(secretNames | secretMessages)() // it says by whom
+		}
 	case m.Kind == model.KindUnsupported:
 		text, textCol, italic = "This message couldn't load. Open the message on your phone to view it.", secondary, true
 		lead = iconW(icUnsupported, 19, secondary)
@@ -1920,7 +1924,7 @@ func (u *UI) forwardedLabel(gtx C, m *model.Message, text, secondary color.NRGBA
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(row),
 		layout.Rigid(layout.Spacer{Height: 2}.Layout),
-		layout.Rigid(u.label(14, name, text, labelOpts{weight: font.Medium, maxLines: 1}).Layout),
+		layout.Rigid(u.labelOf(secretNames, 14, name, text, labelOpts{weight: font.Medium, maxLines: 1}).Layout),
 	)
 }
 
@@ -1987,7 +1991,7 @@ func (u *UI) layoutQuote(gtx C, chat string, q *model.Quote, bg, secondary color
 	}
 	dims := layout.Inset{Left: 12, Right: right, Top: 6, Bottom: 7}.Layout(gtx, func(gtx C) D {
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-			layout.Rigid(u.label(13, name, col, labelOpts{weight: font.SemiBold, maxLines: 1}).Layout),
+			layout.Rigid(u.labelOf(secretNames, 13, name, col, labelOpts{weight: font.SemiBold, maxLines: 1}).Layout),
 			layout.Rigid(layout.Spacer{Height: 1}.Layout),
 			layout.Rigid(func(gtx C) D {
 				children := []layout.FlexChild{}
@@ -1997,7 +2001,7 @@ func (u *UI) layoutQuote(gtx C, chat string, q *model.Quote, bg, secondary color
 					}))
 				}
 				// One line, cut with an ellipsis, as WhatsApp's.
-				children = append(children, layout.Flexed(1, u.label(13.5, plainText(txt), secondary, labelOpts{maxLines: 1}).Layout))
+				children = append(children, layout.Flexed(1, u.labelOf(secretMessages.withMentions(txt), 13.5, plainText(txt), secondary, labelOpts{maxLines: 1}).Layout))
 				return layout.Flex{Alignment: layout.Middle}.Layout(gtx, children...)
 			}),
 		)

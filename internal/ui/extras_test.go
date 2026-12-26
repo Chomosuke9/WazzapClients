@@ -145,7 +145,7 @@ func TestGrayFeatureCancel(t *testing.T) {
 
 func TestExtraFeatureWithoutConsent(t *testing.T) {
 	st := newSlashTest(t, "work")
-	st.u.ShowPage("extras")
+	st.u.ShowPage(extraMessages)
 	st.frame()
 	st.u.btn("settings:" + prefExtendedMentions).Click()
 	st.frame()
@@ -208,6 +208,71 @@ func TestDeletedTag(t *testing.T) {
 		tag, name := deletedTag(&c.m)
 		if got := strings.TrimSpace(tag + " " + name); got != c.want {
 			t.Errorf("%+v is marked %q, want %q", c.m, got, c.want)
+		}
+	}
+}
+
+// TestExtrasPages checks that Extra features is a list of pages without a
+// switch of its own, that each opens with something on it, and that Back
+// comes back; and that a page's row says what's on.
+func TestExtrasPages(t *testing.T) {
+	st := newSlashTest(t, "work") // slash commands on
+	u := st.u
+	u.ShowPage("extras")
+	var keys []string
+	for _, sec := range u.settingsRows() {
+		for _, r := range sec.rows {
+			if r.kind != setLink || r.ic == nil {
+				t.Errorf("%q isn't a page", r.title)
+			}
+			keys = append(keys, r.key)
+		}
+	}
+	for _, key := range keys {
+		u.btn("settings:" + key).Click()
+		st.frame()
+		if u.settings.sub != key || u.settingsTitle() == "" {
+			t.Fatalf("%s opened %q (%q)", key, u.settings.sub, u.settingsTitle())
+		}
+		if key == "snippets" {
+			waitSnippetUI(t, st, func() bool { return !u.settings.snippets.loading })
+		}
+		if len(u.settingsRows()) == 0 {
+			t.Errorf("%s is empty", key)
+		}
+		u.settingsBack()
+		st.frame()
+		if u.settings.sub != "" || u.settings.detail != settingExtras+1 {
+			t.Fatalf("Back from %s is %q", key, u.settings.sub)
+		}
+	}
+	value := func(key string) string { return settingRowByKey(t, u, key).value }
+	if value(extraSlash) != "On" || value(extraMessages) != "" || value("gray") != "" {
+		t.Errorf("slash %q, messages %q, gray %q", value(extraSlash), value(extraMessages), value("gray"))
+	}
+	u.openSettingsSub(extraMessages)
+	settingRowByKey(t, u, prefInteractive).run()
+	settingRowByKey(t, u, prefHideMetaAI).run()
+	u.settingsBack()
+	if value(extraMessages) != "2 on" {
+		t.Errorf("messages says %q with two on", value(extraMessages))
+	}
+
+	// Your commands are a page of Slash commands.
+	u.openSettingsSub("commands")
+	if u.settingsBack(); u.settings.sub != extraSlash {
+		t.Errorf("Back from Your commands is %q", u.settings.sub)
+	}
+
+	// The settings' search finds what the pages hold.
+	for q, sub := range map[string]string{"raw quality": extraMedia, "extended mentions": extraMessages,
+		"privacy mode toggle": extraScreen, "smartwatch access": extraWatch, "replay view once": "gray"} {
+		found := false
+		for _, h := range u.settingsSearchHits(q) {
+			found = found || h.category == settingExtras && h.sub == sub
+		}
+		if !found {
+			t.Errorf("searching %q doesn't find it on %s", q, sub)
 		}
 	}
 }

@@ -24,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/chomosuke9/wazzapclients/internal/daytime"
 	"github.com/chomosuke9/wazzapclients/internal/model"
 )
 
@@ -263,9 +264,9 @@ func MissedText(j Job, now time.Time) string {
 		text = append(text[:39], '…')
 	}
 	at := j.At.In(now.Location())
-	when := at.Format("15:04")
+	when := daytime.Format(at)
 	if y, m, d := at.Date(); y != now.Year() || m != now.Month() || d != now.Day() {
-		when = at.Format("Mon 2 Jan 15:04")
+		when = at.Format("Mon 2 Jan " + daytime.Layout())
 	}
 	return "Not sent, the app was closed or offline at " + when + ": \"" + string(text) + "\""
 }

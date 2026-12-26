@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/chomosuke9/wazzapclients/internal/daytime"
 )
 
 // ParseWhen reads when to do something, for /schedule:
@@ -177,7 +179,7 @@ func onDay(word string, h, m int, now time.Time) (time.Time, error) {
 // DescribeWhen says when t is, from now: "today at 21:00, in 2h 5m",
 // "tomorrow at 08:00", "Fri 9 Oct at 08:00".
 func DescribeWhen(t, now time.Time) string {
-	s := Day(t, now) + " at " + t.In(now.Location()).Format("15:04")
+	s := Day(t, now) + " at " + daytime.Format(t.In(now.Location()))
 	if d := t.Sub(now); d < 24*time.Hour {
 		s += ", in " + Duration(d)
 	}

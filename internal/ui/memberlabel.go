@@ -36,6 +36,7 @@ func (u *UI) senderColor(chat, id, name string) color.NRGBA {
 // baseline and 4 dp below it, 6 dp past the label's sides and 4 dp after
 // the name (scaled here to the 13 sp name).
 func (u *UI) layoutSenderName(gtx C, m *model.Message, bg color.NRGBA) D {
+	defer u.as(secretNames)()
 	col := u.senderColor(m.ChatID, m.SenderID, m.Sender)
 	nameStyle := u.label(13, m.Sender, col, labelOpts{weight: font.SemiBold, maxLines: 1})
 	admin := u.senderAdmin(m)

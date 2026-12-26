@@ -9,6 +9,7 @@ import (
 	"gioui.org/layout"
 	"gioui.org/op"
 
+	"github.com/chomosuke9/wazzapclients/internal/daytime"
 	"github.com/chomosuke9/wazzapclients/internal/model"
 )
 
@@ -176,7 +177,7 @@ func (u *UI) gallerySenderCell(gtx C, m *model.Message) D {
 	} else if id == "" {
 		id = m.ChatID
 	}
-	when := shortDate(m.Time.In(u.now().Location())) + " " + m.Time.In(u.now().Location()).Format("15:04")
+	when := shortDate(m.Time.In(u.now().Location())) + " " + daytime.Format(m.Time.In(u.now().Location()))
 	return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 		layout.Rigid(func(gtx C) D { return u.avatar(gtx, id, who, false, 28) }),
 		layout.Rigid(layout.Spacer{Width: 10}.Layout),

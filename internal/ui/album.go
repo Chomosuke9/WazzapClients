@@ -308,7 +308,7 @@ func (u *UI) layoutAlbumRow(gtx C, c *model.Chat, r convRow, maxW, margin int) D
 	reveal := u.hovered[hoverKey] || slices.ContainsFunc(ms, func(m *model.Message) bool {
 		return u.ctx.isOpen() && u.ctx.msg == m || u.textSel.id == m.ID
 	})
-	unhide := u.hiding(gtx, "msg:"+m0.ID, reveal)
+	unhide := u.hiding(gtx, secretMessages, "msg:"+m0.ID, reveal)
 	bubble := record(cgtx, func(gtx C) D {
 		var dims D
 		dims, tiles, captions = u.layoutAlbum(gtx, c, r, maxW)

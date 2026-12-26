@@ -17,6 +17,7 @@ import (
 	"gioui.org/op"
 
 	"github.com/chomosuke9/wazzapclients/internal/bot"
+	"github.com/chomosuke9/wazzapclients/internal/daytime"
 	"github.com/chomosuke9/wazzapclients/internal/filepick"
 	"github.com/chomosuke9/wazzapclients/internal/ui/icon"
 	"github.com/chomosuke9/wazzapclients/internal/usercmd"
@@ -112,7 +113,7 @@ func (u *UI) botStatus(b *bot.Bot) (string, color.NRGBA) {
 	case b.Rule == nil && b.Flow == nil:
 		return "Running", p.Green
 	case runs > 0:
-		return fmt.Sprintf("Ran %d time%s, last at %s", runs, plural(runs), last.Format("15:04")), p.Green
+		return fmt.Sprintf("Ran %d time%s, last at %s", runs, plural(runs), daytime.Format(last)), p.Green
 	}
 	return "Listening", p.Green
 }

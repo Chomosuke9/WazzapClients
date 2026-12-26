@@ -11,6 +11,7 @@ import (
 	"gioui.org/unit"
 
 	"github.com/chomosuke9/wazzapclients/internal/command"
+	"github.com/chomosuke9/wazzapclients/internal/daytime"
 	"github.com/chomosuke9/wazzapclients/internal/model"
 )
 
@@ -30,7 +31,7 @@ func offerEnds(o *model.Offer, now time.Time) string {
 	case !now.Before(o.Ends):
 		return "Offer ended"
 	}
-	return "Ends " + command.Day(o.Ends, now) + " at " + o.Ends.In(now.Location()).Format("15:04")
+	return "Ends " + command.Day(o.Ends, now) + " at " + daytime.Format(o.Ends.In(now.Location()))
 }
 
 // layoutOffer draws an offer's card, w wide (0 for as wide as it needs).

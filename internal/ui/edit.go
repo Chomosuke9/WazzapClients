@@ -9,6 +9,7 @@ import (
 	"gioui.org/layout"
 	"gioui.org/widget"
 
+	"github.com/chomosuke9/wazzapclients/internal/daytime"
 	"github.com/chomosuke9/wazzapclients/internal/model"
 )
 
@@ -204,5 +205,5 @@ func (u *UI) versionTime(t time.Time) string {
 	if day == "Today" || day == "Yesterday" {
 		day = strings.ToLower(day)
 	}
-	return day + " at " + t.Format("15:04")
+	return day + " at " + daytime.Format(t)
 }

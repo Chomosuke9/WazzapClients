@@ -157,7 +157,7 @@ func (u *UI) contactSubtitle(c *model.Chat, info *model.ChatInfo) layout.Widget 
 	if biz == nil {
 		phone := info.Phone
 		if phone == "" {
-			phone = c.Presence
+			phone = u.presence(c)
 		}
 		return u.label(16.8, phone, p.TextSecondary).Layout
 	}

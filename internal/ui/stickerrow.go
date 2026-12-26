@@ -52,7 +52,7 @@ func (u *UI) layoutStickerRow(gtx C, c *model.Chat, r convRow, maxW, margin int)
 	reveal := func(m *model.Message) bool {
 		return u.hovered[m.ID] || (u.ctx.isOpen() && u.ctx.msg == m)
 	}
-	unhide := u.hiding(gtx, "srow:"+ms[0].ID, slices.ContainsFunc(ms, reveal))
+	unhide := u.hiding(gtx, secretNames, "srow:"+ms[0].ID, slices.ContainsFunc(ms, reveal))
 	if hasHead {
 		head = u.stickerHeader(gtx, ms[0], cell, maxW)
 		hx, y = stickerUnderHeader(gtx, head, cell)
@@ -105,7 +105,7 @@ func (u *UI) layoutStickerRow(gtx C, c *model.Chat, r convRow, maxW, margin int)
 			cgtx := gtx
 			cgtx.Constraints = layout.Constraints{Max: image.Pt(cell, gtx.Constraints.Max.Y)}
 			parts[i] = record(cgtx, func(gtx C) D {
-				defer u.hiding(gtx, "msg:"+m.ID, reveal(m))()
+				defer u.hiding(gtx, secretMessages, "msg:"+m.ID, reveal(m))()
 				return u.layoutMessage(gtx, c, convRow{kind: rowMessage, msg: m}, maxW)
 			})
 			lh = max(lh, parts[i].size.Y)

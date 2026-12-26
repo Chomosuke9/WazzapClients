@@ -13,6 +13,7 @@ import (
 	"gioui.org/op"
 	"gioui.org/op/clip"
 
+	"github.com/chomosuke9/wazzapclients/internal/daytime"
 	"github.com/chomosuke9/wazzapclients/internal/model"
 	"github.com/chomosuke9/wazzapclients/internal/ui/icon"
 )
@@ -246,7 +247,7 @@ func pollEnds(end, now time.Time) string {
 	case d < 24*time.Hour:
 		return fmt.Sprintf("Ends in %d h", int(d/time.Hour))
 	}
-	return "Ends " + end.Local().Format("2 Jan, 15:04")
+	return "Ends " + end.Local().Format("2 Jan, "+daytime.Layout())
 }
 
 // pollShows reports whether a poll's counts show: a quiz's once you've
@@ -359,7 +360,7 @@ func (u *UI) layoutPollCard(gtx C, m *model.Message, maxW, metaH int, cols bubbl
 			// An option added later says who added it.
 			ch := []layout.FlexChild{layout.Rigid(u.label(15, o.Name, cols.text, labelOpts{maxLines: 4}).Layout)}
 			if o.AddedBy != "" {
-				ch = append(ch, layout.Rigid(u.label(12.5, "Added by "+o.AddedBy, cols.secondary, labelOpts{maxLines: 1}).Layout))
+				ch = append(ch, layout.Rigid(u.labelOf(secretNames|secretMessages, 12.5, "Added by "+o.AddedBy, cols.secondary, labelOpts{maxLines: 1}).Layout))
 			}
 			if poll.Quiz && i == poll.Correct && shows {
 				ch = append(ch, layout.Rigid(u.label(12.5, "Correct answer", p.Green, labelOpts{weight: font.Medium, maxLines: 1}).Layout))
@@ -561,7 +562,7 @@ func (u *UI) layoutContactCard(gtx C, m *model.Message, maxW, metaH int, cols bu
 	}
 	ng := gtx
 	ng.Constraints = layout.Constraints{Max: image.Pt(w-size-gtx.Dp(14), 1<<20)}
-	nm := record(ng, u.label(15.5, name, cols.text, labelOpts{weight: font.SemiBold, maxLines: 2}).Layout)
+	nm := record(ng, u.labelOf(secretNames|secretMessages, 15.5, name, cols.text, labelOpts{weight: font.SemiBold, maxLines: 2}).Layout)
 	h := max(size, nm.size.Y) + gtx.Dp(8)
 	func() {
 		cg := gtx
@@ -699,13 +700,13 @@ func eventWhen(e *model.EventInfo, now time.Time) string {
 	if s.Year() != now.Year() {
 		layout += " 2006"
 	}
-	out := s.Format(layout) + " · " + s.Format("15:04")
+	out := s.Format(layout) + " · " + daytime.Format(s)
 	switch {
 	case e.End.IsZero():
 	case en.YearDay() == s.YearDay() && en.Year() == s.Year():
-		out += " – " + en.Format("15:04")
+		out += " – " + daytime.Format(en)
 	default:
-		out += " – " + en.Format("2 Jan, 15:04")
+		out += " – " + en.Format("2 Jan, "+daytime.Layout())
 	}
 	return out
 }

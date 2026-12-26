@@ -159,10 +159,9 @@ func (u *UI) shootCard(draw func(gtx C)) (string, error) {
 		Metric:      unit.Metric{PxPerDp: sharePx, PxPerSp: sharePx},
 		Constraints: layout.Exact(image.Pt(shareW, shareH)),
 	}
-	secret := u.secret
-	u.secret = 0 // privacy mode hides what's on screen, not what's sent
+	restore := u.unhidden() // privacy mode hides what's on screen, not what's sent
 	draw(gtx)
-	u.secret = secret
+	restore()
 	if err := win.Frame(&ops); err != nil {
 		return "", err
 	}

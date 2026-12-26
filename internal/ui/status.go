@@ -20,6 +20,7 @@ import (
 	"gioui.org/widget"
 	"gioui.org/widget/material"
 
+	"github.com/chomosuke9/wazzapclients/internal/daytime"
 	"github.com/chomosuke9/wazzapclients/internal/model"
 	"github.com/chomosuke9/wazzapclients/internal/ui/icon"
 )
@@ -41,11 +42,11 @@ type statusState struct {
 func statusTime(t, now time.Time) string {
 	switch {
 	case sameDay(t, now):
-		return "Today at " + t.Format("15:04")
+		return "Today at " + daytime.Format(t)
 	case sameDay(t, now.AddDate(0, 0, -1)):
-		return "Yesterday at " + t.Format("15:04")
+		return "Yesterday at " + daytime.Format(t)
 	}
-	return shortDate(t) + " at " + t.Format("15:04")
+	return shortDate(t) + " at " + daytime.Format(t)
 }
 
 // statusAge is how long ago an update was posted, as WhatsApp's viewer
@@ -229,7 +230,7 @@ func (u *UI) statusRowBody(gtx C, key string, t *model.StatusThread, title, sub 
 			gtx.Constraints.Min.X = gtx.Constraints.Max.X
 			if !mine {
 				// Privacy mode hides who posted, not when.
-				defer u.hiding(gtx, key, c.Hovered())()
+				defer u.hiding(gtx, secretNames, key, c.Hovered())()
 			}
 			bg := mix(p.Panel, p.Hover, u.hover(gtx, c))
 			return background(gtx, bg, 10, func(gtx C) D {
@@ -361,6 +362,7 @@ func (u *UI) listStatus(c *model.Chat) *model.StatusThread {
 // statusPreview fills a circle of px with an update's picture, or a text
 // status's words in small on its background color.
 func (u *UI) statusPreview(gtx C, t *model.StatusThread, up *model.StatusUpdate, px int) {
+	defer u.as(secretMessages)()
 	r := image.Rect(0, 0, px, px)
 	if len(up.Thumb) > 0 {
 		th := up.Thumb

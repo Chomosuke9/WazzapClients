@@ -159,7 +159,7 @@ func TestInteractiveExtra(t *testing.T) {
 	if offers(u) {
 		t.Error("the attach menu offers it though it's off")
 	}
-	u.ShowPage("extras")
+	u.ShowPage(extraMessages)
 	settingRowByKey(t, u, prefInteractive).run()
 	if !offers(u) || !offers(New(b)) {
 		t.Error("turned on, the attach menu doesn't offer it")

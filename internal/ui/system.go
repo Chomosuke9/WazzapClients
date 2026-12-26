@@ -8,6 +8,7 @@ import (
 	"gioui.org/text"
 	"gioui.org/unit"
 
+	"github.com/chomosuke9/wazzapclients/internal/daytime"
 	"github.com/chomosuke9/wazzapclients/internal/model"
 )
 
@@ -42,15 +43,16 @@ func (u *UI) layoutSystem(gtx C, c *model.Chat, m *model.Message, maxW int) D {
 	case restricted:
 		link = "Learn more"
 	}
-	// Privacy mode shows it under the pointer, as it does a message.
-	defer u.hiding(gtx, key, u.hovered[key] || btn.Hovered())()
+	// Privacy mode shows it under the pointer, as it does a message. Most
+	// say who did something, so it's hidden with the names too.
+	defer u.hiding(gtx, secretNames|secretMessages, key, u.hovered[key] || btn.Hovered())()
 	gtx.Constraints.Min = image.Point{}
 	gtx.Constraints.Max.X = min(gtx.Constraints.Max.X, maxW)
 	txt := m.Text
 	var mark layout.Widget
 	switch m.Notice {
 	case model.NoticeMissedCall:
-		txt += " at " + m.Time.Format("15:04")
+		txt += " at " + daytime.Format(m.Time)
 		mark = iconW(icCall, 16, p.Danger)
 	case model.NoticeSecurity:
 		mark = iconW(icLock, 14, p.DateChipText)

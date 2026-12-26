@@ -4,10 +4,12 @@ import (
 	"image"
 	"image/color"
 	"runtime"
+	"strings"
 
 	"gioui.org/io/key"
 	"gioui.org/op"
 	"gioui.org/text"
+	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
 
@@ -22,7 +24,19 @@ import (
 //
 // Hiding happens where text and pictures are drawn: hiding sets u.secret
 // for what is drawn next, which u.label, layoutSpans, drawAvatar and
-// messageImage read.
+// messageImage read. What it hides is of one of the parts below, each with
+// a switch of its own, and what's of another part inside it says so with
+// as or labelOf.
+
+// secretParts are kinds of things privacy mode hides, as a set.
+type secretParts uint8
+
+const (
+	secretAvatars  secretParts = 1 << iota // people's and groups' pictures
+	secretNames                            // and their names, wherever they show
+	secretPreviews                         // the chat list's last messages
+	secretMessages                         // what's in a chat: texts, pictures, files
+)
 
 // Preferences (Backend.Pref keys) of privacy mode, on when "on". The
 // toggle and screen recording blocking are extra features (extras.go),
@@ -33,10 +47,33 @@ const (
 	prefNoCapture     = "hide_capture"   // keep the window out of screen recordings
 )
 
+// privacyParts are the switches of what privacy mode hides, each on unless
+// its preference is "off".
+var privacyParts = []struct {
+	pref       string
+	part       secretParts
+	title, sub string
+}{
+	{"privacy_avatars", secretAvatars, "Profile pictures", "Of people and groups"},
+	{"privacy_names", secretNames, "Names", "Of people and groups, in the chat list and inside chats"},
+	{"privacy_previews", secretPreviews, "Message previews", "Last messages in the chat list"},
+	{"privacy_messages", secretMessages, "Messages", "Texts, photos and files inside chats"},
+}
+
+// privacyPartPrefs are the parts' preferences.
+func privacyPartPrefs() []string {
+	var out []string
+	for _, p := range privacyParts {
+		out = append(out, p.pref)
+	}
+	return out
+}
+
 type privacyState struct {
 	on        bool
 	toggle    bool // the extra feature that offers privacy mode
 	noCapture bool
+	parts     secretParts      // what the mode hides
 	fx        tween            // the mode turning on and off
 	v         float32          // fx this frame, eased
 	btn       widget.Clickable // in the title bar
@@ -48,6 +85,12 @@ func (u *UI) loadPrivacy() {
 	ps.toggle = extraOn(u.backend, prefPrivacyToggle)
 	ps.on = ps.toggle && extraOn(u.backend, prefPrivacy)
 	ps.noCapture = extraOn(u.backend, prefNoCapture)
+	ps.parts = 0
+	for _, p := range privacyParts {
+		if u.backend == nil || prefOn(u.backend, p.pref) {
+			ps.parts |= p.part
+		}
+	}
 	ps.fx.snap(ps.on)
 	ps.v = 0
 	if ps.on {
@@ -90,27 +133,67 @@ func (u *UI) updatePrivacy(gtx C) {
 	ps.v = smooth(ps.fx.step(gtx, ps.on, durHoverOut))
 }
 
-// hiding hides what is drawn until the returned function runs, unless
-// revealed is set (the pointer is on it). Each key fades on its own.
+// hiding hides what is drawn until the returned function runs, which is of
+// parts unless as says otherwise. It shows while revealed is set (the
+// pointer is on it). Each key fades on its own.
 //
-//	defer u.hiding(gtx, "row:"+id, hovered)()
-func (u *UI) hiding(gtx C, key string, revealed bool) (restore func()) {
-	prev := u.secret
-	if u.privacy.v == 0 {
-		u.secret = 0
-		return func() { u.secret = prev }
+//	defer u.hiding(gtx, secretPreviews, "row:"+id, hovered)()
+func (u *UI) hiding(gtx C, parts secretParts, key string, revealed bool) (restore func()) {
+	secret, veil := u.secret, u.veiled
+	u.veiled = 0
+	if u.privacy.v > 0 {
+		r := smooth(u.anims.fade(gtx, animKey{id: key, tag: tagReveal}, revealed, durHoverIn, durHoverOut))
+		u.veiled = u.privacy.v * (1 - r)
 	}
-	r := smooth(u.anims.fade(gtx, animKey{id: key, tag: tagReveal}, revealed, durHoverIn, durHoverOut))
-	u.secret = u.privacy.v * (1 - r)
+	u.secret = u.secretOf(parts)
+	return func() { u.secret, u.veiled = secret, veil }
+}
+
+// secretOf is how much something of parts is hidden here: all that hiding
+// hides if privacy mode hides any of them, or nothing.
+func (u *UI) secretOf(parts secretParts) float32 {
+	if u.privacy.parts&parts == 0 {
+		return 0
+	}
+	return u.veiled
+}
+
+// as says that what is drawn until the returned function runs is of
+// parts, inside something hidden: a name in a message. A label takes what
+// hides it as it's made, not as it's laid out: see labelOf.
+func (u *UI) as(parts secretParts) (restore func()) {
+	prev := u.secret
+	u.secret = u.secretOf(parts)
 	return func() { u.secret = prev }
+}
+
+// labelOf is a label (u.label) of parts.
+func (u *UI) labelOf(parts secretParts, size unit.Sp, txt string, col color.NRGBA, o ...labelOpts) labelStyle {
+	defer u.as(parts)()
+	return u.label(size, txt, col, o...)
+}
+
+// withMentions adds names to the parts of txt, a line drawn whole, if it
+// mentions someone by name.
+func (p secretParts) withMentions(txt string) secretParts {
+	for {
+		_, rest, ok := strings.Cut(txt, string(mentionStart))
+		if !ok {
+			return p
+		}
+		var name string
+		if name, txt, _ = strings.Cut(rest, string(mentionEnd)); mentionNames(name) {
+			return p | secretNames
+		}
+	}
 }
 
 // unhidden shows what is drawn until the returned function runs, inside
 // something hidden: times, ticks and counts.
 func (u *UI) unhidden() (restore func()) {
-	prev := u.secret
-	u.secret = 0
-	return func() { u.secret = prev }
+	secret, veil := u.secret, u.veiled
+	u.secret, u.veiled = 0, 0
+	return func() { u.secret, u.veiled = secret, veil }
 }
 
 // blurred reports whether pictures drawn now are blurred. They don't fade:
@@ -197,21 +280,34 @@ func (u *UI) layoutPrivacyButton(gtx C, w, h int) {
 	})
 }
 
-// privacyExtras is the Privacy section of the Extra features page.
-func (u *UI) privacyExtras() settingsSection {
+// privacyExtras is the extra features' Screen privacy page.
+func (u *UI) privacyExtras() []settingsSection {
 	ps := &u.privacy
-	rows := []settingRow{u.extraToggle(prefPrivacyToggle, "Privacy mode toggle",
-		"Add an eye to the title bar that hides names, messages and pictures until you point at them, "+
-			"for using "+appName+" where others can see your screen. "+shortcutMod()+"+Shift+P works too.",
+	secs := []settingsSection{{rows: []settingRow{u.extraToggle(prefPrivacyToggle, "Privacy mode toggle",
+		"Add an eye to the title bar that hides names, messages and pictures until you point at them",
 		&ps.toggle, func() {
 			if !ps.toggle && ps.on {
 				u.setPrivacyMode(false) // no way left to turn it off
 			}
-		})}
-	if runtime.GOOS == "windows" {
-		rows = append(rows, u.extraToggle(prefNoCapture, "Block screen recording",
-			"The window shows up black in screen recordings, screen sharing and screenshots, but stays as it is on your screen.",
-			&ps.noCapture, nil))
+		})}, note: shortcutMod() + "+Shift+P turns privacy mode on and off too."}}
+	if ps.toggle {
+		sec := settingsSection{title: "What privacy mode hides", details: true,
+			note: "Notifications hide who wrote and what they said whenever privacy mode is on."}
+		for _, p := range privacyParts {
+			on := ps.parts&p.part != 0
+			sec.rows = append(sec.rows, settingRow{key: p.pref, kind: setToggle, title: p.title, sub: p.sub, on: on, run: func() {
+				if setExtra(u.backend, p.pref, !on) {
+					ps.parts ^= p.part
+					u.rowGen++ // rows drawn before hide something else
+				}
+			}})
+		}
+		secs = append(secs, sec)
 	}
-	return settingsSection{title: "Privacy", rows: rows}
+	if runtime.GOOS == "windows" {
+		secs = append(secs, settingsSection{rows: []settingRow{u.extraToggle(prefNoCapture, "Block screen recording",
+			"The window shows up black in recordings, screen sharing and screenshots, but not on your own screen",
+			&ps.noCapture, nil)}})
+	}
+	return secs
 }

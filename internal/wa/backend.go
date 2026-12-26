@@ -1019,14 +1019,11 @@ func (b *Backend) handle(evt any) {
 		}
 		b.emit(model.TypingEvent{ChatID: chat.String(), Who: who, WhoID: whoID, Typing: e.State == types.ChatPresenceComposing})
 	case *events.Presence:
-		text := "online"
+		ev := model.PresenceEvent{ChatID: b.canonical(ctx, e.From).String(), Text: "online"}
 		if e.Unavailable {
-			text = ""
-			if !e.LastSeen.IsZero() {
-				text = "last seen " + lastSeen(e.LastSeen, time.Now())
-			}
+			ev.Text, ev.LastSeen = "", e.LastSeen
 		}
-		b.emit(model.PresenceEvent{ChatID: b.canonical(ctx, e.From).String(), Text: text})
+		b.emit(ev)
 
 	case *events.Pin:
 		var ts int64
@@ -1894,17 +1891,4 @@ func (b *Backend) fetchGroupName(j types.JID) {
 	}
 	_ = b.store.setName(b.ctx, j.String(), info.Name)
 	b.emitChat(j.String())
-}
-
-func lastSeen(t, now time.Time) string {
-	y1, m1, d1 := t.Date()
-	y2, m2, d2 := now.Date()
-	switch {
-	case y1 == y2 && m1 == m2 && d1 == d2:
-		return "today at " + t.Format("15:04")
-	case now.Sub(t) < 48*time.Hour && d2-d1 == 1:
-		return "yesterday at " + t.Format("15:04")
-	default:
-		return t.Format("02/01/2006") + " at " + t.Format("15:04")
-	}
 }

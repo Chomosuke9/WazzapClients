@@ -454,9 +454,9 @@ func (u *UI) layoutGIFTab(gtx C) D {
 	p := u.pal
 	if !g.on || g.key() == "" {
 		gtx.Constraints.Max.Y -= gtx.Dp(56) // above the tabs
-		msg := "Turn on GIF search in Settings > Extra features to find GIFs on KLIPY."
+		msg := "Turn on GIF search in Settings > Extra features > Media to find GIFs on KLIPY."
 		if g.on {
-			msg = "Enter a KLIPY API key in Settings > Extra features to search GIFs."
+			msg = "Enter a KLIPY API key in Settings > Extra features > Media to search GIFs."
 		}
 		return u.pickerMessage(gtx, msg)
 	}
@@ -528,7 +528,7 @@ func (u *UI) layoutGIFTab(gtx C) D {
 				var msg string
 				switch {
 				case errors.Is(g.err, klipy.ErrKey):
-					msg = "KLIPY refused the API key. Check it in Settings > Extra features."
+					msg = "KLIPY refused the API key. Check it in Settings > Extra features > Media."
 				case g.err != nil:
 					msg = "Couldn't load GIFs. Check your connection and try again."
 				case g.loading || g.want() != g.src || g.page == 0:
@@ -670,14 +670,14 @@ func (u *UI) pickerSearch(gtx C, ed *widget.Editor, hint string) D {
 	})
 }
 
-// gifSettings is GIF search's section of the Extra features page.
+// gifSettings is GIF search's section of the extra features' media page.
 func (u *UI) gifSettings() settingsSection {
 	g := &u.gifs
 	b := u.backend
 	on := g.on
-	sec := settingsSection{title: "GIFs", rows: []settingRow{
+	sec := settingsSection{rows: []settingRow{
 		{key: prefKlipy, kind: setToggle, on: on, title: "GIF search", // on by default
-			sub: "Search GIFs from KLIPY on the GIF tab of the emoji panel. What you search for goes to KLIPY",
+			sub: "Search KLIPY from the emoji panel's GIF tab. What you search for goes to KLIPY",
 			run: func() {
 				g.on = !on
 				setExtra(b, prefKlipy, !on)

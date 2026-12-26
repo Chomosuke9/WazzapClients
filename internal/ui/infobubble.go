@@ -13,6 +13,7 @@ import (
 	"gioui.org/op/paint"
 	"gioui.org/unit"
 
+	"github.com/chomosuke9/wazzapclients/internal/daytime"
 	"github.com/chomosuke9/wazzapclients/internal/model"
 )
 
@@ -357,7 +358,7 @@ func (u *UI) infoDocCard(gtx C, g *galleryState, m *model.Message, w int, cardBg
 func (u *UI) infoBubbleMeta(gtx C, tab model.GalleryKind, m *model.Message, meta color.NRGBA) D {
 	p := u.pal
 	gtx.Constraints.Min = image.Point{}
-	when := m.Time.In(u.now().Location()).Format("15:04")
+	when := daytime.Format(m.Time.In(u.now().Location()))
 	if tab == model.GalleryDocs {
 		when = shortDate(m.Time.In(u.now().Location()))
 	}

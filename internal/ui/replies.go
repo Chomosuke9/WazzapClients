@@ -234,7 +234,7 @@ func (u *UI) repliesHeader(gtx C) D {
 						layout.Rigid(u.label(15.5, title, p.Text, labelOpts{weight: font.SemiBold, maxLines: 1}).Layout),
 						layout.Rigid(layout.Spacer{Height: 1}.Layout),
 						layout.Rigid(func(gtx C) D {
-							defer u.hiding(gtx, "replieshead", false)()
+							defer u.hiding(gtx, secretNames|secretMessages, "replieshead", false)()
 							return u.label(13, who+": "+previewText(sub), p.TextSecondary, labelOpts{maxLines: 1}).Layout(gtx)
 						}),
 					)
@@ -307,7 +307,7 @@ func (u *UI) replyRow(gtx C, r model.Reply, m *model.Message, first bool) D {
 	}
 	left, right := gtx.Dp(46), gtx.Dp(16)
 	w := gtx.Constraints.Max.X
-	unhide := u.hiding(gtx, m.ID, u.hovered[m.ID] || u.textSel.id == m.ID)
+	unhide := u.hiding(gtx, secretMessages, m.ID, u.hovered[m.ID] || u.textSel.id == m.ID)
 	bgtx := gtx
 	bgtx.Constraints = layout.Constraints{Max: image.Pt(max(w-left-right, gtx.Dp(120)), 1<<20)}
 	bub := record(bgtx, func(gtx C) D {

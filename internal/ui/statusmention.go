@@ -45,7 +45,7 @@ func statusMentionPoster(c *model.Chat, m *model.Message) string {
 
 // statusMentionLines are a status mention card's two lines.
 func (u *UI) statusMentionLines(c *model.Chat, m *model.Message, textCol, secondary color.NRGBA) (title, note layout.Widget) {
-	return u.label(14.5, "Status "+plainText(statusMentionPoster(c, m)), textCol, labelOpts{weight: font.SemiBold, maxLines: 1}).Layout,
+	return u.labelOf(secretNames|secretMessages, 14.5, "Status "+plainText(statusMentionPoster(c, m)), textCol, labelOpts{weight: font.SemiBold, maxLines: 1}).Layout,
 		u.label(13, "@ "+statusMentionNote(m.StatusMention), secondary, labelOpts{maxLines: 1}).Layout
 }
 

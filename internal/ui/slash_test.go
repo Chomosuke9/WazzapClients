@@ -244,8 +244,10 @@ func TestExtrasOffByDefault(t *testing.T) {
 		t.Error("Raw quality offered while off")
 	}
 
-	u.ShowPage("extras")
-	for _, key := range []string{prefSlash, prefExtendedMentions, prefRawPhotos, model.PrefPremiumStickers} {
+	for _, r := range [][2]string{{extraSlash, prefSlash}, {extraMessages, prefExtendedMentions},
+		{extraMedia, prefRawPhotos}, {extraMedia, model.PrefPremiumStickers}} {
+		key := r[1]
+		u.ShowPage(r[0])
 		settingRowByKey(t, u, key).run()
 		u.settings.stale = true
 		if b.Pref(key) != "on" || !settingRowByKey(t, u, key).on {

@@ -14,6 +14,7 @@ import (
 	"gioui.org/unit"
 	"gioui.org/widget"
 
+	"github.com/chomosuke9/wazzapclients/internal/daytime"
 	"github.com/chomosuke9/wazzapclients/internal/model"
 	"github.com/chomosuke9/wazzapclients/internal/ui/icon"
 	"github.com/chomosuke9/wazzapclients/internal/ui/styledtext"
@@ -681,7 +682,7 @@ func (u *UI) notifRows(gtx C, c *model.Chat) []layout.Widget {
 	case c.Muted && c.MuteUntil.IsZero():
 		sub = "Always"
 	case c.Muted:
-		sub = "Until " + shortDate(c.MuteUntil) + " " + c.MuteUntil.Format("15:04")
+		sub = "Until " + shortDate(c.MuteUntil) + " " + daytime.Format(c.MuteUntil)
 	}
 	return []layout.Widget{
 		func(gtx C) D {
@@ -792,7 +793,7 @@ func (u *UI) changeRows() []layout.Widget {
 				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 					layout.Rigid(u.label(15.5, memberChangeText(ch), p.Text, labelOpts{maxLines: 2}).Layout),
 					layout.Rigid(layout.Spacer{Height: 3}.Layout),
-					layout.Rigid(u.label(13, dateChip(ch.Time, u.now())+" at "+ch.Time.Format("15:04"), p.TextSecondary).Layout),
+					layout.Rigid(u.label(13, dateChip(ch.Time, u.now())+" at "+daytime.Format(ch.Time), p.TextSecondary).Layout),
 				)
 			})
 		})
