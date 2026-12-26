@@ -203,7 +203,7 @@ func (u *UI) userCommandSettings() []settingsSection {
 	}
 	note := "Commands run on this computer, from your account, and can do anything with it. Look inside a file before you add it."
 	if !u.slash.on {
-		note += " They need Slash commands, on the Extra features page."
+		note += " They need Slash commands, in Extra features."
 	}
 	return append(secs, settingsSection{note: note})
 }

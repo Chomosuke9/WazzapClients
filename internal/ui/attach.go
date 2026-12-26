@@ -23,6 +23,7 @@ import (
 
 	"github.com/chomosuke9/wazzapclients/internal/auto"
 	"github.com/chomosuke9/wazzapclients/internal/camera"
+	"github.com/chomosuke9/wazzapclients/internal/daytime"
 	"github.com/chomosuke9/wazzapclients/internal/filepick"
 	"github.com/chomosuke9/wazzapclients/internal/model"
 	"github.com/chomosuke9/wazzapclients/internal/osclip"
@@ -893,8 +894,8 @@ type pollState struct {
 	options  []*widget.Editor
 	multiple bool
 	hide     bool // hide voter names
-	// ends sets an end time: endDate (2006-01-02) and endTime (15:04),
-	// local time.
+	// ends sets an end time: endDate (2006-01-02) and endTime (on the
+	// system's clock), local time.
 	ends             bool
 	endDate, endTime widget.Editor
 	list             widget.List
@@ -940,9 +941,8 @@ func (pl *pollState) poll(now time.Time) (model.Poll, bool) {
 
 // end reads the end time, and whether it is a time after now.
 func (pl *pollState) end(now time.Time) (time.Time, bool) {
-	t, err := time.ParseInLocation("2006-01-02 15:04",
-		trimSpace(pl.endDate.Text())+" "+trimSpace(pl.endTime.Text()), now.Location())
-	return t, err == nil && t.After(now)
+	t, ok := parseLocal(&pl.endDate, &pl.endTime, now.Location())
+	return t, ok && t.After(now)
 }
 
 // startEnd fills in the end time WhatsApp suggests: a day from now, at
@@ -950,7 +950,7 @@ func (pl *pollState) end(now time.Time) (time.Time, bool) {
 func (pl *pollState) startEnd(now time.Time) {
 	t := now.Truncate(time.Minute).Add(time.Minute + 24*time.Hour)
 	pl.endDate.SetText(t.Format("2006-01-02"))
-	pl.endTime.SetText(t.Format("15:04"))
+	pl.endTime.SetText(daytime.Format(t))
 }
 
 // pollPanel is the "Create poll" dialog: a question, options that grow as

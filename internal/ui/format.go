@@ -3,6 +3,8 @@ package ui
 import (
 	"strings"
 	"time"
+
+	"github.com/chomosuke9/wazzapclients/internal/daytime"
 )
 
 func trimSpace(s string) string { return strings.TrimSpace(s) }
@@ -26,7 +28,7 @@ func daysAgo(t, now time.Time) int {
 func listTime(t, now time.Time) string {
 	switch d := daysAgo(t, now); {
 	case d == 0:
-		return t.Format("15:04")
+		return daytime.Format(t)
 	case d == 1:
 		return "Yesterday"
 	case d < 7:

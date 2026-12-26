@@ -89,6 +89,47 @@ func TestArchivedRow(t *testing.T) {
 
 }
 
+// TestArchivedRail checks Settings > Chats > Archived in the sidebar: the
+// row leaves the list for a button on the rail, which opens the page from
+// anywhere and, once it's open, hides the list as the others do.
+func TestArchivedRail(t *testing.T) {
+	u, b, frame, _ := chatListUI(t)
+	s := &u.sidebar
+	u.ShowPage("chatsettings")
+	settingRowByKey(t, u, prefArchivedRail).run()
+	if !u.rail.archive || !New(b).rail.archive || !slices.Contains(appPrefs, prefArchivedRail) {
+		t.Fatal("the switch didn't stay on")
+	}
+	u.setPage(pageChats)
+	frame()
+	if s.archivedRow || u.listRow(0) != 0 {
+		t.Error("the row is still in the list")
+	}
+
+	u.setPage(pageStatus)
+	s.filter = filterGroups
+	frame()
+	u.rail.archived.Click()
+	frame()
+	frame()
+	if got := visibleIDs(u); u.page != pageChats || !s.showArchived || !slices.Equal(got, []string{"old-project"}) {
+		t.Errorf("the button opened page %v (archived %v) with %v", u.page, s.showArchived, got)
+	}
+	if a := u.railSel.of(&u.rail.chats); a == 1 {
+		t.Error("Chats is still the button marked as open")
+	}
+	u.rail.archived.Click()
+	frame()
+	if !u.split.hidden || !s.showArchived {
+		t.Errorf("a second click: hidden %v, archived %v; want the list hidden", u.split.hidden, s.showArchived)
+	}
+	u.rail.chats.Click()
+	frame()
+	if s.showArchived || u.split.hidden || u.page != pageChats {
+		t.Error("Chats didn't go back to the chats")
+	}
+}
+
 // TestSelectChatsBar checks that in select mode a row and its checkbox both
 // pick it (nothing opens, as in WhatsApp), and the bar's menu acts on those
 // picked.

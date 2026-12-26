@@ -14,6 +14,7 @@ import (
 	"gioui.org/unit"
 	"gioui.org/widget"
 
+	"github.com/chomosuke9/wazzapclients/internal/daytime"
 	"github.com/chomosuke9/wazzapclients/internal/desktop"
 	"github.com/chomosuke9/wazzapclients/internal/filepick"
 	"github.com/chomosuke9/wazzapclients/internal/model"
@@ -22,10 +23,13 @@ import (
 
 // Preferences of the Chats and Account settings (Backend.Pref keys).
 const (
-	prefTheme       = "theme"      // "light", "dark" or "" (the system's, the default)
-	prefDoodles     = "doodles"    // wallpaper doodles, unless a chat's own theme says (bareWall); on unless "off"
-	prefEnterSend   = "enter_send" // Enter sends; on unless "off"
-	prefSecurityMsg = "security_notifications"
+	prefTheme     = "theme"      // "light", "dark" or "" (the system's, the default)
+	prefDoodles   = "doodles"    // wallpaper doodles, unless a chat's own theme says (bareWall); on unless "off"
+	prefEnterSend = "enter_send" // Enter sends; on unless "off"
+	// Archived is a button on the rail instead of the chat list's first
+	// row; off unless "on".
+	prefArchivedRail = "archived_rail"
+	prefSecurityMsg  = "security_notifications"
 	// Previews of the links you send, which ask the linked site for its
 	// title and picture; on unless "off".
 	prefLinkPreviews = "link_previews"
@@ -72,6 +76,7 @@ type settingRow struct {
 	danger     bool
 	dim        bool       // greyed, as WhatsApp shows a row with nothing to do
 	trailing   *icon.Icon // e.g. a chevron for rows that open a page
+	value      string     // before trailing, e.g. "On" for a page's only switch
 	run        func()
 	w          layout.Widget // setCustom
 	// show hides the row while it returns false; nil shows it.
@@ -85,6 +90,9 @@ type settingsSection struct {
 	title string
 	rows  []settingRow
 	note  string // shown after the rows
+	// details says the switches are of one in a section above, not features
+	// of their own, for the Extra features page's counts.
+	details bool
 }
 
 // settingsViews names settings pages for ShowPage (screenshots).
@@ -125,6 +133,11 @@ var settingsViews = map[string]struct {
 	"accounts":       {settingAccount, ""},
 	"accountmode":    {settingAccount, "acct:accounts/2"},
 	"accountcheck":   {settingAccount, "acct:accounts/3"},
+	extraSlash:       {settingExtras, extraSlash},
+	extraMessages:    {settingExtras, extraMessages},
+	extraMedia:       {settingExtras, extraMedia},
+	extraScreen:      {settingExtras, extraScreen},
+	extraWatch:       {settingExtras, extraWatch},
 	"snippets":       {settingExtras, "snippets"},
 	"gray":           {settingExtras, "gray"},
 	"commands":       {settingExtras, "commands"},
@@ -198,6 +211,8 @@ func (u *UI) settingsBack() {
 		u.openSettingsSub("transcripts")
 	case s.sub == "translateto":
 		u.openSettingsSub("translations")
+	case s.sub == "commands":
+		u.openSettingsSub(extraSlash)
 	case s.sub != "":
 		u.openSettingsSub("")
 	default:
@@ -257,6 +272,16 @@ func settingsSubTitle(sub string) string {
 		return "Groups"
 	case "notifystatus":
 		return "Status"
+	case extraSlash:
+		return "Slash commands"
+	case extraMessages:
+		return "Messages"
+	case extraMedia:
+		return "Media"
+	case extraScreen:
+		return "Screen privacy"
+	case extraWatch:
+		return "Smartwatch"
 	case "gray":
 		return "Ethically gray features"
 	case "commands":
@@ -330,6 +355,16 @@ func (u *UI) settingsSubPage(sub string) []settingsSection {
 		return u.usernameSettings()
 	case "accountinfo":
 		return u.accountInfoSettings()
+	case extraSlash:
+		return u.slashSettings()
+	case extraMessages:
+		return u.extraMessageSettings()
+	case extraMedia:
+		return u.extraMediaSettings()
+	case extraScreen:
+		return u.privacyExtras()
+	case extraWatch:
+		return u.remoteSettings()
 	case "gray":
 		return u.graySettings()
 	case "commands":
@@ -432,6 +467,13 @@ func (u *UI) categoryPage(k int) []settingsSection {
 					trailing: icChevronRight, run: func() { u.openChatTheme(nil) }},
 				{key: prefEmojiStyle, title: "Emoji style", sub: emojiStyles[emojiStyle()].title,
 					trailing: icChevronRight, run: func() { u.openSettingsSub("emoji") }},
+				{key: prefArchivedRail, kind: setToggle, title: "Archived in the sidebar",
+					sub: "Above your profile picture instead of at the top of the chat list", on: u.rail.archive,
+					run: func() {
+						if on := !u.rail.archive; setExtra(b, prefArchivedRail, on) {
+							u.rail.archive = on
+						}
+					}},
 			}},
 			{title: "Chat settings", rows: []settingRow{
 				{key: "uploadquality", title: "Media upload quality",
@@ -696,7 +738,7 @@ func (u *UI) accountSettings() []settingsSection {
 		info = append(info, u.settingInfoRow("lid", "Linked ID (LID)", a.LID))
 	}
 	if !a.Linked.IsZero() {
-		info = append(info, u.settingInfoRow("linked", "Linked on", a.Linked.Format("2 January 2006, 15:04")))
+		info = append(info, u.settingInfoRow("linked", "Linked on", a.Linked.Format("2 January 2006, "+daytime.Layout())))
 	}
 	info = append(info, u.settingInfoRow("device", "This device", appName+" on "+osName()))
 	secs := []settingsSection{{rows: []settingRow{
@@ -1267,9 +1309,17 @@ func (u *UI) layoutSettingRow(gtx C, r *settingRow) D {
 	}
 	it := listItem{ic: r.ic, title: r.title, sub: r.sub, danger: r.danger, dim: r.dim, glyph: r.glyph}
 	if r.trailing != nil {
-		ic := r.trailing
+		ic, value := r.trailing, r.value
 		it.trailing = func(gtx C) D {
-			return layout.Inset{Left: 8, Right: 14}.Layout(gtx, iconW(ic, 22, p.TextSecondary))
+			return layout.Inset{Left: 8, Right: 14}.Layout(gtx, func(gtx C) D {
+				if value == "" {
+					return drawIcon(gtx, ic, 22, p.TextSecondary)
+				}
+				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+					layout.Rigid(u.label(14, value, p.Green, labelOpts{maxLines: 1}).Layout),
+					layout.Rigid(layout.Spacer{Width: 2}.Layout),
+					layout.Rigid(iconW(ic, 22, p.TextSecondary)))
+			})
 		}
 	}
 	switch r.kind {

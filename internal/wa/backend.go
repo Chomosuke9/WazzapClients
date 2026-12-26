@@ -32,6 +32,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	_ "modernc.org/sqlite" // pure-Go SQLite driver, registers "sqlite"
 
+	"github.com/chomosuke9/wazzapclients/internal/daytime"
 	"github.com/chomosuke9/wazzapclients/internal/model"
 )
 
@@ -1901,10 +1902,10 @@ func lastSeen(t, now time.Time) string {
 	y2, m2, d2 := now.Date()
 	switch {
 	case y1 == y2 && m1 == m2 && d1 == d2:
-		return "today at " + t.Format("15:04")
+		return "today at " + daytime.Format(t)
 	case now.Sub(t) < 48*time.Hour && d2-d1 == 1:
-		return "yesterday at " + t.Format("15:04")
+		return "yesterday at " + daytime.Format(t)
 	default:
-		return t.Format("02/01/2006") + " at " + t.Format("15:04")
+		return t.Format("02/01/2006") + " at " + daytime.Format(t)
 	}
 }

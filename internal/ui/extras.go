@@ -150,85 +150,131 @@ func (u *UI) grayToggle(key, title, sub string, flag *bool, changed func()) sett
 	return r
 }
 
-// extrasSettings is the Extra features page. The ethically gray ones have
-// a page of their own (graySettings).
+// The pages inside Extra features (settingsState.sub), besides "commands",
+// "snippets", "bots" and "gray".
+const (
+	extraSlash    = "extraslash"
+	extraMessages = "extramessages"
+	extraMedia    = "extramedia"
+	extraScreen   = "extrascreen"
+	extraWatch    = "extrawatch"
+)
+
+// extrasSettings is the Extra features page: a short list of pages, each
+// with the switches of one kind and what they do. A new switch goes on one
+// of those pages, not here, and a row's description stays on one line.
 func (u *UI) extrasSettings() []settingsSection {
-	secs := []settingsSection{
-		{title: "Slash commands", rows: []settingRow{
-			u.extraToggle(prefSlash, "Slash commands", "Type / at the start of a message to run a command, like in Discord. Start it with // to send it as text",
-				&u.slash.on, func() { u.conv.richFor = "" }), // the composer starts or stops showing commands
-			{key: "usercmds", title: "Your commands", sub: "Add commands from files, and turn them off or remove them",
-				trailing: icChevronRight, run: func() { u.openSettingsSub("commands") }},
-			{key: "snippets", title: "Snippets", sub: "Messages and payloads /snippet sends",
-				trailing: icChevronRight, run: func() { u.openSettingsSub("snippets") }},
-		}, note: "Commands run on this computer, from your account. Group commands work in groups you administer."},
-		{title: "Bots", rows: []settingRow{
-			{key: "bots", title: "Bot builder", sub: "When someone writes something, answer it or do something, with rules or your own JavaScript",
-				trailing: icChevronRight, run: func() { u.openSettingsSub("bots") }},
+	page := func(sub string, ic *icon.Icon, desc, value string) settingRow {
+		return settingRow{key: sub, ic: ic, title: settingsSubTitle(sub), sub: desc, value: value,
+			trailing: icChevronRight, run: func() { u.openSettingsSub(sub) }}
+	}
+	// A page says how many of its switches are on, one with a single
+	// feature that it's on, and either nothing while all is off.
+	on := func(b bool) string {
+		if b {
+			return "On"
+		}
+		return ""
+	}
+	count := func(secs []settingsSection) string {
+		n := 0
+		for _, sec := range secs {
+			for _, r := range sec.rows {
+				if r.kind == setToggle && r.on && !sec.details {
+					n++
+				}
+			}
+		}
+		if n == 0 {
+			return ""
+		}
+		return itoa(n) + " on"
+	}
+	return []settingsSection{
+		{rows: []settingRow{
+			page(extraSlash, icTerminal, "Type / to run one", on(u.slash.on)),
+			page("snippets", icDocument, "Messages saved for reuse", ""),
+			page("bots", icRobot, "Automatic answers", on(u.bots != nil && u.bots.Enabled())),
+			page(extraMessages, icBubble, "Mentions, buttons", count(u.extraMessageSettings())),
+			page(extraMedia, icPhotoLibrary, "Photos, GIFs, stickers", count(u.extraMediaSettings())),
+			page(extraScreen, icVisibilityOff, "Hide chats from others", count(u.privacyExtras())),
+			page(extraWatch, icDevices, "Chats on your watch", on(extraOn(u.backend, prefRemote))),
 		}},
-		{title: "Mentions", rows: []settingRow{
+		{rows: []settingRow{
+			page("gray", icExtensionGray, "Edit history and more", count(u.graySettings())),
+		}, note: "Extra features aren't made by WhatsApp. They only use what WhatsApp lets every linked device do."},
+	}
+}
+
+// slashSettings is the Slash commands page: the switch, your own commands
+// and the list of the app's.
+func (u *UI) slashSettings() []settingsSection {
+	yours := "Add your own from JavaScript files"
+	if n := len(u.userCmds); n > 0 {
+		yours = fmt.Sprintf("%d added", n)
+	}
+	list := settingsSection{title: "Commands", note: "More are in Ethically gray features, each with a switch of its own."}
+	for _, c := range command.All {
+		if c.Gray {
+			continue
+		}
+		list.rows = append(list.rows, settingRow{key: "cmd:" + c.Name, kind: setCustom, w: func(gtx C) D {
+			return layout.Inset{Left: 18.5, Right: 29}.Layout(gtx, func(gtx C) D {
+				return u.layoutCommandRow(gtx, c, -1, nil, gtx.Dp(64))
+			})
+		}})
+	}
+	return []settingsSection{
+		{rows: []settingRow{
+			u.extraToggle(prefSlash, "Slash commands", "Type / at the start of a message to run a command, like in Discord",
+				&u.slash.on, func() { u.conv.richFor = "" }), // the composer starts or stops showing commands
+			{key: "commands", title: settingsSubTitle("commands"), sub: yours,
+				trailing: icChevronRight, run: func() { u.openSettingsSub("commands") }},
+		}, note: "Start a message with // to send it as text. Commands run on this computer, from your account. Group commands work in groups you administer."},
+		list,
+	}
+}
+
+// extraMessageSettings is the Messages page of the extra features.
+func (u *UI) extraMessageSettings() []settingsSection {
+	return []settingsSection{
+		{rows: []settingRow{
 			u.extraToggle(prefExtendedMentions, "Extended mentions",
-				"Type @admin in a group to mention its admins, or a custom mention, like @Tim frontend, for people you pick. In a private chat, type @ to mention the person you're talking to, or yourself",
+				"@admin mentions a group's admins, and names you make, like @Tim frontend, the people you pick",
 				&u.extendedMentions, nil),
-		}, note: "Make custom mentions from a group's ⋮ menu or its info. They're kept on this computer, for this account."},
-		{title: "Interactive messages", rows: []settingRow{
+		}, note: "Make custom mentions from a group's ⋮ menu or its info. They're kept on this computer, for this account. " +
+			"In a private chat, type @ to mention the person you're talking to, or yourself."},
+		{rows: []settingRow{
 			u.extraToggle(prefInteractive, "Interactive message builder",
-				"Add Interactive message to the attach menu, to send the messages bots do: buttons, lists, carousels, offers and more",
+				"Send buttons, lists, carousels and offers, as bots do, from the attach menu",
 				&u.interactive, nil),
 		}, note: "WhatsApp's apps don't show every kind. The builder says which ones do before you send."},
-		u.privacyExtras(),
-		{title: "Photos", rows: []settingRow{
-			u.extraToggle(prefRawPhotos, "Raw quality", "Offer Raw when sending photos: JPEG and PNG files go as they are, not scaled or compressed",
+		{rows: []settingRow{
+			u.extraToggle(prefHideMetaAI, "Hide Meta AI",
+				"Take its buttons off the left bar and the start page. Its chat stays in your chat list",
+				&u.hideMetaAI, nil),
+		}},
+	}
+}
+
+// extraMediaSettings is the Media page of the extra features.
+func (u *UI) extraMediaSettings() []settingsSection {
+	return []settingsSection{
+		{rows: []settingRow{
+			u.extraToggle(prefRawPhotos, "Raw quality", "Offer to send JPEG and PNG photos as they are, not scaled or compressed",
 				&u.rawPhotos, func() {
 					if !u.rawPhotos && u.attach.quality == model.QualityRaw {
 						u.attach.quality = model.QualityHD // the pref keeps Raw, for when it's back on
 					}
 				}),
 		}},
-		{title: "Stickers", rows: []settingRow{
-			u.extraToggle(model.PrefPremiumStickers, "Premium stickers",
-				"Add a diamond to the sticker picker that sends your stickers as premium while it's on: people without premium can't save them. They don't get a premium sticker's effect, which is part of its file",
-				&u.premiumStickers, nil),
-		}},
-		{title: "Meta AI", rows: []settingRow{
-			u.extraToggle(prefHideMetaAI, "Hide Meta AI",
-				"Take the Meta AI button off the left bar and Ask Meta AI off the start page. Its chat stays in your chat list",
-				&u.hideMetaAI, nil),
-		}},
 		u.gifSettings(),
-		u.remoteSettings(),
-		{rows: []settingRow{{key: "gray", ic: icExtensionGray, title: "Ethically gray features",
-			sub: "Edit history, deleted messages, view once and more", run: func() { u.openSettingsSub("gray") }}},
-			note: "Extra features aren't made by WhatsApp. They only use what WhatsApp lets every linked device do."},
+		{rows: []settingRow{
+			u.extraToggle(model.PrefPremiumStickers, "Premium stickers",
+				"Add a diamond to the sticker picker. While it's on, people without premium can't save the stickers you send",
+				&u.premiumStickers, nil),
+		}, note: "They don't get a premium sticker's effect, which is part of its file."},
 	}
-	if u.slash.on {
-		var cmds []*command.Command
-		for _, c := range command.All {
-			if !c.Gray { // gray ones have a switch of their own
-				cmds = append(cmds, c)
-			}
-		}
-		// A row that shows or hides the list, under the switch that turns
-		// them on.
-		title, ic := fmt.Sprintf("Show the %d commands", len(cmds)), icChevronRight
-		if u.cmdsOpen {
-			title, ic = "Hide the commands", icChevron
-		}
-		sec := settingsSection{title: "Commands", rows: []settingRow{{key: "cmds", title: title, trailing: ic,
-			run: func() { u.cmdsOpen = !u.cmdsOpen }}}}
-		for _, c := range cmds {
-			if !u.cmdsOpen {
-				break
-			}
-			sec.rows = append(sec.rows, settingRow{key: "cmd:" + c.Name, kind: setCustom, w: func(gtx C) D {
-				return layout.Inset{Left: 18.5, Right: 29}.Layout(gtx, func(gtx C) D {
-					return u.layoutCommandRow(gtx, c, -1, nil, gtx.Dp(64))
-				})
-			}})
-		}
-		secs = append(secs[:1], append([]settingsSection{sec}, secs[1:]...)...)
-	}
-	return secs
 }
 
 // graySettings is the Ethically gray features page: features that let you
@@ -261,7 +307,7 @@ func (u *UI) graySettings() []settingsSection {
 		}))
 	}
 	if !u.slash.on {
-		cmds.note = "These also need Slash commands, on the Extra features page."
+		cmds.note = "These also need Slash commands, in Extra features."
 	}
 	return append(secs, cmds)
 }

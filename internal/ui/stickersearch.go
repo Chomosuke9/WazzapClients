@@ -200,7 +200,7 @@ func (u *UI) layoutFoundStickers(gtx C) D {
 				msg := "No stickers found"
 				switch {
 				case errors.Is(f.err, klipy.ErrKey):
-					msg = "KLIPY refused the API key. Check it in Settings > Extra features."
+					msg = "KLIPY refused the API key. Check it in Settings > Extra features > Media."
 				case f.err != nil:
 					msg = "Couldn't load stickers. Check your connection and try again."
 				case f.loading || f.q != f.typed:

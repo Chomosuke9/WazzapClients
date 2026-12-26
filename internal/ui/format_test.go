@@ -65,3 +65,50 @@ func TestLakhCounts(t *testing.T) {
 		t.Error("India's locales aren't told apart")
 	}
 }
+
+// TestTwelveHourClock switches the system to a 12-hour clock: times follow
+// once the window gets focus, and those typed in the dialogs are read back.
+func TestTwelveHourClock(t *testing.T) {
+	st := newSlashTest(t, "rina")
+	u := st.u
+	defer func(f func() bool) { systemTwelveHour = f; u.readClock() }(systemTwelveHour)
+	now := time.Date(2026, 10, 2, 9, 0, 0, 0, time.UTC)
+	at := time.Date(2026, 10, 2, 21, 5, 0, 0, time.UTC)
+	if got := listTime(at, now); got != "21:05" {
+		t.Fatalf("24-hour: %q", got)
+	}
+	gen := u.rowGen
+	systemTwelveHour = func() bool { return true }
+	u.readClock()
+	if u.rowGen == gen {
+		t.Error("rows drawn with the other clock are reused")
+	}
+	for _, c := range []struct{ got, want string }{
+		{listTime(at, now), "9:05 PM"},
+		{statusTime(at, now), "Today at 9:05 PM"},
+		{scheduledAt(at, now), "Today at 9:05 PM"},
+		{schedulePicks(now)[1].label, "Tonight, 8:00 PM"},
+	} {
+		if c.got != c.want {
+			t.Errorf("%q, want %q", c.got, c.want)
+		}
+	}
+
+	u.openPoll()
+	pl := &u.dialog.poll
+	pl.startEnd(now)
+	if got := pl.endTime.Text(); got != "9:01 AM" {
+		t.Errorf("a poll's end reads %q", got)
+	}
+	if end, ok := pl.end(now); !ok || !end.Equal(now.Add(24*time.Hour+time.Minute)) {
+		t.Errorf("a poll ends %v, %v", end, ok)
+	}
+	pl.endTime.SetText("21:30") // the other clock still works
+	if end, ok := pl.end(now); !ok || end.Hour() != 21 || end.Minute() != 30 {
+		t.Errorf("21:30 reads as %v, %v", end, ok)
+	}
+	u.setScheduleTime(at)
+	if got, _ := parseLocal(&u.sched.date, &u.sched.clock, time.UTC); !got.Equal(at) {
+		t.Errorf("%q reads back as %v", u.sched.clock.Text(), got)
+	}
+}

@@ -104,7 +104,7 @@ func (u *UI) layoutPinnedBanner(gtx C, m *model.Message) D {
 		u.ctx = ctxMenu{kind: ctxPinned, chatID: pins.chat, at: u.mouse}
 	}
 	gtx.Constraints.Min.X = gtx.Constraints.Max.X
-	defer u.hiding(gtx, "pinned", cl.Hovered())()
+	defer u.hiding(gtx, secretMessages, "pinned", cl.Hovered())()
 	return clickable(gtx, cl, func(gtx C) D {
 		bg := mix(p.Panel, p.Hover, u.hover(gtx, cl))
 		d := background(gtx, bg, 0, func(gtx C) D {
@@ -118,9 +118,9 @@ func (u *UI) layoutPinnedBanner(gtx C, m *model.Message) D {
 					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 						layout.Rigid(iconW(icPin, 20, p.TextSecondary)),
 						layout.Rigid(layout.Spacer{Width: 16}.Layout),
-						layout.Rigid(u.label(14.5, who, p.TextSecondary, labelOpts{weight: font.Medium, maxLines: 1}).Layout),
+						layout.Rigid(u.labelOf(secretNames, 14.5, who, p.TextSecondary, labelOpts{weight: font.Medium, maxLines: 1}).Layout),
 						layout.Rigid(u.label(14.5, ": ", p.TextSecondary, labelOpts{weight: font.Medium, maxLines: 1}).Layout),
-						layout.Flexed(1, u.label(14.5, firstLine(txt), p.TextSecondary, labelOpts{maxLines: 1}).Layout),
+						layout.Flexed(1, u.labelOf(secretMessages.withMentions(m.Text), 14.5, firstLine(txt), p.TextSecondary, labelOpts{maxLines: 1}).Layout),
 						layout.Rigid(func(gtx C) D {
 							// A ⌄ while the pointer is over the banner, as
 							// WhatsApp Web shows it, for Unpin.

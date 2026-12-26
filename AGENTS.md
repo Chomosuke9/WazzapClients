@@ -330,6 +330,12 @@ Gotchas already found in the pinned version (v0.10.x):
   in a chat (album, sticker run, scheduled, system...) and banner calls it itself. What's
   hidden takes the room it takes shown: size a picture by `clearImage`, never by the
   blurred one, which is 12 px across.
+- What privacy mode hides is of four parts, each with a switch (`privacyParts`): profile
+  pictures, names, the chat list's previews and messages. `u.hiding` takes the part of
+  what it wraps; a name, picture or preview inside something of another part says so with
+  `u.as` or `u.labelOf` (a label takes what hides it as it's made, not as it's laid out).
+  Text that names someone (a system message, a preview with a mention) is of both parts,
+  and hidden with either. Never set `u.secret` yourself: `u.unhidden` shows something.
 - A list in the composer: a line's leading "- " or "* " is drawn as a bullet
   (`bulletAt`, `composertext.go`), and `listKeys` reads Shift+Enter (Enter too, when
   it adds a line) before the editor: it starts the next item, or ends the list on an
@@ -1087,7 +1093,8 @@ internal/ui/       Gio UI: login/QR, nav rail, pages (chats, status, channels, c
                    Tidy up) in flowcanvas.go, the kinds of blocks, their cards and forms in flowblocks.go, and the Interactive
                    message block, whose message is written in the Interactive message builder drawn over the editor
                    (`dialogState.ix` with `flow` set: Done instead of Send), in flowmessage.go; and
-                   the Extra features settings page in extras.go (the app's own features,
+                   the Extra features settings page in extras.go (a short list of pages, each with the switches of
+                   one kind and how many are on: put a new switch on one of those, never on the list; the app's own features,
                    such as slash commands, Extended mentions (one switch for @admin, custom mentions, @Tim frontend: people you
                    pick in a group, named and mentioned like @admin, in custommention.go, and mentions in private chats and your own chat, of the other person and yourself), the Privacy mode toggle, Block screen
                    recording, the Interactive message builder and Raw photos: each off until turned on), and
@@ -1098,7 +1105,7 @@ internal/ui/       Gio UI: login/QR, nav rail, pages (chats, status, channels, c
                    app's time a frame; while it's on the window draws continuously and uncapped,
                    app.SetUncapped) in fps.go;
                    Smartwatch access (an extra feature: the host runs internal/remote's server
-                   for the watch app, its token and address on the Extra features page) in remote.go;
+                   for the watch app, its token and address on the Extra features' Smartwatch page) in remote.go;
                    the Performance settings (switches for animations, smooth scrolling and
                    GIF/sticker autoplay, full-resolution photo previews, and an Advanced page of memory and CPU knobs with
                    live memory numbers; app prefs kept in the package's `perf`) in perf.go;
@@ -1115,6 +1122,8 @@ internal/ui/       Gio UI: login/QR, nav rail, pages (chats, status, channels, c
                    statusmention.go;
                    who saw one of your own status updates and the replies to it (the eye under
                    it in the viewer, and its "Viewed by" sheet) in statusviews.go;
+                   the rail's buttons' names, shown beside the hovered one, in railtip.go (the rail itself, with its
+                   Archived button, Settings > Chats > Archived in the sidebar, in rail.go);
                    animation helpers in anim.go; the missed messages' count over the chat list's bottom
                    (100 or more of them) in catchup.go; the banner above the chat list and the history
                    sync's dialog in syncprogress.go; the "N unread messages" divider a chat
@@ -1211,7 +1220,7 @@ internal/ui/       Gio UI: login/QR, nav rail, pages (chats, status, channels, c
                    Ctrl with +, - and 0, and the bubble that shows it) in scale.go; privacy
                    mode (names and messages drawn as bars, pictures blurred, shown under
                    the pointer; the title bar's eye and Ctrl+Shift+P, once the Privacy mode
-                   toggle on the Extra features page is on) in privacy.go: `u.hiding` sets `u.secret`, which
+                   toggle on the Extra features' Screen privacy page is on) in privacy.go: `u.hiding` sets `u.secret`, which
                    `u.label`, `layoutSpans`, `drawAvatar` and `messageImage` read;
                    channels (channels.go: the list, suggestions that open as a preview,
                    Discover more) and what you do with one (channelinfo.go: its menus, info
@@ -1227,6 +1236,10 @@ internal/ui/       Gio UI: login/QR, nav rail, pages (chats, status, channels, c
 internal/ui/icon/  Material Symbols from SVG path data (symbols.go is generated) and the
                    wallpaper doodles
 internal/ui/styledtext/  gio-x styledtext, vendored with a fix for bitmap emoji
+internal/daytime/  times of day as the user reads them, on the system's 12-hour or 24-hour clock
+                   (desktop.TwelveHour, read as the window opens and when it gets focus: UI.readClock).
+                   Write a shown time with daytime.Format, never Format("15:04"); what's sent to others or
+                   parsed again (snippets' {time}, the AFK reply, exported chats) stays on 24 hours
 internal/command/  slash commands, like Discord's: the list (commands.go), parsing their options,
                    and running them through a Host the UI implements. No Gio here
 internal/usercmd/  slash commands the user adds from JavaScript files (docs/commands.md), run by goja: a template or
@@ -1620,7 +1633,8 @@ go vet ./... && go build ./...
 # -view: chats, archived, status, channels, communities, settings, general, profile,
 # account, accounts (Settings > Account with demo accounts), accountmode and
 # accountcheck (the pages of an account always connected and of one checked),
-# privacy, lastseen, blocked, chatsettings, theme, uploadquality, appearance, apptheme, notifications, notifygroups, shortcuts, extras, help,
+# privacy, lastseen, blocked, chatsettings, theme, uploadquality, appearance, apptheme, notifications, notifygroups, shortcuts, extras (and its pages
+# extraslash, extramessages, extramedia, extrascreen, extrawatch, gray, commands, snippets, bots), help,
 # videovoice, microphone, storage, stickers, info, chatdocs and chatlinks (the info panel's Docs and Links tabs), statusviewer, contact (a group member's contact info:
 # -contact <id>, default the demo business nova@lid)
 go run ./cmd/screenshot -compare shot.webp -crop 0,0,2000,1250 -scale 1.22 -view status
@@ -1657,6 +1671,8 @@ go run ./cmd/screenshot -film msgmenu -at 700,300 -scale 1 -w 1100 -h 700 -step 
 # Draw emojis in another Emoji style (2d_anim_alone, 2d_anim, 3d or custom) from the pictures the
 # app downloaded (none are downloaded here; the missing ones draw 2D):
 go run ./cmd/screenshot -emoji 3d -emojidir "$APPDATA/WazzapClients/emoji"
+# Set app preferences as Settings would, for an overlay or a film (repeatable):
+go run ./cmd/screenshot -overlay page:chats -pref archived_rail=on -out /tmp/shots
 # Draw with a palette (catppuccin, catppuccin-macchiato, catppuccin-frappe, tokyonight,
 # tokyonight-storm, tokyonight-moon, gruvbox, everforest, solarized, ayu), or palette:hue for another of its accents; the
 # overlay palette is the Appearance page with Catppuccin chosen:

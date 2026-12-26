@@ -30,17 +30,21 @@ func (u *UI) layoutRail(gtx C) D {
 	glyph := func(ic *icon.Icon) func(gtx C, col color.NRGBA) D {
 		return func(gtx C, col color.NRGBA) D { return drawIcon(gtx, ic, 24, col) }
 	}
-	item := func(c *widget.Clickable, active bool, g func(gtx C, col color.NRGBA) D, badge int, dot bool) layout.FlexChild {
+	item := func(c *widget.Clickable, name string, active bool, g func(gtx C, col color.NRGBA) D, badge int, dot bool) layout.FlexChild {
 		return layout.Rigid(func(gtx C) D {
 			return layout.Inset{Bottom: 5}.Layout(gtx, func(gtx C) D {
 				gtx.Constraints.Min.X = gtx.Constraints.Max.X
 				return layout.N.Layout(gtx, func(gtx C) D {
-					return u.railButton(gtx, c, active, g, badge, dot)
+					d := u.railButton(gtx, c, active, g, badge, dot)
+					u.layoutRailTip(gtx, c, d.Size.X, name)
+					return d
 				})
 			})
 		})
 	}
-	onChats := u.page == pageChats
+	// Archived, where it's on the rail, is a page of its own there.
+	onArchived := u.page == pageChats && u.rail.archive && u.sidebar.showArchived
+	onChats := u.page == pageChats && !onArchived
 	chats := func(gtx C, col color.NRGBA) D { return chatsOutline(gtx, 24, col) }
 	if onChats {
 		chats = func(gtx C, col color.NRGBA) D { return chatsIcon(gtx, 24, col, p.RailActive) }
@@ -70,6 +74,8 @@ func (u *UI) layoutRail(gtx C) D {
 	// The active item's circle moves from one item to the next.
 	var active *widget.Clickable
 	switch {
+	case onArchived:
+		active = &u.rail.archived
 	case onChats:
 		active = &u.rail.chats
 	case u.page == pageCalls:
@@ -88,11 +94,11 @@ func (u *UI) layoutRail(gtx C) D {
 	gtx.Constraints = layout.Exact(sz)
 	top := []layout.FlexChild{
 		layout.Rigid(layout.Spacer{Height: 10}.Layout),
-		item(&u.rail.chats, onChats, chats, unread, false),
-		item(&u.rail.calls, u.page == pageCalls, glyph(icCall), 0, false),
-		item(&u.rail.status, u.page == pageStatus, status, 0, statusUnseen),
-		item(&u.rail.channels, u.page == pageChannels, channels, 0, channelUnread),
-		item(&u.rail.communities, u.page == pageCommunities, communities, 0, false),
+		item(&u.rail.chats, "Chats", onChats, chats, unread, false),
+		item(&u.rail.calls, "Calls", u.page == pageCalls, glyph(icCall), 0, false),
+		item(&u.rail.status, "Status", u.page == pageStatus, status, 0, statusUnseen),
+		item(&u.rail.channels, "Channels", u.page == pageChannels, channels, 0, channelUnread),
+		item(&u.rail.communities, "Communities", u.page == pageCommunities, communities, 0, false),
 	}
 	if !u.hideMetaAI {
 		top = append(top,
@@ -105,23 +111,30 @@ func (u *UI) layoutRail(gtx C) D {
 					return D{Size: image.Pt(gtx.Constraints.Max.X, max(1, gtx.Dp(1)))}
 				})
 			}),
-			item(&u.rail.metaAI, u.isMetaAIChat(u.selected),
+			item(&u.rail.metaAI, "Meta AI", u.isMetaAIChat(u.selected),
 				func(gtx C, col color.NRGBA) D { return u.metaAIIcon(gtx, 24) }, 0, false))
 	}
-	return layout.Flex{Axis: layout.Vertical}.Layout(gtx, append(top,
+	top = append(top,
 		layout.Flexed(1, layout.Spacer{}.Layout),
-		item(&u.rail.media, u.gallery.open && u.gallery.chatID == "", glyph(icMedia), 0, false),
+		item(&u.rail.media, "Media", u.gallery.open && u.gallery.chatID == "", glyph(icMedia), 0, false))
+	if u.rail.archive {
+		// Without the count the list's row has: these chats are put away.
+		top = append(top, item(&u.rail.archived, "Archived", onArchived, glyph(icArchive), 0, false))
+	}
+	return layout.Flex{Axis: layout.Vertical}.Layout(gtx, append(top,
 		layout.Rigid(func(gtx C) D {
 			return layout.Inset{Top: 2, Bottom: 17}.Layout(gtx, func(gtx C) D {
 				gtx.Constraints.Min.X = gtx.Constraints.Max.X
 				return layout.N.Layout(gtx, func(gtx C) D {
-					return clickable(gtx, &u.rail.profile, func(gtx C) D {
+					d := clickable(gtx, &u.rail.profile, func(gtx C) D {
 						sz := gtx.Dp(42)
 						u.railCircle(gtx, &u.rail.profile, sz)
 						return centerIn(gtx, sz, func(gtx C) D {
 							return u.avatar(gtx, u.meID, u.meName(), false, 30)
 						})
 					})
+					u.layoutRailTip(gtx, &u.rail.profile, d.Size.X, "Settings")
+					return d
 				})
 			})
 		}),

@@ -21,6 +21,7 @@ import (
 	"gioui.org/widget"
 
 	"github.com/chomosuke9/wazzapclients/internal/bot"
+	"github.com/chomosuke9/wazzapclients/internal/daytime"
 	"github.com/chomosuke9/wazzapclients/internal/model"
 	"github.com/chomosuke9/wazzapclients/internal/ui/icon"
 )
@@ -739,7 +740,7 @@ func (u *UI) flowLog(gtx C, f *flowForm) []layout.Widget {
 		if l.Bad {
 			col = p.Danger
 		}
-		add(8, u.label(12.5, l.At.Format("15:04")+"  "+l.Text, col, labelOpts{maxLines: 4}).Layout)
+		add(8, u.label(12.5, daytime.Format(l.At)+"  "+l.Text, col, labelOpts{maxLines: 4}).Layout)
 	}
 	c := u.btn("flow:remove")
 	if c.Clicked(gtx) {

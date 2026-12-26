@@ -7,6 +7,7 @@ import (
 
 	"github.com/chomosuke9/wazzapclients/internal/accounts"
 	"github.com/chomosuke9/wazzapclients/internal/bot"
+	"github.com/chomosuke9/wazzapclients/internal/daytime"
 	"github.com/chomosuke9/wazzapclients/internal/model"
 )
 
@@ -689,7 +690,7 @@ func (r accountRow) status(now time.Time) string {
 		return "Checks " + every
 	}
 	at := r.Checked.In(now.Location())
-	when := at.Format("15:04")
+	when := daytime.Format(at)
 	if y, m, d := at.Date(); y != now.Year() || m != now.Month() || d != now.Day() {
 		when = at.Format("2 Jan")
 	}

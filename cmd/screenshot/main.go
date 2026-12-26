@@ -51,6 +51,13 @@ func main() {
 	at := flag.String("at", "600,300", "with -overlay, where menus open (x,y px)")
 	overlayChat := flag.String("ochat", "rina", "with -overlay, the demo chat to open")
 	flag.BoolVar(&light, "light", false, "with -overlay or -film, the light theme")
+	flag.Func("pref", "with -overlay or -film, set an app preference, key=value, as Settings would (repeatable): archived_rail=on, privacy_names=off", func(v string) error {
+		if !strings.Contains(v, "=") {
+			return fmt.Errorf("want key=value")
+		}
+		prefs = append(prefs, v)
+		return nil
+	})
 	filmName := flag.String("film", "", "render an animation's frames to <out>/film-<name>.png: an -overlay name, viewer-click (thumbnail at -at), info, message, reorder, hover, scroll (-at over the chat), typing, typists (-ochat work), ghost, privacy, privacyhover, flowdrag or vote (-ochat design)")
 	step := flag.Duration("step", 30*time.Millisecond, "with -film, time between frames")
 	readme := flag.Bool("readme", false, "render every screenshot in README.md into <out> (use -out docs/screenshots -w 1600 -h 1000 -scale 1)")
@@ -117,7 +124,7 @@ func main() {
 	if *overlay != "" {
 		var x, y int
 		fmt.Sscanf(*at, "%d,%d", &x, &y)
-		u := ui.New(mock.New())
+		u := ui.New(demo())
 		u.Start(func() {})
 		setScheme(u)
 		u.SetDark(!light)
@@ -329,6 +336,19 @@ var scheme string
 
 // light is the -light flag: overlays and films in the light theme.
 var light bool
+
+// prefs are the -pref flags: app preferences, key=value.
+var prefs []string
+
+// demo is a demo backend with the -pref flags' preferences.
+func demo() *mock.Backend {
+	b := mock.New()
+	for _, p := range prefs {
+		k, v, _ := strings.Cut(p, "=")
+		b.SetPref(k, v)
+	}
+	return b
+}
 
 // setScheme gives a UI the -scheme flag's palette.
 func setScheme(u *ui.UI) {

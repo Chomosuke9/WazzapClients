@@ -794,6 +794,7 @@ func (h *host) windowEvent(e event.Event) (closed bool, err error) {
 			}
 			if f {
 				u.applyTheme()
+				u.readClock()
 				h.away.Stop()
 			} else {
 				resetTimer(h.away, awayAfter())

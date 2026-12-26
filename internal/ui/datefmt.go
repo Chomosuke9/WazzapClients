@@ -5,6 +5,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/chomosuke9/wazzapclients/internal/daytime"
+	"github.com/chomosuke9/wazzapclients/internal/desktop"
 )
 
 // Dates follow the system's locale, as WhatsApp's do (it formats them with
@@ -133,6 +136,17 @@ func (s dateStyle) layout() string {
 		parts = [3]string{"2", "1", "2006"}
 	}
 	return parts[0] + s.sep + parts[1] + s.sep + parts[2] + s.end
+}
+
+// systemTwelveHour asks the system for its clock (tests pin it).
+var systemTwelveHour = desktop.TwelveHour
+
+// readClock follows the system's 12-hour or 24-hour clock. Like the theme,
+// it's read again when the window gets focus, for a change made meanwhile.
+func (u *UI) readClock() {
+	if daytime.SetTwelve(systemTwelveHour()) {
+		u.rowGen++ // rows drawn with the other one (rowcache.go)
+	}
 }
 
 // shortDate is t's date as the system's locale writes it, numeric.

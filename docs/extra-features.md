@@ -1,8 +1,9 @@
 # Optional features
 
 These features aren't part of WhatsApp. Each one is **off until you enable it** in
-*Settings > Extra features*. They only use what WhatsApp lets every linked device do, and they
-run from your own account.
+*Settings > Extra features*, on the page of its kind (Slash commands, Messages, Media, Screen
+privacy, Smartwatch...). They only use what WhatsApp lets every linked device do, and they run
+from your own account.
 
 - [Slash commands](#slash-commands)
 - [Bot builder](bots.md)
@@ -37,7 +38,7 @@ you're an admin.
 | `/catch` | Opens the stored payload of the message you reply to |
 
 You can also add commands of your own, as templates or small scripts with a Baileys-like
-`sock`, under *Extra features > Your commands*. See
+`sock`, under *Extra features > Slash commands > Your commands*. See
 [Writing your own slash commands](commands.md).
 
 To answer what others write, make a bot: see [Bot builder](bots.md).
@@ -85,7 +86,9 @@ Replay view once.
   info) and mention them all at once; and `@` in a private chat mentions the person you're
   talking to.
 - **Privacy mode** turns names and messages into bars and blurs pictures until you point at
-  them. Toggle it with Ctrl+Shift+P or the eye in the title bar.
+  them. Toggle it with Ctrl+Shift+P or the eye in the title bar. *Extra features > Screen
+  privacy* picks what it hides: profile pictures, names, message previews in the chat list and
+  messages. Notifications hide both name and text whatever you pick.
 - **Block screen recording** keeps the window out of screen captures (Windows).
 - **Raw quality** sends JPEG and PNG photos exactly as they are.
 - **Interactive message builder** adds *Interactive message* to the attach menu, to send the

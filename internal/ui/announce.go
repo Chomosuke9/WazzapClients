@@ -95,6 +95,7 @@ const annFwdRoom = unit.Dp(44)
 // layoutAnnHeader draws an announcement's sender: their picture, their
 // name and "Community admin".
 func (u *UI) layoutAnnHeader(gtx C, m *model.Message) D {
+	defer u.as(secretNames)()
 	p := u.pal
 	name, col := m.Sender, u.senderColor(m.ChatID, m.SenderID, m.Sender)
 	pic := func(gtx C) D { return u.avatar(gtx, m.SenderID, m.Sender, false, 38) }

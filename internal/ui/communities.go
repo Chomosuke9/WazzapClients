@@ -129,7 +129,7 @@ func (u *UI) layoutCommunityEntry(gtx C, e communityEntry) D {
 		if click.Clicked(gtx) {
 			u.openCommunityHome(e.community.ID)
 		}
-		defer u.hiding(gtx, "community:"+e.community.ID, click.Hovered())()
+		defer u.hiding(gtx, secretNames, "community:"+e.community.ID, click.Hovered())()
 		return u.simpleRow(gtx, click, func(gtx C) D {
 			return u.avatarOf(gtx, e.community.ID, avatarCommunity, 52)
 		}, e.community.Name, font.SemiBold)

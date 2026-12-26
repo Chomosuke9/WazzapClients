@@ -277,8 +277,9 @@ func (u *UI) listRow(i int) int {
 }
 
 // stepArchivedRow works out whether the list begins with the Archived row:
-// under All, outside select mode, while there are archived chats. What the
-// list is scrolled to stays where it is when the row comes or goes.
+// under All, outside select mode, while there are archived chats and the
+// rail has no button for them. What the list is scrolled to stays where it
+// is when the row comes or goes.
 func (u *UI) stepArchivedRow() {
 	s := &u.sidebar
 	if u.listQuery() != "" {
@@ -295,7 +296,7 @@ func (u *UI) stepArchivedRow() {
 		}
 	}
 	s.archivedNew = unread
-	on := any && !s.showArchived && !s.pick.on && s.filter == filterAll
+	on := any && !u.rail.archive && !s.showArchived && !s.pick.on && s.filter == filterAll
 	if on == s.archivedRow {
 		return
 	}
@@ -309,6 +310,17 @@ func (u *UI) stepArchivedRow() {
 	case !on:
 		pos.Offset = 0
 	}
+}
+
+// openArchived shows the Archived page, from the list's row or the rail.
+func (u *UI) openArchived() {
+	u.newChat.step = ncNone
+	u.leaveLocked()
+	u.endChatSelect()
+	u.setPage(pageChats)
+	u.setListHidden(false)
+	u.sidebar.showArchived = true
+	u.sidebar.list.Position = layout.Position{}
 }
 
 // layoutArchivedRow is the list's first row, which opens the Archived
@@ -614,7 +626,7 @@ func (u *UI) chatRow(gtx C, c *model.Chat, o rowOpts) D {
 	return layout.Inset{Left: 13, Right: 18, Top: 2, Bottom: 2}.Layout(gtx, func(gtx C) D {
 		return clickable(gtx, click, func(gtx C) D {
 			gtx.Constraints.Min.X = gtx.Constraints.Max.X
-			defer u.hiding(gtx, "row:"+c.ID, click.Hovered() || o.hovered)()
+			defer u.hiding(gtx, secretPreviews, "row:"+c.ID, click.Hovered() || o.hovered)()
 			hover := u.hoverOn(gtx, click, click.Hovered() || o.hovered)
 			bg := mix(mix(p.Panel, p.Hover, hover), p.Selected, o.sel)
 			h := gtx.Dp(76.3)
@@ -682,6 +694,7 @@ func (u *UI) layoutRowTitle(gtx C, c *model.Chat, verified bool) D {
 
 // layoutRowName draws a chat row's name.
 func (u *UI) layoutRowName(gtx C, c *model.Chat, verified bool) D {
+	defer u.as(secretNames)()
 	p := u.pal
 	if q := u.listQuery(); q != "" && u.page == pageChats && !verified && !c.Self {
 		// The chat list's search: the part of the name that matches in
@@ -745,7 +758,7 @@ func (u *UI) layoutCommunityRowText(gtx C, c *model.Chat, cm *model.Community, v
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		line(func(gtx C) D {
 			return layout.Flex{Alignment: layout.Baseline}.Layout(gtx,
-				layout.Flexed(1, u.label(15.3, cm.Name, p.TextSecondary, labelOpts{maxLines: 1}).Layout),
+				layout.Flexed(1, u.labelOf(secretNames, 15.3, cm.Name, p.TextSecondary, labelOpts{maxLines: 1}).Layout),
 				layout.Rigid(layout.Spacer{Width: 6}.Layout),
 				layout.Rigid(func(gtx C) D { return u.layoutRowTime(gtx, c) }),
 			)
@@ -878,14 +891,18 @@ func (u *UI) previewParts(c *model.Chat, last *model.Message) []layout.FlexChild
 
 	switch {
 	case len(c.Typing) > 0:
-		children = append(children, layout.Flexed(1, u.label(size, typingText(c), p.Green, labelOpts{maxLines: 1}).Layout))
+		parts := secretPreviews
+		if c.IsGroup {
+			parts |= secretNames // it says who
+		}
+		children = append(children, layout.Flexed(1, u.labelOf(parts, size, typingText(c), p.Green, labelOpts{maxLines: 1}).Layout))
 	case u.drafts[c.ID].listed():
 		children = append(children, layout.Rigid(u.label(size, "Draft: ", p.Green).Layout))
 		ic, txt := draftPreview(u.drafts[c.ID])
 		if ic != nil {
 			children = append(children, small(ic, p.TextSecondary, 18, 4))
 		}
-		children = append(children, layout.Flexed(1, u.label(size, previewText(txt), p.TextSecondary, labelOpts{maxLines: 1}).Layout))
+		children = append(children, layout.Flexed(1, u.labelOf(secretPreviews.withMentions(txt), size, previewText(txt), p.TextSecondary, labelOpts{maxLines: 1}).Layout))
 	case last == nil:
 		children = append(children, layout.Flexed(1, layout.Spacer{}.Layout))
 	default:
@@ -896,7 +913,7 @@ func (u *UI) previewParts(c *model.Chat, last *model.Message) []layout.FlexChild
 		}
 		if c.IsGroup && !last.FromMe && last.Sender != "" && last.Kind != model.KindSystem {
 			children = append(children,
-				layout.Rigid(u.label(size, shortName(last.Sender), fg).Layout),
+				layout.Rigid(u.labelOf(secretNames|secretPreviews, size, shortName(last.Sender), fg).Layout),
 				layout.Rigid(u.label(size, ": ", fg).Layout),
 			)
 		}
@@ -909,6 +926,10 @@ func (u *UI) previewParts(c *model.Chat, last *model.Message) []layout.FlexChild
 			}
 		}
 		txt := last.Text
+		parts := secretPreviews.withMentions(txt)
+		if last.Kind == model.KindSystem || last.Kind == model.KindDeleted && last.DeletedBy != "" {
+			parts |= secretNames // "Alice added Bob"
+		}
 		if last == c.Notice {
 			// WhatsApp's preview words it short: "Your security code with
 			// Dani changed", without the chat's "Click to learn more."
@@ -959,7 +980,7 @@ func (u *UI) previewParts(c *model.Chat, last *model.Message) []layout.FlexChild
 			children = append(children, small(mediaIcon(last.Media), col, 18, 4))
 			txt = mediaLabel(last)
 		}
-		children = append(children, layout.Flexed(1, u.label(size, previewText(txt), fg, labelOpts{maxLines: 1, italic: italic}).Layout))
+		children = append(children, layout.Flexed(1, u.labelOf(parts, size, previewText(txt), fg, labelOpts{maxLines: 1, italic: italic}).Layout))
 	}
 	return children
 }

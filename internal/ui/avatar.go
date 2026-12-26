@@ -62,6 +62,7 @@ func (u *UI) drawAvatar(gtx C, id, name string, kind avatarKind, size unit.Dp) D
 	if kind == avatarCommunity {
 		radius = px * 10 / 52
 	}
+	defer u.as(secretAvatars)()
 	if id != "" {
 		b := u.backend
 		load := func() []byte { return b.Avatar(id) }

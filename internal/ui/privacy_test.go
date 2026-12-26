@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"image"
 	"image/jpeg"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/chomosuke9/wazzapclients/internal/mock"
 	"github.com/chomosuke9/wazzapclients/internal/model"
+	"github.com/chomosuke9/wazzapclients/internal/ui/styledtext"
 )
 
 // In privacy mode a notification says neither who wrote nor what.
@@ -63,13 +65,13 @@ func TestPrivacyHidesText(t *testing.T) {
 	// Outside privacy mode nothing hides, whatever is hovered.
 	var ops op.Ops
 	gtx := layout.Context{Ops: &ops, Now: testNow()}
-	restore := u.hiding(gtx, "row:x", false)
+	restore := u.hiding(gtx, secretMessages, "row:x", false)
 	if u.secret != 0 {
 		t.Errorf("privacy mode off hides %v", u.secret)
 	}
 	restore()
 	u.privacy.on, u.privacy.v = true, 1
-	restore = u.hiding(gtx, "row:x", false)
+	restore = u.hiding(gtx, secretMessages, "row:x", false)
 	if u.secret != 1 {
 		t.Errorf("privacy mode on hides %v, want 1", u.secret)
 	}
@@ -124,7 +126,7 @@ func TestPrivacyToggle(t *testing.T) {
 	}
 	u.privacy.toggle = true
 	u.setPrivacyMode(true)
-	for _, sec := range u.extrasSettings() {
+	for _, sec := range u.privacyExtras() {
 		for _, r := range sec.rows {
 			if r.key == prefPrivacyToggle {
 				r.run()
@@ -133,6 +135,97 @@ func TestPrivacyToggle(t *testing.T) {
 	}
 	if u.privacy.toggle || u.privacy.on || extraOn(b, prefPrivacy) {
 		t.Errorf("toggle off: toggle %v, privacy mode %v, pref %q", u.privacy.toggle, u.privacy.on, b.Pref(prefPrivacy))
+	}
+}
+
+// Each of the parts privacy mode hides has a switch of its own, kept in the
+// preferences, and shows inside what hides another.
+func TestPrivacyParts(t *testing.T) {
+	b := mock.New()
+	u := New(b)
+	const all = secretAvatars | secretNames | secretPreviews | secretMessages
+	if u.privacy.parts != all {
+		t.Fatalf("privacy mode hides %b, want everything", u.privacy.parts)
+	}
+	u.ShowPage(extraScreen)
+	has := func(key string) bool {
+		for _, sec := range u.settingsRows() {
+			for _, r := range sec.rows {
+				if r.key == key {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	if has("privacy_names") {
+		t.Error("what privacy mode hides is asked while there's no privacy mode")
+	}
+	settingRowByKey(t, u, prefPrivacyToggle).run()
+	u.settings.stale = true
+	settingRowByKey(t, u, "privacy_names").run()
+	settingRowByKey(t, u, "privacy_messages").run()
+	const want = secretAvatars | secretPreviews
+	if u.privacy.parts != want || New(b).privacy.parts != want {
+		t.Fatalf("hides %b, and %b in a new window, want %b", u.privacy.parts, New(b).privacy.parts, want)
+	}
+	u.settingsBack()
+	if v := settingRowByKey(t, u, extraScreen).value; v != "1 on" {
+		t.Errorf("the Extra features page counts %q, want the toggle alone", v)
+	}
+	for _, p := range privacyPartPrefs() {
+		if !slices.Contains(appPrefs, p) {
+			t.Errorf("%s stays behind when another account opens", p)
+		}
+	}
+
+	u.privacy.on, u.privacy.v = true, 1
+	gtx := layout.Context{Ops: new(op.Ops), Now: testNow()}
+	hides := func(l labelStyle) bool { return l.hide == 1 }
+	restore := u.hiding(gtx, secretMessages, "msg:x", false)
+	if hides(u.label(15, "text", u.pal.Text)) || hides(u.labelOf(secretNames, 15, "Ana", u.pal.Text)) {
+		t.Error("a message or a name is hidden with their switches off")
+	}
+	if !hides(u.labelOf(secretNames|secretPreviews, 15, "Ana", u.pal.Text)) {
+		t.Error("a name in a preview shows while previews are hidden")
+	}
+	show := u.unhidden()
+	if hides(u.labelOf(secretPreviews, 15, "text", u.pal.Text)) {
+		t.Error("something shown on purpose is hidden")
+	}
+	show()
+	pic := u.as(secretAvatars)
+	if !u.blurred() {
+		t.Error("a profile picture in a message that shows isn't blurred")
+	}
+	pic()
+	restore()
+	if u.secret != 0 || u.veiled != 0 {
+		t.Errorf("secret %v, veil %v after restore", u.secret, u.veiled)
+	}
+}
+
+// A mention is a name: it's hidden with them in a message that shows, and
+// nothing else of the message is.
+func TestPrivacyMentions(t *testing.T) {
+	u := New(mock.New())
+	spans, deco := u.richSpans("ask \u2068@Ana Putri\u2069 or \u2068"+string(model.MentionNotifies)+"@You\u2069", 15, u.pal.Text, false, pillMe)
+	st := styledtext.Text(u.th.Shaper, spans...)
+	hideMentions(layout.Context{Ops: new(op.Ops)}, &st, deco, 1, nil)
+	var hidden []string
+	for i, s := range st.Styles {
+		if s.Hidden {
+			hidden = append(hidden, s.Content)
+		}
+		if spans[i].Hidden {
+			t.Errorf("%q itself was changed", spans[i].Content)
+		}
+	}
+	if len(hidden) != 1 || !strings.Contains(hidden[0], "Ana Putri") {
+		t.Errorf("hides %q, want Ana's mention alone", hidden)
+	}
+	if p := secretPreviews.withMentions("ask \u2068@Ana\u2069"); p != secretPreviews|secretNames {
+		t.Errorf("a preview with a mention is of %b", p)
 	}
 }
 
@@ -210,14 +303,19 @@ func TestPrivacyKeepsSizes(t *testing.T) {
 			return out
 		}
 		shown := heights()
-		ft.SetPrivacy(true)
-		hidden := heights()
-		ft.SetPrivacy(false)
-		for id, h := range hidden {
-			if s, ok := shown[id]; ok && s != h {
-				t.Errorf("%s in %s: %d px hidden, %d shown", id, c.ID, h, s)
+		all := ft.privacy.parts
+		for _, parts := range []secretParts{all, secretNames, all &^ secretNames} {
+			ft.privacy.parts = parts
+			ft.SetPrivacy(true)
+			hidden := heights()
+			ft.SetPrivacy(false)
+			for id, h := range hidden {
+				if s, ok := shown[id]; ok && s != h {
+					t.Errorf("%s in %s: %d px with parts %b hidden, %d shown", id, c.ID, h, parts, s)
+				}
 			}
 		}
+		ft.privacy.parts = all
 		if _, ok := shown["tall"]; c.ID == "rina" && !ok {
 			t.Error("the photo isn't on screen")
 		}

@@ -17,6 +17,7 @@ import (
 
 	"github.com/chomosuke9/wazzapclients/internal/auto"
 	"github.com/chomosuke9/wazzapclients/internal/command"
+	"github.com/chomosuke9/wazzapclients/internal/daytime"
 	"github.com/chomosuke9/wazzapclients/internal/model"
 )
 
@@ -216,7 +217,7 @@ func (u *UI) layoutScheduled(gtx C, s *model.Scheduled, tail, meta bool, maxW in
 		col = p.MetaOut
 	}
 	body := record(cgtx, func(gtx C) D {
-		defer u.hiding(gtx, key, cl.Hovered())()
+		defer u.hiding(gtx, secretMessages, key, cl.Hovered())()
 		var kids []layout.FlexChild
 		if s.Media != model.MediaNone {
 			kids = append(kids, layout.Rigid(func(gtx C) D { return u.layoutScheduledFile(gtx, s) }))
@@ -295,7 +296,7 @@ func (u *UI) layoutScheduledFile(gtx C, s *model.Scheduled) D {
 
 // scheduledAt says when a scheduled message goes: "Today at 21:00".
 func scheduledAt(at, now time.Time) string {
-	s := command.Day(at, now) + " at " + at.In(now.Location()).Format("15:04")
+	s := command.Day(at, now) + " at " + daytime.Format(at.In(now.Location()))
 	return strings.ToUpper(s[:1]) + s[1:]
 }
 
@@ -632,7 +633,7 @@ func roundUp(t time.Time, d time.Duration) time.Time {
 func (u *UI) setScheduleTime(t time.Time) {
 	s := &u.sched
 	s.date.SetText(t.Format("2006-01-02"))
-	s.clock.SetText(t.Format("15:04"))
+	s.clock.SetText(daytime.Format(t))
 	s.clock.SetCaret(s.clock.Len(), s.clock.Len())
 }
 
@@ -645,7 +646,7 @@ func (u *UI) scheduleTime() (time.Time, string) {
 		// The clock may be typed the way /schedule read it: "9pm", "21.30".
 		at2, err := command.ParseWhen(trimSpace(u.sched.date.Text())+" "+trimSpace(u.sched.clock.Text()), now)
 		if err != nil {
-			return time.Time{}, "Type a date like " + now.Format("2006-01-02") + " and a time like 08:00."
+			return time.Time{}, "Type a date like " + now.Format("2006-01-02") + " and a time like " + daytime.Format(hourOf(now, 8)) + "."
 		}
 		at = at2
 	}
@@ -658,6 +659,12 @@ func (u *UI) scheduleTime() (time.Time, string) {
 	return at, ""
 }
 
+// hourOf is h o'clock on t's day.
+func hourOf(t time.Time, h int) time.Time {
+	y, m, d := t.Date()
+	return time.Date(y, m, d, h, 0, 0, 0, t.Location())
+}
+
 // schedulePick is one of the times the dialog offers with a click.
 type schedulePick struct {
 	label string
@@ -667,20 +674,18 @@ type schedulePick struct {
 // schedulePicks are the times offered: in an hour, tonight, tomorrow
 // morning and the next Monday morning, those WhatsApp would take.
 func schedulePicks(now time.Time) []schedulePick {
-	day := func(d int, h int) time.Time {
-		y, m, dd := now.Date()
-		return time.Date(y, m, dd+d, h, 0, 0, 0, now.Location())
-	}
+	day := func(d int, h int) time.Time { return hourOf(now.AddDate(0, 0, d), h) }
+	pick := func(name string, t time.Time) schedulePick { return schedulePick{name + ", " + daytime.Format(t), t} }
 	picks := []schedulePick{{"In 1 hour", roundUp(now.Add(time.Hour), 5*time.Minute)}}
 	if t := day(0, 20); t.Sub(now) >= time.Hour {
-		picks = append(picks, schedulePick{"Tonight, 20:00", t})
+		picks = append(picks, pick("Tonight", t))
 	}
-	picks = append(picks, schedulePick{"Tomorrow, 08:00", day(1, 8)})
+	picks = append(picks, pick("Tomorrow", day(1, 8)))
 	toMonday := (int(time.Monday) - int(now.Weekday()) + 7) % 7
 	if toMonday <= 1 {
 		toMonday += 7
 	}
-	picks = append(picks, schedulePick{"Monday, 08:00", day(toMonday, 8)})
+	picks = append(picks, pick("Monday", day(toMonday, 8)))
 	return picks
 }
 
@@ -949,9 +954,9 @@ func scheduleArg(t, now time.Time) string {
 	t = t.In(now.Location())
 	switch d := command.Day(t, now); d {
 	case "today", "tomorrow":
-		return d + " " + t.Format("15:04")
+		return d + " " + daytime.Format(t)
 	}
-	return shortDate(t) + " " + t.Format("15:04")
+	return shortDate(t) + " " + daytime.Format(t)
 }
 
 // layoutAwayBar shows, above the chat list, that you're AFK, with a

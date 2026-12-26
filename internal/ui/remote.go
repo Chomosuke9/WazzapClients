@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/chomosuke9/wazzapclients/internal/daytime"
 	"github.com/chomosuke9/wazzapclients/internal/model"
 	"github.com/chomosuke9/wazzapclients/internal/remote"
 )
@@ -180,13 +181,13 @@ func remoteURLs(st remote.Status, port int) (urls []string, local bool) {
 	return urls, false
 }
 
-// remoteSettings is the Smartwatch section of the Extra features page.
-func (u *UI) remoteSettings() settingsSection {
+// remoteSettings is the extra features' Smartwatch page.
+func (u *UI) remoteSettings() []settingsSection {
 	b := u.backend
 	on := extraOn(b, prefRemote)
-	sec := settingsSection{title: "Smartwatch", rows: []settingRow{{key: prefRemote, kind: setToggle, on: on,
+	sec := settingsSection{rows: []settingRow{{key: prefRemote, kind: setToggle, on: on,
 		title: "Smartwatch access",
-		sub:   "Let the Wazzap app on an Amazfit watch read your chats and send replies through this computer, over Tailscale",
+		sub:   "Let the Wazzap app on an Amazfit watch read your chats and reply through this computer, over Tailscale",
 		run: func() {
 			setExtra(b, prefRemote, !on)
 			if u.host != nil {
@@ -195,7 +196,7 @@ func (u *UI) remoteSettings() settingsSection {
 		}}}}
 	if !on {
 		sec.note = "The watch connects while " + appName + " runs, with its window open or in the tray."
-		return sec
+		return []settingsSection{sec}
 	}
 	var st remote.Status
 	if u.host != nil && u.host.remote != nil {
@@ -251,9 +252,9 @@ func (u *UI) remoteSettings() settingsSection {
 	case seen.IsZero():
 		sec.note = "No watch has connected yet."
 	case sameDay(seen, u.now()):
-		sec.note = "A watch last connected at " + seen.Format("15:04") + "."
+		sec.note = "A watch last connected at " + daytime.Format(seen) + "."
 	default:
-		sec.note = "A watch last connected on " + seen.Format("Jan 2 at 15:04") + "."
+		sec.note = "A watch last connected on " + seen.Format("Jan 2") + " at " + daytime.Format(seen) + "."
 	}
-	return sec
+	return []settingsSection{sec}
 }

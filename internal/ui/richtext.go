@@ -599,6 +599,10 @@ func (u *UI) layoutSpansAligned(gtx C, spans []styledtext.SpanStyle, deco []span
 	if hide := u.secret; hide > 0 {
 		return u.layoutHiddenSpans(gtx, st, hide, onSpan, carets)
 	}
+	if hide := u.secretOf(secretNames); hide > 0 {
+		onSpan = hideMentions(gtx, &st, deco, hide, onSpan)
+		spans = st.Styles
+	}
 	var all spanDeco
 	for _, d := range deco {
 		all |= d
@@ -645,6 +649,32 @@ func (u *UI) layoutSpansAligned(gtx C, spans []styledtext.SpanStyle, deco []span
 	}
 	st.Carets = carets
 	return st.Layout(gtx, fn)
+}
+
+// hideMentions hides the mentions of people in text that shows, whose
+// names privacy mode hides: it fades them in st by hide and returns onSpan
+// with a bar drawn for each. "@admin" and yours say nothing of who's here.
+func hideMentions(gtx C, st *styledtext.TextStyle, deco []spanDeco, hide float32, onSpan func(gtx C, idx int, d D)) func(gtx C, idx int, d D) {
+	hidden := func(i int) bool { return i < len(deco) && deco[i]&decoMention != 0 && deco[i]&decoPill == 0 }
+	if !slices.ContainsFunc(deco, func(d spanDeco) bool { return d&decoMention != 0 }) {
+		return onSpan
+	}
+	shown := st.Styles
+	st.Styles = slices.Clone(shown)
+	for i := range st.Styles {
+		if hidden(i) {
+			st.Styles[i].Color = faded(shown[i].Color, 1-hide)
+			st.Styles[i].Hidden = hide >= 0.5 // its emojis don't fade
+		}
+	}
+	return func(gtx C, idx int, d D) {
+		if hidden(idx) {
+			redactBar(gtx, d.Size.X, d.Baseline, gtx.Sp(shown[idx].Size), shown[idx].Color, hide)
+		}
+		if onSpan != nil {
+			onSpan(gtx, idx, d)
+		}
+	}
 }
 
 // layoutHiddenSpans is layoutSpans in privacy mode: a bar for each span's

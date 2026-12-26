@@ -61,7 +61,7 @@ var settingsItems = [...]listItem{
 	{ic: icBell, title: "Notifications", sub: "Messages, groups, sounds"},
 	{ic: icKeyboard, title: "Keyboard shortcuts", sub: "Quick actions"},
 	{ic: icSpeed, title: "Performance", sub: "Animations, media, memory and CPU"},
-	{ic: icExtension, title: "Extra features", sub: "Slash commands and more, not in WhatsApp"},
+	{ic: icExtension, title: "Extra features", sub: "Commands, bots and more, not in WhatsApp"},
 	{ic: icHelp, title: "Help and feedback", sub: "Help centre, contact us, privacy policy"},
 	{ic: icLogout, title: "Log out", danger: true},
 }
@@ -102,6 +102,7 @@ var settingsSearched = map[int][]string{
 	settingChats:         {"autodownload", "autodlquality", "emojianim"},
 	settingNotifications: {"notifymessages", "notifygroups", "notifystatus"},
 	settingPerformance:   {"advanced", "stickers"},
+	settingExtras:        {extraSlash, extraMessages, extraMedia, extraScreen, extraWatch, "gray"},
 }
 
 // layoutSettingsList draws the Settings page: your name, search, your

@@ -191,6 +191,9 @@ type UI struct {
 	rail struct {
 		chats, calls, status, channels, communities, media, profile widget.Clickable
 		metaAI                                                      widget.Clickable
+		archived                                                    widget.Clickable // Archived, there when archive is set (prefArchivedRail)
+		archive                                                     bool
+		tip                                                         railTip // the hovered one's name (railtip.go)
 	}
 	// metaAIID is Meta AI's chat once resolved (metaAIChat): the LID
 	// that the bot's number maps to, when there is one.
@@ -304,18 +307,18 @@ type UI struct {
 	// captureBlocked keeps the window out of screenshots (viewonce.go).
 	captureBlocked bool
 	// privacy is privacy mode (privacy.go), and secret how much of what
-	// is drawn now it hides, 0 to 1.
+	// is drawn now it hides, 0 to 1. veiled is how much it would hide of
+	// something of another part there (secretOf).
 	privacy privacyState
 	secret  float32
+	veiled  float32
 	// grayCmds are the gray commands turned on, by name (extras.go).
 	grayCmds map[string]bool
 	// userCmds are the commands the user added (usercommands.go), and
 	// userCmdNote what became of the last one.
 	userCmds    []*userCommand
 	userCmdNote string
-	// cmdsOpen shows the list of commands on the Extra features page.
-	cmdsOpen bool
-	ghostFx  ghostAnims // ghost mode coming and going (ghost.go)
+	ghostFx     ghostAnims // ghost mode coming and going (ghost.go)
 
 	sidebar struct {
 		newChat, menu, back widget.Clickable
@@ -475,6 +478,7 @@ func New(b model.Backend) *UI {
 	u.lock = newAppLock(b)
 	if b != nil { // nil in some tests
 		u.applyTheme()
+		u.readClock()
 		u.doodles = prefOn(b, prefDoodles)
 		u.autoPhotos = model.AutoDownload(b.Pref, model.MediaImage)
 		u.loadZoom()
@@ -507,6 +511,7 @@ func New(b model.Backend) *UI {
 	u.conv.list.Axis = layout.Vertical
 	u.conv.list.ScrollToEnd = true
 	u.conv.composer.Submit = b == nil || prefOn(b, prefEnterSend)
+	u.rail.archive = extraOn(b, prefArchivedRail)
 	u.loadExtras()
 	u.loadPrivacy()
 	u.conv.mentionList.Axis = layout.Vertical
@@ -1238,8 +1243,7 @@ func (u *UI) update(gtx C) {
 	}
 	u.updateChips(gtx)
 	if u.sidebar.archived.Clicked(gtx) {
-		u.sidebar.showArchived = true
-		u.sidebar.list.Position = layout.Position{}
+		u.openArchived()
 	}
 	u.updateNewChat(gtx)
 	u.updateStatusPrivacy(gtx)
@@ -1253,6 +1257,13 @@ func (u *UI) update(gtx C) {
 		u.setPage(pageChats)
 		u.setListHidden(false)
 		u.sidebar.list.Position = layout.Position{}
+	}
+	if u.rail.archived.Clicked(gtx) {
+		if u.page == pageChats && u.sidebar.showArchived && u.newChat.step == ncNone {
+			u.setListHidden(!u.split.hidden)
+		} else {
+			u.openArchived()
+		}
 	}
 	if u.rail.metaAI.Clicked(gtx) {
 		u.setPage(pageChats)
