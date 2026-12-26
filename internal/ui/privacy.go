@@ -174,12 +174,18 @@ func (u *UI) labelOf(parts secretParts, size unit.Sp, txt string, col color.NRGB
 }
 
 // withMentions adds names to the parts of txt, a line drawn whole, if it
-// mentions someone.
+// mentions someone by name.
 func (p secretParts) withMentions(txt string) secretParts {
-	if strings.ContainsRune(txt, mentionStart) {
-		p |= secretNames
+	for {
+		_, rest, ok := strings.Cut(txt, string(mentionStart))
+		if !ok {
+			return p
+		}
+		var name string
+		if name, txt, _ = strings.Cut(rest, string(mentionEnd)); mentionNames(name) {
+			return p | secretNames
+		}
 	}
-	return p
 }
 
 // unhidden shows what is drawn until the returned function runs, inside

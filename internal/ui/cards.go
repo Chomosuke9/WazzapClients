@@ -360,7 +360,7 @@ func (u *UI) layoutPollCard(gtx C, m *model.Message, maxW, metaH int, cols bubbl
 			// An option added later says who added it.
 			ch := []layout.FlexChild{layout.Rigid(u.label(15, o.Name, cols.text, labelOpts{maxLines: 4}).Layout)}
 			if o.AddedBy != "" {
-				ch = append(ch, layout.Rigid(u.label(12.5, "Added by "+o.AddedBy, cols.secondary, labelOpts{maxLines: 1}).Layout))
+				ch = append(ch, layout.Rigid(u.labelOf(secretNames|secretMessages, 12.5, "Added by "+o.AddedBy, cols.secondary, labelOpts{maxLines: 1}).Layout))
 			}
 			if poll.Quiz && i == poll.Correct && shows {
 				ch = append(ch, layout.Rigid(u.label(12.5, "Correct answer", p.Green, labelOpts{weight: font.Medium, maxLines: 1}).Layout))

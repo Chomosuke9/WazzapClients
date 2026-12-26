@@ -190,6 +190,19 @@ func scheduledText(s *model.Scheduled) string {
 	return "Scheduled on another device"
 }
 
+// scheduledParts are the parts privacy mode takes a scheduled message's text
+// for. Its mentions aren't marked, so the draft says whether it has any.
+func scheduledParts(s *model.Scheduled) secretParts {
+	d := &s.Draft
+	if d.MentionChat != "" || len(d.GroupNames) > 0 || slices.ContainsFunc(d.Mentions, func(id string) bool {
+		user, _, _ := strings.Cut(id, "@")
+		return user != "" && strings.Contains(d.Text, "@"+user) // @all and @admin mention people too, without a name
+	}) {
+		return secretMessages | secretNames
+	}
+	return secretMessages
+}
+
 // scheduledFile is what a scheduled file's line in its bubble says: a
 // document's name, or what it is.
 func scheduledFile(s *model.Scheduled) string {
@@ -226,7 +239,7 @@ func (u *UI) layoutScheduled(gtx C, s *model.Scheduled, tail, meta bool, maxW in
 			if len(kids) > 0 {
 				kids = append(kids, layout.Rigid(layout.Spacer{Height: 4}.Layout))
 			}
-			kids = append(kids, layout.Rigid(u.label(15, plainText(t), col, labelOpts{maxLines: 0}).Layout))
+			kids = append(kids, layout.Rigid(u.labelOf(scheduledParts(s), 15, plainText(t), col, labelOpts{maxLines: 0}).Layout))
 		}
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx, kids...)
 	})
@@ -646,7 +659,7 @@ func (u *UI) scheduleTime() (time.Time, string) {
 		// The clock may be typed the way /schedule read it: "9pm", "21.30".
 		at2, err := command.ParseWhen(trimSpace(u.sched.date.Text())+" "+trimSpace(u.sched.clock.Text()), now)
 		if err != nil {
-			return time.Time{}, "Type a date like " + now.Format("2006-01-02") + " and a time like " + daytime.Format(hourOf(now, 8)) + "."
+			return time.Time{}, "Type a date like " + now.Format("2006-01-02") + " and a time like " + daytime.Format(hourOn(now, 0, 8)) + "."
 		}
 		at = at2
 	}
@@ -659,10 +672,11 @@ func (u *UI) scheduleTime() (time.Time, string) {
 	return at, ""
 }
 
-// hourOf is h o'clock on t's day.
-func hourOf(t time.Time, h int) time.Time {
+// hourOn is h o'clock, days after t's day. The day and the hour are set
+// together: t's own time may not exist on that day.
+func hourOn(t time.Time, days, h int) time.Time {
 	y, m, d := t.Date()
-	return time.Date(y, m, d, h, 0, 0, 0, t.Location())
+	return time.Date(y, m, d+days, h, 0, 0, 0, t.Location())
 }
 
 // schedulePick is one of the times the dialog offers with a click.
@@ -674,7 +688,7 @@ type schedulePick struct {
 // schedulePicks are the times offered: in an hour, tonight, tomorrow
 // morning and the next Monday morning, those WhatsApp would take.
 func schedulePicks(now time.Time) []schedulePick {
-	day := func(d int, h int) time.Time { return hourOf(now.AddDate(0, 0, d), h) }
+	day := func(d int, h int) time.Time { return hourOn(now, d, h) }
 	pick := func(name string, t time.Time) schedulePick { return schedulePick{name + ", " + daytime.Format(t), t} }
 	picks := []schedulePick{{"In 1 hour", roundUp(now.Add(time.Hour), 5*time.Minute)}}
 	if t := day(0, 20); t.Sub(now) >= time.Hour {

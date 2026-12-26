@@ -282,7 +282,7 @@ func (u *UI) layoutConvHeader(gtx C, c *model.Chat) D {
 	return background(gtx, p.Panel, 0, func(gtx C) D {
 		return vcenter(gtx, gtx.Dp(64), func(gtx C) D {
 			return layout.Inset{Left: 17, Right: 16}.Layout(gtx, func(gtx C) D {
-				sub := c.Presence
+				sub := u.presence(c)
 				if ch := u.channelByID(c.ID); ch != nil {
 					sub = followers(ch.Followers)
 				}

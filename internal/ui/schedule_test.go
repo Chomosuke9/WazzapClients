@@ -298,3 +298,34 @@ func TestScheduleFiles(t *testing.T) {
 		}
 	}
 }
+
+// "Tomorrow" is tomorrow when clocks change at midnight, and the hour it is
+// now doesn't exist then.
+func TestSchedulePicksClockChange(t *testing.T) {
+	loc, err := time.LoadLocation("America/Santiago")
+	if err != nil {
+		t.Skip(err)
+	}
+	picks := schedulePicks(time.Date(2026, 9, 5, 0, 30, 0, 0, loc))
+	if at := picks[len(picks)-2].at; at.Day() != 6 || at.Hour() != 8 {
+		t.Errorf("tomorrow morning is %v, want September 6 at 8:00", at)
+	}
+}
+
+// Privacy mode takes a scheduled message that names someone for a name
+// too, though its text has no marks around them.
+func TestScheduledParts(t *testing.T) {
+	for _, c := range []struct {
+		d    model.Draft
+		want secretParts
+	}{
+		{model.Draft{Text: "see you at 9"}, secretMessages},
+		{model.Draft{Text: "hi @123", Mentions: []string{"123@lid"}}, secretMessages | secretNames},
+		{model.Draft{Text: "hi @all", Mentions: []string{"123@lid"}, MentionAll: true}, secretMessages},
+		{model.Draft{Text: "hi @1-2@g.us", MentionChat: "Tim"}, secretMessages | secretNames},
+	} {
+		if got := scheduledParts(&model.Scheduled{Draft: c.d, Shown: c.d.Text}); got != c.want {
+			t.Errorf("%q is of %b, want %b", c.d.Text, got, c.want)
+		}
+	}
+}

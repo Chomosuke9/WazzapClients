@@ -6,8 +6,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/chomosuke9/wazzapclients/internal/command"
 	"github.com/chomosuke9/wazzapclients/internal/daytime"
 	"github.com/chomosuke9/wazzapclients/internal/desktop"
+	"github.com/chomosuke9/wazzapclients/internal/model"
 )
 
 // Dates follow the system's locale, as WhatsApp's do (it formats them with
@@ -145,9 +147,27 @@ var systemTwelveHour = desktop.TwelveHour
 // it's read again when the window gets focus, for a change made meanwhile.
 func (u *UI) readClock() {
 	if daytime.SetTwelve(systemTwelveHour()) {
-		u.rowGen++ // rows drawn with the other one (rowcache.go)
+		u.rowGen++              // rows drawn with the other one (rowcache.go)
+		u.settings.stale = true // and settings that say when
 	}
 }
 
 // shortDate is t's date as the system's locale writes it, numeric.
 func shortDate(t time.Time) string { return localeDate.format(t) }
+
+// presence is a chat's header subtitle, or "" when nothing is known.
+func (u *UI) presence(c *model.Chat) string {
+	if c.Presence != "" || c.LastSeen.IsZero() {
+		return c.Presence
+	}
+	return "last seen " + lastSeen(c.LastSeen, u.now())
+}
+
+func lastSeen(t, now time.Time) string {
+	t = t.In(now.Location())
+	day := command.Day(t, now)
+	if day != "today" && day != "yesterday" {
+		day = t.Format("02/01/2006")
+	}
+	return day + " at " + daytime.Format(t)
+}

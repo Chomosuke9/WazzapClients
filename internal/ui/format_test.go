@@ -77,11 +77,24 @@ func TestTwelveHourClock(t *testing.T) {
 	if got := listTime(at, now); got != "21:05" {
 		t.Fatalf("24-hour: %q", got)
 	}
+	rina := u.chatByID("rina")
+	seen := testNow().Add(-time.Hour)
+	rina.Presence, rina.LastSeen = "", seen
+	if got := u.presence(rina); got != "last seen today at "+seen.Format("15:04") {
+		t.Errorf("24-hour: %q", got)
+	}
 	gen := u.rowGen
+	u.settings.stale = false
 	systemTwelveHour = func() bool { return true }
 	u.readClock()
 	if u.rowGen == gen {
 		t.Error("rows drawn with the other clock are reused")
+	}
+	if !u.settings.stale {
+		t.Error("an open settings page keeps the other clock's times")
+	}
+	if got := u.presence(rina); got != "last seen today at "+seen.Format("3:04 PM") {
+		t.Errorf("12-hour: %q", got)
 	}
 	for _, c := range []struct{ got, want string }{
 		{listTime(at, now), "9:05 PM"},
@@ -110,5 +123,21 @@ func TestTwelveHourClock(t *testing.T) {
 	u.setScheduleTime(at)
 	if got, _ := parseLocal(&u.sched.date, &u.sched.clock, time.UTC); !got.Equal(at) {
 		t.Errorf("%q reads back as %v", u.sched.clock.Text(), got)
+	}
+}
+
+func TestLastSeen(t *testing.T) {
+	now := time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		at   time.Time
+		want string
+	}{
+		{now.Add(-time.Hour), "today at 08:00"},
+		{now.Add(-12 * time.Hour), "yesterday at 21:00"}, // last month
+		{now.Add(-48 * time.Hour), "30/10/2026 at 09:00"},
+	} {
+		if got := lastSeen(c.at, now); got != c.want {
+			t.Errorf("%v: %q, want %q", c.at, got, c.want)
+		}
 	}
 }

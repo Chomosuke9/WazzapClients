@@ -205,27 +205,48 @@ func TestPrivacyParts(t *testing.T) {
 	}
 }
 
-// A mention is a name: it's hidden with them in a message that shows, and
-// nothing else of the message is.
+// A mention is a name, yours and a custom one's too: it's hidden with them
+// in a message that shows, and nothing else of the message is.
 func TestPrivacyMentions(t *testing.T) {
 	u := New(mock.New())
-	spans, deco := u.richSpans("ask \u2068@Ana Putri\u2069 or \u2068"+string(model.MentionNotifies)+"@You\u2069", 15, u.pal.Text, false, pillMe)
-	st := styledtext.Text(u.th.Shaper, spans...)
-	hideMentions(layout.Context{Ops: new(op.Ops)}, &st, deco, 1, nil)
-	var hidden []string
-	for i, s := range st.Styles {
-		if s.Hidden {
-			hidden = append(hidden, s.Content)
+	me, admins, group := string(model.MentionNotifies), string(model.MentionAdmins), string(model.MentionGroup)
+	for _, c := range []struct {
+		mention string
+		named   bool
+	}{
+		{"@Ana Putri", true},
+		{me + "@Budi", true}, // you, by your own name
+		{group + "@Tim", true},
+		{me + group + "@Tim", true}, // you're in it
+		{me + "@You", false},
+		{me + "@all", false},
+		{admins + "@admin", false},
+	} {
+		txt := "ask \u2068" + c.mention + "\u2069 now"
+		for _, pills := range []pillFor{0, pillMe | pillAdmin} {
+			spans, deco := u.richSpans(txt, 15, u.pal.Text, false, pills)
+			st := styledtext.Text(u.th.Shaper, spans...)
+			hideMentions(layout.Context{Ops: new(op.Ops)}, &st, deco, 1, nil)
+			var hidden []string
+			for i, s := range st.Styles {
+				if s.Hidden {
+					hidden = append(hidden, s.Content)
+				}
+				if spans[i].Hidden {
+					t.Errorf("%q itself was changed", spans[i].Content)
+				}
+			}
+			if c.named != (len(hidden) == 1) || c.named && !strings.Contains(hidden[0], "@") {
+				t.Errorf("%q (pills %b) hides %q", c.mention, pills, hidden)
+			}
 		}
-		if spans[i].Hidden {
-			t.Errorf("%q itself was changed", spans[i].Content)
+		want := secretPreviews
+		if c.named {
+			want |= secretNames
 		}
-	}
-	if len(hidden) != 1 || !strings.Contains(hidden[0], "Ana Putri") {
-		t.Errorf("hides %q, want Ana's mention alone", hidden)
-	}
-	if p := secretPreviews.withMentions("ask \u2068@Ana\u2069"); p != secretPreviews|secretNames {
-		t.Errorf("a preview with a mention is of %b", p)
+		if p := secretPreviews.withMentions("\u2068" + me + "@all\u2069 " + txt); p != want {
+			t.Errorf("a preview with %q is of %b, want %b", c.mention, p, want)
+		}
 	}
 }
 

@@ -1552,7 +1552,7 @@ func (u *UI) applyEvents() {
 			}
 		case model.PresenceEvent:
 			if c := u.chatByID(e.ChatID); c != nil {
-				c.Presence = e.Text
+				c.Presence, c.LastSeen = e.Text, e.LastSeen
 			}
 		case model.SyncEvent:
 			u.sync = e
@@ -1685,8 +1685,8 @@ func keepLive(dst, src *model.Chat) {
 	if dst.Typing == nil {
 		dst.Typing = src.Typing
 	}
-	if dst.Presence == "" {
-		dst.Presence = src.Presence
+	if dst.Presence == "" && dst.LastSeen.IsZero() {
+		dst.Presence, dst.LastSeen = src.Presence, src.LastSeen
 	}
 }
 

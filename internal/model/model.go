@@ -732,6 +732,9 @@ type Chat struct {
 	Last         *Message
 	Typing       []Typist // who is typing, first to start first; empty when nobody is
 	Presence     string   // header subtitle, e.g. "online"
+	// LastSeen is when a person who isn't online was, when they show it;
+	// the header says so while Presence is empty.
+	LastSeen time.Time
 }
 
 // Typist is someone typing in a chat.
@@ -1524,10 +1527,12 @@ type TypingEvent struct {
 	Typing bool
 }
 
-// PresenceEvent updates a chat's header subtitle ("online", "last seen …").
+// PresenceEvent updates a chat's header subtitle: Text ("online", a group's
+// members), or when they were last seen.
 type PresenceEvent struct {
-	ChatID string
-	Text   string
+	ChatID   string
+	Text     string
+	LastSeen time.Time
 }
 
 // SyncStage is what a history sync is at.
