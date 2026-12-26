@@ -31,7 +31,7 @@ import (
 
 // appPrefs are the preferences that belong to the app rather than to an
 // account: they carry over when another account opens.
-var appPrefs = append([]string{prefTheme, prefAccent, prefScheme, prefSchemeAccent, prefDoodles, prefEnterSend, prefBackground, prefListWidth, prefListHidden, prefZoom, prefArchivedRail,
+var appPrefs = append([]string{prefTheme, prefClock, prefAccent, prefScheme, prefSchemeAccent, prefDoodles, prefEnterSend, prefBackground, prefListWidth, prefListHidden, prefZoom, prefArchivedRail,
 	prefPrivacy, prefPrivacyToggle, prefNoCapture, prefVolume, prefVoiceRate, prefEmojiStyle, prefEmojiStill,
 	prefKlipy, prefKlipyKey, prefKlipyID, prefKlipyFavs, prefAutoUpdate, prefEmojiTone, prefAppLock, prefAppLockAfter,
 	prefRemote, prefRemoteToken, prefRemoteAll, prefRemotePort, prefPhotoQuality, prefUserCommands,

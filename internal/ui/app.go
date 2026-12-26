@@ -2241,6 +2241,9 @@ func (u *UI) ShowOverlay(name string, x, y int) {
 		u.openChannelIntro()
 	case "themedialog":
 		u.openThemeDialog()
+	case "clockdialog":
+		u.ShowPage("chatsettings")
+		u.openClockDialog()
 	case "groupencryption":
 		u.openPrivacyPromise()
 	case "clearchat":

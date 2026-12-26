@@ -143,10 +143,12 @@ func (s dateStyle) layout() string {
 // systemTwelveHour asks the system for its clock (tests pin it).
 var systemTwelveHour = desktop.TwelveHour
 
-// readClock follows the system's 12-hour or 24-hour clock. Like the theme,
-// it's read again when the window gets focus, for a change made meanwhile.
+// readClock follows the clock chosen in Settings, or the system's. Like the
+// theme's, that is read again when the window gets focus, for a change made
+// meanwhile.
 func (u *UI) readClock() {
-	if daytime.SetTwelve(systemTwelveHour()) {
+	c := u.backend.Pref(prefClock)
+	if daytime.SetTwelve(c == "12" || c != "24" && systemTwelveHour()) {
 		u.rowGen++              // rows drawn with the other one (rowcache.go)
 		u.settings.stale = true // and settings that say when
 	}

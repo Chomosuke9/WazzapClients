@@ -24,6 +24,7 @@ import (
 // Preferences of the Chats and Account settings (Backend.Pref keys).
 const (
 	prefTheme     = "theme"      // "light", "dark" or "" (the system's, the default)
+	prefClock     = "clock"      // "12", "24" or "" (the system's, the default)
 	prefDoodles   = "doodles"    // wallpaper doodles, unless a chat's own theme says (bareWall); on unless "off"
 	prefEnterSend = "enter_send" // Enter sends; on unless "off"
 	// Archived is a button on the rail instead of the chat list's first
@@ -463,6 +464,8 @@ func (u *UI) categoryPage(k int) []settingsSection {
 			{title: "Display", rows: []settingRow{
 				{key: "theme", title: "Theme", sub: u.themeSummary(),
 					trailing: icChevronRight, run: u.openThemeDialog},
+				{key: prefClock, title: "Time format", sub: clockNames[b.Pref(prefClock)],
+					trailing: icChevronRight, run: u.openClockDialog},
 				{key: "chattheme", title: "Default chat theme",
 					trailing: icChevronRight, run: func() { u.openChatTheme(nil) }},
 				{key: prefEmojiStyle, title: "Emoji style", sub: emojiStyles[emojiStyle()].title,
@@ -1028,6 +1031,29 @@ func (u *UI) openThemeDialog() {
 
 // themeSummary is what the Theme row says: the theme chosen.
 func (u *UI) themeSummary() string { return themeNames[u.backend.Pref(prefTheme)] }
+
+// clockNames names the values of prefClock.
+var clockNames = map[string]string{"": "System default", "12": "12-hour", "24": "24-hour"}
+
+// openClockDialog picks how times are written, the way the theme is picked.
+func (u *UI) openClockDialog() {
+	values := []string{"12", "24", ""}
+	d := &u.dialog
+	u.confirm("Time format", "", dialogButton{label: "OK", primary: true, run: func() { u.setClock(values[d.choice]) }})
+	d.choices = []string{clockNames["12"] + " (9:05 PM)", clockNames["24"] + " (21:05)", clockNames[""]}
+	d.choice = 2
+	if i := slices.Index(values, u.backend.Pref(prefClock)); i >= 0 {
+		d.choice = i
+	}
+}
+
+// setClock remembers the clock ("12", "24" or "" for the system's) and
+// writes times by it.
+func (u *UI) setClock(c string) {
+	u.backend.SetPref(prefClock, c)
+	u.readClock()
+	u.settings.stale = true
+}
 
 // systemDark asks the system for its theme (tests pin it).
 var systemDark = desktop.SystemDark

@@ -1236,8 +1236,9 @@ internal/ui/       Gio UI: login/QR, nav rail, pages (chats, status, channels, c
 internal/ui/icon/  Material Symbols from SVG path data (symbols.go is generated) and the
                    wallpaper doodles
 internal/ui/styledtext/  gio-x styledtext, vendored with a fix for bitmap emoji
-internal/daytime/  times of day as the user reads them, on the system's 12-hour or 24-hour clock
-                   (desktop.TwelveHour, read as the window opens and when it gets focus: UI.readClock).
+internal/daytime/  times of day as the user reads them, on the clock of Settings > Chats > Time format:
+                   12-hour, 24-hour or the system's (desktop.TwelveHour, read as the window opens and
+                   when it gets focus: UI.readClock).
                    Write a shown time with daytime.Format, never Format("15:04"); what's sent to others or
                    parsed again (snippets' {time}, the AFK reply, exported chats) stays on 24 hours
 internal/command/  slash commands, like Discord's: the list (commands.go), parsing their options,

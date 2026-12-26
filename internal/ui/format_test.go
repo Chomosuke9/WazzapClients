@@ -1,8 +1,11 @@
 package ui
 
 import (
+	"slices"
 	"testing"
 	"time"
+
+	"github.com/chomosuke9/wazzapclients/internal/daytime"
 )
 
 // Date chips name the last week's days and give older ones as numbers,
@@ -139,5 +142,44 @@ func TestLastSeen(t *testing.T) {
 		if got := lastSeen(c.at, now); got != c.want {
 			t.Errorf("%v: %q, want %q", c.at, got, c.want)
 		}
+	}
+}
+
+// Settings > Chats > Time format picks a clock whatever the system's is.
+func TestClockSetting(t *testing.T) {
+	st := newSlashTest(t, "rina")
+	u := st.u
+	defer func(f func() bool) { systemTwelveHour = f; daytime.SetTwelve(false) }(systemTwelveHour)
+	at := time.Date(2026, 10, 2, 21, 5, 0, 0, time.UTC)
+	u.ShowPage("chatsettings")
+	for _, c := range []struct {
+		choice, was int
+		system      bool // the system's clock is a 12-hour one
+		want, says  string
+	}{
+		{0, 2, false, "9:05 PM", "12-hour"},
+		{1, 0, true, "21:05", "24-hour"},
+		{2, 1, true, "9:05 PM", "System default"},
+	} {
+		systemTwelveHour = func() bool { return c.system }
+		settingRowByKey(t, u, prefClock).run()
+		if u.dialog.choice != c.was {
+			t.Errorf("the dialog opens at choice %d, want %d", u.dialog.choice, c.was)
+		}
+		u.dialog.choice = c.choice
+		u.dialog.buttons[0].run() // OK
+		if got := daytime.Format(at); got != c.want {
+			t.Errorf("%s writes %q, want %q", c.says, got, c.want)
+		}
+		u.readClock() // the window gets focus
+		if got := daytime.Format(at); got != c.want {
+			t.Errorf("%s writes %q after a focus, want %q", c.says, got, c.want)
+		}
+		if got := settingRowByKey(t, u, prefClock).sub; got != c.says {
+			t.Errorf("the row says %q, want %q", got, c.says)
+		}
+	}
+	if !slices.Contains(appPrefs, prefClock) {
+		t.Error("the clock stays behind when another account opens")
 	}
 }
