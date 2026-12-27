@@ -1346,9 +1346,14 @@ func (u *UI) recordBubble(gtx C, c *model.Chat, m *model.Message, tail bool, max
 	if lead == nil && !voCard && !callCard {
 		text = u.shownText(m, text) // its translation, when it shows one
 	}
-	offer := m.Offer
+	offer, pay := m.Offer, m.Payment
 	if m.Kind != model.KindText && !isImg {
-		offer = nil // deleted, or not shown
+		offer, pay = nil, nil // deleted, or not shown
+	}
+	var payCard part // a payment's card, over its text
+	if pay != nil {
+		payCard = record(cgtx, func(gtx C) D { return u.layoutPayment(gtx, pay, 0, bg, textCol, secondary) })
+		contentW = max(contentW, min(inner, max(payCard.size.X-gtx.Dp(offerOut)*2, gtx.Dp(240))))
 	}
 	var offHead, offCard part // an offer's card, under the message's header
 	if offer != nil {
@@ -1408,7 +1413,7 @@ func (u *UI) recordBubble(gtx C, c *model.Chat, m *model.Message, tail bool, max
 		// When the bubble has RTL text and elements below that may widen
 		// contentW, probe width without consuming pointer/selection events
 		// so the final right-aligned pass registers them at the true position.
-		bodyDeferred = bodyHasRTL && (m.Quote != nil || hasLinkCard(m) || m.StatusMention != nil || offer != nil || len(buttons) > 0 || footerText != "" || isImg || contentW > 2*textInset)
+		bodyDeferred = bodyHasRTL && (m.Quote != nil || hasLinkCard(m) || m.StatusMention != nil || offer != nil || pay != nil || len(buttons) > 0 || footerText != "" || isImg || contentW > 2*textInset)
 		if bodyDeferred {
 			probe := o
 			probe.sel, probe.links, probe.more = "", "", nil
@@ -1692,6 +1697,15 @@ func (u *UI) recordBubble(gtx C, c *model.Chat, m *model.Message, tail bool, max
 		}()
 		y += offCard.size.Y + gtx.Dp(8)
 	}
+	if pay != nil {
+		out := gtx.Dp(offerOut)
+		if framed {
+			out = 0
+		}
+		payCard = record(cgtx, func(gtx C) D { return u.layoutPayment(gtx, pay, contentW+2*out, bg, textCol, secondary) })
+		payCard.at(gtx, -out, y)
+		y += payCard.size.Y + gtx.Dp(8)
+	}
 	if text != "" {
 		body.at(gtx, textInset, y)
 		if lead != nil {
@@ -1750,9 +1764,13 @@ func (u *UI) recordBubble(gtx C, c *model.Chat, m *model.Message, tail bool, max
 			case model.ButtonCall:
 				ic = icCall
 			case model.ButtonPhone:
-				ic = icInfo
-				if buttons[i].Value == "send_location" {
+				switch buttons[i].Value {
+				case "send_location":
 					ic = icLocation
+				case "form_message", "review_and_pay", "review_order": // words alone, as on phones
+					ic = nil
+				default:
+					ic = icInfo
 				}
 			case model.ButtonReply:
 			default:

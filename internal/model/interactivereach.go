@@ -88,7 +88,7 @@ var IxFlows = []IxFlow{
 	{Name: "cta_catalog", Label: "View catalog", Grouped: true, Needs: "a business with a catalog"},
 	{Name: "catalog_message", Label: "View catalog", Grouped: true, Needs: "a business with a catalog"},
 	{Name: "galaxy_message", Label: "Open form", Grouped: true, Needs: "a WhatsApp Flow published by a business"},
-	{Name: "form_message", Label: "Open form", Grouped: true, Needs: "a form in its parameters"},
+	{Name: "form_message", Label: "Open form", Grouped: true, Needs: "the questions of a form, which the Form type sends"},
 	{Name: "review_and_pay", Label: "Review and pay", First: true, Needs: "an order in its parameters"},
 	{Name: "payment_info", Label: "Payment info", First: true, Needs: "payments turned on for the account"},
 	{Name: "review_order", Label: "Order status", First: true, Needs: "an order's status in its parameters"},
@@ -157,13 +157,34 @@ func TypeReach(t IxType) IxReach {
 	switch t {
 	case IxTypeCarousel:
 		r.limit(IxHidden, "WhatsApp for Mac shows “This message can't be displayed here” instead of a carousel.", IxMac)
-	case IxTypeLocation:
-		r.limit(IxHidden, "WhatsApp Web doesn't show a location request. Phones do.", IxWeb)
-		r.limit(IxUnsure, "", IxBusiness, IxMac)
-	case IxTypeTemplate:
-		r.limit(IxHidden, "No app shows a template from this account: WhatsApp's server takes them only from the official Business API. "+
-			"It's sent, but recipients see nothing. Use Buttons instead.", ixAllApps...)
+	case IxTypeForm:
+		r.limit(IxUnsure, "Forms showed on Android and WhatsApp Web. Nobody has checked the other apps.", IxBusiness, IxIPhone, IxMac)
+		r.limit(0, "On WhatsApp Web, your own copy of a form has no button. The people you send it to see one.")
 	}
+	return r
+}
+
+// payReach is which apps show a payment message.
+func payReach(k IxPayKind) IxReach {
+	var r IxReach
+	const unchecked = "Nobody has checked the other apps."
+	switch k {
+	case IxPayRequest:
+		r.limit(IxDegraded, "Android shows only the text, without the button, until WhatsApp turns payment requests on for the person who gets it. "+
+			"Put the link or number in the text too, or use a Link or Copy code button, which everyone sees.", IxAndroid)
+		r.limit(IxUnsure, unchecked, IxWeb, IxBusiness, IxIPhone, IxMac)
+		return r
+	case IxPayPix:
+		r.limit(0, "Android shows the Pix key without the message's text.")
+		fallthrough
+	case IxPayOrder:
+		r.limit(0, "WhatsApp may refuse it from an account that can't use payments; it then says it wasn't sent. Buttons with a link or a code always go.")
+	case IxPayUpdate:
+		r.limit(0, "It shows as a reply to the order with the same ID in this chat. Say in the text too that it was paid: WhatsApp Web doesn't mark the order.")
+	case IxPayReminder:
+		r.limit(0, "Most people see only the text and the button. Write the amount and the date in the text too.")
+	}
+	r.limit(IxUnsure, "This kind showed on Android and WhatsApp Web. "+unchecked, IxBusiness, IxIPhone, IxMac)
 	return r
 }
 
@@ -174,7 +195,7 @@ func (d *InteractiveDraft) ButtonReach(b IxButton, group bool) IxReach {
 	switch b.Kind {
 	case IxCopy:
 		switch {
-		case d.Type == IxTypeCarousel, d.Type == IxTypeTemplate:
+		case d.Type == IxTypeCarousel:
 		case d.CopyForMac && (d.Header.media() || d.Header.Kind == IxHeaderLocation):
 			// It goes in an envelope (wa's forPhone).
 			r.limit(IxHidden, "In the form WhatsApp for Mac shows, WhatsApp Web can't load a message with a header like this one's.", IxWeb)
@@ -189,7 +210,7 @@ func (d *InteractiveDraft) ButtonReach(b IxButton, group bool) IxReach {
 		r.limit(IxHidden, "WhatsApp Web and iPhones don't show a message with a list button, whatever else is in it. The List type shows everywhere.", IxWeb, IxIPhone)
 		r.limit(IxUnsure, "", IxBusiness, IxMac)
 	case IxSendLocation:
-		r.limit(IxHidden, "Phones and WhatsApp Web don't show a message with a location button, whatever else is in it. Use the Ask location type, which phones show.",
+		r.limit(IxHidden, "Phones and WhatsApp Web don't show a message with a location button, whatever else is in it.",
 			IxWeb, IxAndroid, IxIPhone)
 		r.limit(IxUnsure, "", IxBusiness, IxMac)
 	case IxNative:
@@ -224,8 +245,15 @@ func flowReach(name string) IxReach {
 func (d *InteractiveDraft) Reach(group bool) IxReach {
 	r := TypeReach(d.Type)
 	switch d.Type {
-	case IxTypeList, IxTypeLocation, IxTypeTemplate:
+	case IxTypeForm:
+		if group {
+			r.limit(0, "In a group, answers from phones come to you in private. Those from WhatsApp Web go to the group, where everyone sees them.")
+		}
 		return r
+	case IxTypeList, ixTypeLocation, ixTypeTemplate:
+		return r
+	case IxTypePayment:
+		return payReach(d.Payment.Kind)
 	case IxTypeCarousel:
 		for _, c := range d.Cards {
 			d.buttonsReach(&r, c.Buttons, group)

@@ -111,7 +111,7 @@ var flowSpecs = [...]struct {
 
 	flowSend:        {bot.DoSend, "Send message", "Sends a text", icSend, flowSends, false},
 	flowButtons:     {bot.DoButtons, "Send buttons", "Sends a text with buttons, each leading its own way", icList, flowSends, false},
-	flowInteractive: {bot.DoInteractive, "Interactive message", "Buttons, links, codes, lists, carousels, offers", icOffer, flowSends, false},
+	flowInteractive: {bot.DoInteractive, "Interactive message", "Buttons, lists, carousels, offers, forms, payments", icOffer, flowSends, false},
 	flowFile:        {bot.DoFile, "Send file", "Sends a picture, a video or a document", icDocument, flowSends, false},
 	flowReact:       {bot.DoReact, "React", "Puts an emoji on their message", icReact, flowSends, false},
 	flowPoll:        {bot.DoPoll, "Send poll", "Asks something everyone can vote on", icSort, flowSends, true},
@@ -313,6 +313,9 @@ func (b *flowBlock) rule() *bot.Rule { return b.data().Rule() }
 
 // saves is the variable b's answer or result is kept in, "" for none.
 func (b *flowBlock) saves() string { return b.data().Saves() }
+
+// keeps are all the variables b keeps something in: a form's answers too.
+func (b *flowBlock) keeps() []string { return b.data().Keeps() }
 
 // missing is what b still needs, "" when nothing.
 func (b *flowBlock) missing() string { return b.data().Missing() }
@@ -733,9 +736,13 @@ func (f *flowForm) kept(b *flowBlock, out ...string) []string {
 	blocks := slices.Clone(f.blocks)
 	slices.SortFunc(blocks, func(a, b *flowBlock) int { return a.id - b.id })
 	for _, o := range blocks {
-		s := o.saves()
-		if s != "" && !slices.Contains(out, s) && (len(before) == 0 || slices.Contains(before, o.id)) {
-			out = append(out, s)
+		if len(before) > 0 && !slices.Contains(before, o.id) {
+			continue
+		}
+		for _, s := range o.keeps() {
+			if !slices.Contains(out, s) {
+				out = append(out, s)
+			}
 		}
 	}
 	return out
@@ -1322,7 +1329,8 @@ func (f *flowForm) gives(b *flowBlock, v string) bool {
 		o := f.block(id)
 		switch {
 		case o == nil:
-		case v == "button" && (o.kind == flowButtons || o.kind == flowInteractive && o.forks()),
+		case v == "button" && (o.kind == flowButtons || o.kind == flowInteractive &&
+			slices.ContainsFunc(o.msg.Answers(), func(a model.IxAnswer) bool { return a.Form == nil })),
 			v == "emoji" && o.kind == flowReacted,
 			(v == "place" || v == "map") && o.kind == flowInteractive &&
 				slices.ContainsFunc(o.msg.Answers(), func(a model.IxAnswer) bool { return a.Place }):

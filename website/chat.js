@@ -66,10 +66,69 @@ const Chat = (() => {
     }
     return h.pic.node
   }
+  // An order's card, or a Pix key's (internal/ui/paycard.go).
+  const card = (o) => o.pix ? el('div', { className: 'pay pix' }, el('i', {}, icon('tag')), el('span', {}, el('b', {}, o.title || 'Name'), el('small', {}, o.detail || 'Pix key')))
+    : el('div', { className: 'pay' }, el('small', { className: 'ref' }, o.ref ? `Charge #${o.ref}` : 'Charge'), o.title && el('div', {}, el('b', {}, o.title), el('small', {}, o.detail)),
+      el('div', { className: o.title ? 'sum' : 'sum alone' }, o.title && 'Total', el('b', {}, o.total)))
+
+  // sheet is a form as it opens in the chat, one step at a time
+  // (internal/ui/ixform.go). done gets the answers by their questions' names,
+  // and close, if any, its ✕.
+  let sheets = 0
+  const sheet = (form, done, close) => {
+    const f = I.nameForm(structuredClone(form)), made = `sheet${++sheets}`, picked = {}, texts = {}
+    let at = 0
+    const begin = (s) => {
+      const rows = I.rowsOf(s)
+      picked[s.id] = rows.filter((_, i) => s.options[i].default).map((r) => r.id)
+      for (const l of s.fields) texts[l.id] = l.default
+      for (const o of s.options) o.follow.forEach(begin)
+    }
+    f.steps.forEach(begin)
+    const asked = (s) => I.asksMore(s) ? [s, ...I.rowsOf(s).flatMap((r, i) => picked[s.id].includes(r.id) ? s.options[i].follow : [])] : [s]
+    const answers = () => {
+      const out = {}
+      for (const s of f.steps.flatMap(asked)) {
+        const own = s.custom ? I.trim(texts[s.id] || '') : '', a = [...own && !s.multiple ? [] : picked[s.id], ...own ? [own] : []]
+        if (a.length && s.kind !== 2) out[s.id] = a
+        for (const l of s.fields) if (I.trim(texts[l.id])) out[l.id] = [I.trim(texts[l.id])]
+      }
+      return out
+    }
+    const box = el('div', { className: 'sheet', role: 'group', 'aria-label': 'The form' })
+    const field = (id, label, more) => el('input', { type: 'text', maxLength: I.max.fieldText, value: texts[id] || '', placeholder: label, 'aria-label': label, autocomplete: 'off', oninput: (e) => { texts[id] = e.target.value; more?.(e.target.value) } })
+    const question = (q, i) => {
+      const key = `${made}-${at}-${q.id}`, out = [el(i ? 'h5' : 'h4', {}, I.trim(q.label) || 'Your question')]
+      if (q.kind === 2) return [...out, q.fields.map((l, j) => field(l.id, (I.trim(l.label) || `Field ${j + 1}`) + (l.required ? ' *' : '')))]
+      const boxes = I.rowsOf(q).map((r, j) => el('label', {}, el('span', {}, r.title || `Option ${j + 1}`), el('input', { type: q.multiple ? 'checkbox' : 'radio', name: key, id: `${key}-${j}`, checked: picked[q.id].includes(r.id), onchange: (e) => {
+        picked[q.id] = !q.multiple ? [r.id] : e.target.checked ? [...picked[q.id], r.id] : picked[q.id].filter((x) => x !== r.id)
+        if (!q.multiple) texts[q.id] = ''
+        draw(`${key}-${j}`)
+      } })))
+      out.push(el('div', { className: q.kind === 1 ? 'pick' : 'all' }, boxes))
+      if (q.custom) out.push(field(q.id, 'Your own answer', (s) => { if (!q.multiple && I.trim(s)) { picked[q.id] = []; boxes.forEach((b) => { b.lastChild.checked = false }) } }))
+      return out
+    }
+    const draw = (focus) => {
+      const s = f.steps[at], last = at === f.steps.length - 1
+      const says = el('p', { className: 'bad', role: 'alert', hidden: true })
+      const go = () => {
+        const want = s.fields.find((l) => l.required && !I.trim(texts[l.id]))
+        if (want) { says.textContent = `Fill in “${want.label}” first.`; says.hidden = false } else if (last) done(answers())
+        else { at++; draw('') }
+      }
+      box.replaceChildren(el('div', { className: 'step' }, at ? el('button', { 'aria-label': 'Back', onclick: () => { at--; draw('') } }, icon('left')) : el('span'), el('span', {}, f.steps.length > 1 ? `${at + 1} of ${f.steps.length}` : ''),
+        close ? el('button', { 'aria-label': 'Close the form', onclick: close }, icon('close')) : el('span')),
+      ...asked(s).flatMap(question).flat(), says, el('button', { className: 'next', onclick: go }, I.trim(s.button) || (last ? 'Submit' : 'Next')))
+      if (focus !== undefined) (focus ? document.getElementById(focus) : box.querySelector('input,.next'))?.focus({ preventScroll: true })
+    }
+    draw()
+    return box
+  }
   // bubble is a message m (Interactive.preview's) with the header h. act does
   // what its buttons do: press(b, k), code(text) and link(url).
   const bubble = (m, h, k, act, sent = true) => {
-    const buttons = m.buttons.map((b, i) => el('button', { 'data-p': `${k}${i}`, onclick: () => act.press(b, `${k}${i}`) }, icon(icons[b.kind] || (b.value === 'send_location' ? 'place' : 'info')), el('span', {}, b.label)))
+    const buttons = m.buttons.map((b, i) => el('button', { 'data-p': `${k}${i}`, onclick: () => act.press(b, `${k}${i}`) }, !['form_message', 'review_and_pay'].includes(b.value) && icon(icons[b.kind] || (b.value === 'send_location' ? 'place' : 'info')), el('span', {}, b.label)))
     const top = el('div', { className: 'top-half' })
     let text = m.text
     if (m.media === H_IMAGE || m.media === H_VIDEO) top.append(picture(h))
@@ -84,11 +143,11 @@ const Chat = (() => {
       top.append(el('button', { className: 'offer', onclick: () => o.code ? act.code(o.code) : act.link(o.url) }, el('i', {}, icon('tag')),
         el('span', {}, el('b', {}, o.text || 'Offer'), o.ends ? el('span', {}, endsAt(o.ends)) : '', (o.code || o.url) && el('small', {}, o.code ? `Code: ${o.code}` : o.url))))
     }
-    if (m.place) top.append(el('p', { className: 'place' }, icon('place'), 'You requested a location'))
+    if (m.pay) top.append(card(m.pay))
     if (text) top.append(rich(el('p'), text))
     top.append(el('div', { className: 'last' }, m.footer && el('small', {}, m.footer), sent && el('time', {}, hm(new Date()), icon('ticks'))))
     return el('div', { className: 'bub mine' }, top, buttons.length ? el('div', { className: 'taps' }, buttons) : '')
   }
 
-  return { el, icon, rich, hm, bubble }
+  return { el, icon, rich, hm, bubble, sheet }
 })()

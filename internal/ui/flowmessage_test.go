@@ -50,8 +50,20 @@ func fullDrafts() []*model.InteractiveDraft {
 			{Body: "First", Footer: "f", Buttons: []model.IxButton{reply}}, {Body: "Second", Buttons: []model.IxButton{link}}}},
 		{Type: model.IxTypeOffer, Body: "Sale", Offer: model.IxOffer{Text: "10% off", Code: "TEN", URL: "https://example.com", For: ixOfferFor[1].d},
 			Buttons: []model.IxButton{link}},
-		{Type: model.IxTypeLocation, Body: "Where are you?"},
-		{Type: model.IxTypeTemplate, Body: "Template", Footer: "Foot", Buttons: []model.IxButton{reply, link}},
+		{Type: model.IxTypeForm, Body: "Order", Footer: "Foot", Form: model.IxForm{Button: "Open", Steps: []model.IxStep{
+			{Kind: model.IxStepPills, ID: "dish", Label: "What?", Options: []model.IxOption{
+				{Title: "Soup", Default: true, Follow: []model.IxStep{{ID: "hot", Label: "How hot?", Custom: true, Options: []model.IxOption{{Title: "Mild"}, {Title: "Hot"}}}}}, {Title: "Rice"}}},
+			{ID: "extras", Label: "Extras", Multiple: true, Custom: true, Button: "Go on", Options: []model.IxOption{{Title: "Egg", Default: true}, {Title: "Chili", Default: true}}},
+			{Kind: model.IxStepText, Label: "You", Fields: []model.IxField{{ID: "who", Label: "Name", Required: true}, {ID: "street", Label: "Street", Default: "Main"}}}}}},
+		{Type: model.IxTypePayment, Body: "Pay {name}", Payment: model.IxPayment{Ref: "A-1", Currency: "BRL", Items: []model.IxItem{{Name: "Mug", Price: "{price}", Count: "2"}, {Name: "Box", Price: "5"}},
+			Tax: "1", Shipping: "2", Discount: "3", Methods: []model.IxMethod{{Kind: model.IxPayPixKey, Name: "Loja", Key: "pix@example.com"}, {URL: "https://example.com"},
+				{Kind: model.IxPayBoleto, Code: "123"}, {Kind: model.IxPayPixCode, Name: "Loja", Key: "pix@example.com", Code: "000201"}}}},
+		{Type: model.IxTypePayment, Body: "Total", Header: model.IxHeader{Kind: model.IxHeaderText, Title: "Head"}, Payment: model.IxPayment{Currency: "MXN", Total: "10",
+			Methods: []model.IxMethod{{Kind: model.IxPayAccount, Account: "mobile_money", NumberKind: "a_new_one", Number: "1", Name: "Rey", Bank: "X"}}}},
+		{Type: model.IxTypePayment, Body: "Pay", Payment: model.IxPayment{Kind: model.IxPayRequest, Button: "Pay", Total: "10", Currency: "USD", Methods: []model.IxMethod{{URL: "https://example.com"}}}},
+		{Type: model.IxTypePayment, Body: "Pix", Payment: model.IxPayment{Kind: model.IxPayPix, Methods: []model.IxMethod{{Kind: model.IxPayPixKey, Name: "Loja", Key: "pix@example.com"}}}},
+		{Type: model.IxTypePayment, Body: "Sent", Payment: model.IxPayment{Kind: model.IxPayUpdate, Ref: "A-1", Status: "shipped", Paid: "captured"}},
+		{Type: model.IxTypePayment, Body: "Due", Payment: model.IxPayment{Kind: model.IxPayReminder, Button: "Pay", URL: "https://example.com", Title: "Invoice", Total: "$1", Due: "Monday"}},
 	}
 }
 
@@ -429,5 +441,68 @@ func TestFlowTryCode(t *testing.T) {
 	ft.until("closed", func() bool { return ft.u.dialog.kind == dialogNone })
 	if f.try.busy || f.try.trial != nil || f.try.at != 0 {
 		t.Error("it goes on")
+	}
+}
+
+// TestFlowTryForm fills in a form in the chat to try a flow in: its answers
+// go on along Answered, each kept under its name. A payment that a value
+// makes no amount of isn't sent, as for real.
+func TestFlowTryForm(t *testing.T) {
+	ft := newFlowTest(t)
+	form := ft.put(flowInteractive)
+	form.msg = bot.NewInteractive(&model.InteractiveDraft{Type: model.IxTypeForm, Body: "What can we get you?", Form: model.IxForm{Button: "Order", Steps: []model.IxStep{
+		{Kind: model.IxStepPills, ID: "dish", Label: "Dish?", Options: []model.IxOption{{Title: "Rice"}, {Title: "Noodles", Follow: []model.IxStep{
+			{Label: "How hot?", Options: []model.IxOption{{Title: "Mild"}, {Title: "Very hot"}}}}}}},
+		{Kind: model.IxStepText, Label: "Where to?", Fields: []model.IxField{{Label: "Address", Required: true}, {Label: "Phone"}}}}}})
+	pay := ft.put(flowInteractive)
+	pay.msg = bot.NewInteractive(&model.InteractiveDraft{Type: model.IxTypePayment, Body: "{dish}, {how_hot}, to {address}", Payment: model.IxPayment{Currency: "USD",
+		Items: []model.IxItem{{Name: "{dish}", Price: "{phone}"}}, Methods: []model.IxMethod{{URL: "https://example.com"}}}})
+	ft.f.connect(ft.one(flowMessage).id, 0, form.id)
+	ft.f.connect(form.id, 0, pay.id)
+	ft.btn("flow:tab:1")
+	order := func(phone string) {
+		ft.t.Helper()
+		ft.btn("flow:again")
+		ft.say("menu")
+		tr := &ft.f.try
+		if tr.at != form.id || len(tr.items) != 2 {
+			t.Fatalf("at %d with %q", tr.at, ft.tried())
+		}
+		ft.btn("mbtn:" + tr.items[1].msg.ID + ":0")
+		if tr.fill == nil {
+			t.Fatal("the form didn't open")
+		}
+		ft.btn("flow:form:close")
+		if tr.fill != nil || tr.at != form.id {
+			t.Fatal("the form didn't close")
+		}
+		ft.u.lastButton.key = "" // not a double click
+		ft.btn("mbtn:" + tr.items[1].msg.ID + ":0")
+		ft.btn("flow:form:q:dish:1")
+		ft.btn("flow:form:q:how_hot:1")
+		ft.btn("flow:form:go")
+		ft.btn("flow:form:go") // the address is missing
+		if tr.fill == nil || tr.fill.step != 1 {
+			t.Fatal("a form without its required answer went")
+		}
+		tr.fill.text("address").SetText("Main St 1")
+		tr.fill.text("phone").SetText(phone)
+		ft.btn("flow:form:go")
+		for range 100 {
+			ft.frame()
+		}
+		if tr.fill != nil || tr.vars["dish"] != "Noodles" || tr.vars["how_hot"] != "Very hot" || tr.vars["address"] != "Main St 1" {
+			t.Fatalf("the answers are %q", tr.vars)
+		}
+	}
+	order("12.50")
+	said := "*Dish?*\nNoodles\n*How hot?*\nVery hot\n*Address*\nMain St 1\n*Phone*\n"
+	ft.expect("menu", "bot: What can we get you?", said+"12.50", "bot: Noodles, Very hot, to Main St 1", "# The flow ends here.")
+	if m := ft.f.try.items[3].msg; m.Payment == nil || m.Payment.Total != "$12.50" || m.Payment.Title != "Noodles" {
+		t.Fatalf("the payment is %+v", m.Payment)
+	}
+	order("call me")
+	if got := ft.tried(); len(got) != 4 || !strings.Contains(got[3], "the message wasn't sent. Write item 1's price as an amount") || ft.f.try.at != 0 {
+		t.Fatalf("a price that is no amount: %q", got)
 	}
 }

@@ -319,7 +319,7 @@ const FlowView = (() => {
       const b = !going && F.blockOf(f, at), out = []
       if (b && !card && !halt) {
         if (b.kind === 'ask' || b.kind === 'interactive') out.push(['Don\'t answer', () => { note(`No answer after ${F.patience[Math.min(Math.max(b.unit, 0), 3)]}`); runs = 0; follow(b, F.paths(b).length - 1) }])
-        ways.forEach((w, i) => { if (w.row || w.place) out.push([w.label || `Choice ${i + 1}`, () => answer(b, i)]) })
+        ways.forEach((w, i) => { if (w.row || w.place) out.push([w.label || `Choice ${i + 1}`, () => answer(b, i)]); if (w.form) out.push(['Fill in the form', () => fillIn(b)]) })
       }
       if (!at && !going && sample) out.push([`Write “${sample}”`, () => say(sample), true])
       for (const s of start) {
@@ -379,10 +379,26 @@ const FlowView = (() => {
       picked(b, i)
     }
     const picked = (b, i) => {
-      Object.assign(vars, { button: ways[i].label, button_id: ways[i].id })
+      if (!ways[i].form) Object.assign(vars, { button: ways[i].label, button_id: ways[i].id })
       if (ways[i].place) Object.assign(vars, { lat: '-6.1754', lng: '106.8272', place: 'Monas', map: 'https://maps.google.com/maps?q=-6.1754,106.8272' })
       runs = 0
       follow(b, i)
+    }
+    // The form the flow waits for, open in the chat.
+    const fillIn = (b) => {
+      const { d } = F.draft(b, vars), i = ways.findIndex((w) => w.form), asked = ways[i].form
+      const shut = () => { const c = card; card = null; c.remove(); offer(); refocus() }
+      card = Chat.sheet(d.form, (said) => {
+        shut()
+        const text = I.formText(asked, said)
+        bub(false, text || 'Sent the form without any answers')
+        vars.text = text
+        for (const q of asked) vars[q.id] = I.says(q, said[q.id])
+        picked(b, i)
+      }, shut)
+      add(card)
+      offer()
+      card.querySelector('input,.next').focus({ preventScroll: true })
     }
     // A message with buttons: its quick replies answer it, and a list's rows
     // are under the chat.
@@ -393,6 +409,11 @@ const FlowView = (() => {
         else if (x.kind === LINK) note(v ? `Opens ${v}` : 'There is no link yet.')
         else if (x.kind === COPY) note(v ? `Copies ${v}` : 'There is no code yet.')
         else if (x.kind === CALL) note(`Calls ${v.replace('tel:', '')}`)
+        else if (v === 'review_and_pay') note('Opens the order, with its ways to pay.')
+        else if (v === 'form_message') {
+          if (at === b.id && !going && !card) fillIn(b)
+          else if (!card) note('This form was answered already.')
+        }
         else {
           const place = v === 'send_location', i = ways.findIndex((w) => place ? w.place : w.id === v || w.label.toLowerCase() === (x.label || '').toLowerCase())
           if (at === b.id && !going && i >= 0) answer(b, i)
@@ -474,7 +495,13 @@ const FlowView = (() => {
           bub(true, text, b.quote && !b.to ? vars.text : '')
           break
         case 'buttons': case 'interactive': {
-          const x = F.draft(b, vars)
+          const x = F.draft(b, vars), [p] = b.kind === 'interactive' ? I.problems(x.d, true) : []
+          if (p?.hard) { // what its values made of it
+            note(`${name}: the message wasn't sent. ${p.text}`, true)
+            note('The flow stops here.')
+            at = 0
+            return board.light(0)
+          }
           show(b, x.d)
           ways = x.ways
           if (ways.length) return
@@ -506,7 +533,7 @@ const FlowView = (() => {
           runs = 0
           return follow(b, port)
         }
-        const i = ways.findIndex((w) => !w.place && w.label.toLowerCase() === text.toLowerCase())
+        const i = ways.findIndex((w) => !w.place && !w.form && w.label.toLowerCase() === text.toLowerCase())
         if (i >= 0) return picked(b, i)
       }
       for (const s of f.blocks) {

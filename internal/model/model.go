@@ -330,6 +330,9 @@ type Message struct {
 	// Offer is a business message's offer, a card between its header and
 	// its text.
 	Offer *Offer
+	// Payment is a payment message's card, over its text: an order's, or a
+	// Pix key's.
+	Payment *Payment
 	// Cards are a carousel's, side by side under the message: each a
 	// message of its own, with its picture, text and buttons, whose ID is
 	// CardID's.

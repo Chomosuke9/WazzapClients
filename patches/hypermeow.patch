@@ -64,6 +64,96 @@ index 0000000..f200f59
 +		t.Errorf("mediatype %q, want sticker", got)
 +	}
 +}
+diff --git a/bizflow_patch.go b/bizflow_patch.go
+new file mode 100644
+index 0000000..42df9f2
+--- /dev/null
++++ b/bizflow_patch.go
+@@ -0,0 +1,41 @@
++package whatsmeow
++
++import (
++	waBinary "github.com/polymorfa/hypermeow/binary"
++	"github.com/polymorfa/hypermeow/proto/waE2E"
++)
++
++// WazzapClients patch: forms and payments. Android drops one whose stanza
++// calls its flow "mixed", as the others are: it wants the flow of the first
++// button there, without a version. As Baileys does (getBizNodeForMessage).
++
++// nativeFlowBizNode is the <biz> node of a message with native flow buttons.
++func nativeFlowBizNode(msg *waE2E.Message) waBinary.Node {
++	biz := buildNativeFlowBizNode()
++	if name := namedNativeFlow(msg); name != "" {
++		biz.Content.([]waBinary.Node)[0].Content = []waBinary.Node{{Tag: "native_flow", Attrs: waBinary.Attrs{"name": name}}}
++	}
++	return biz
++}
++
++// namedNativeFlow is what the stanza calls the flow of msg's first button, or
++// "" when it's mixed.
++func namedNativeFlow(msg *waE2E.Message) string {
++	for _, inner := range []*waE2E.Message{msg.GetViewOnceMessage().GetMessage(), msg.GetViewOnceMessageV2().GetMessage(),
++		msg.GetEphemeralMessage().GetMessage(), msg.GetDocumentWithCaptionMessage().GetMessage()} {
++		if inner != nil {
++			return namedNativeFlow(inner)
++		}
++	}
++	buttons := msg.GetInteractiveMessage().GetNativeFlowMessage().GetButtons()
++	if len(buttons) == 0 {
++		return ""
++	}
++	switch name := buttons[0].GetName(); name {
++	case "review_and_pay":
++		return "order_details"
++	case "form_message", "payment_info", "payment_reminder", "payment_status", "payment_method":
++		return name
++	}
++	return ""
++}
+diff --git a/bizflow_patch_test.go b/bizflow_patch_test.go
+new file mode 100644
+index 0000000..54a29f0
+--- /dev/null
++++ b/bizflow_patch_test.go
+@@ -0,0 +1,37 @@
++package whatsmeow
++
++import (
++	"testing"
++
++	waBinary "github.com/polymorfa/hypermeow/binary"
++	"github.com/polymorfa/hypermeow/proto/waE2E"
++	"google.golang.org/protobuf/proto"
++)
++
++func TestNativeFlowBizNode(t *testing.T) {
++	for name, want := range map[string]waBinary.Attrs{
++		"review_and_pay":  {"name": "order_details"},
++		"form_message":    {"name": "form_message"},
++		"payment_info":    {"name": "payment_info"},
++		"payment_request": {"name": "mixed", "v": "9"},
++		"review_order":    {"name": "mixed", "v": "9"},
++		"cta_url":         {"name": "mixed", "v": "9"},
++		"":                {"name": "mixed", "v": "9"},
++	} {
++		nf := &waE2E.InteractiveMessage_NativeFlowMessage{}
++		if name != "" {
++			for _, n := range []string{name, "form_message"} {
++				nf.Buttons = append(nf.Buttons, &waE2E.InteractiveMessage_NativeFlowMessage_NativeFlowButton{Name: proto.String(n)})
++			}
++		}
++		msg := &waE2E.Message{InteractiveMessage: &waE2E.InteractiveMessage{
++			InteractiveMessage: &waE2E.InteractiveMessage_NativeFlowMessage_{NativeFlowMessage: nf}}}
++		for _, m := range []*waE2E.Message{msg, {ViewOnceMessage: &waE2E.FutureProofMessage{Message: msg}}} {
++			biz := nativeFlowBizNode(m)
++			got := biz.GetChildren()[0].GetChildren()[0].Attrs
++			if len(got) != len(want) || got["name"] != want["name"] || got["v"] != want["v"] {
++				t.Errorf("%q first: %v, want %v", name, got, want)
++			}
++		}
++	}
++}
 diff --git a/business_carousel_test.go b/business_carousel_test.go
 index 0c4882a..828c6ec 100644
 --- a/business_carousel_test.go
@@ -958,7 +1048,7 @@ index f4838ea..e6aaf0e 100644
  	} else {
  		content = []waBinary.Node{
 diff --git a/send.go b/send.go
-index 5fb006b..cffcd64 100644
+index 5fb006b..6b83fa3 100644
 --- a/send.go
 +++ b/send.go
 @@ -174,6 +174,26 @@ type SendRequestExtra struct {
@@ -1312,7 +1402,7 @@ index 5fb006b..cffcd64 100644
  			content = append(content, waBinary.Node{Tag: "biz"})
  		} else if buttonType == "native_flow" {
 -			content = append(content, buildNativeFlowBizNode(message, time.Now().Unix()))
-+			content = append(content, buildNativeFlowBizNode())
++			content = append(content, nativeFlowBizNode(message))
  		} else {
  			content = append(content, waBinary.Node{
  				Tag: "biz",

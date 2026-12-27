@@ -57,6 +57,7 @@ const (
 // said is a message a run is about, as it's kept.
 type said struct {
 	ID       string    `json:"id"`
+	Chat     string    `json:"chat,omitempty"` // where it is, "" for the run's chat
 	Sender   string    `json:"sender,omitempty"`
 	SenderID string    `json:"senderId,omitempty"`
 	FromMe   bool      `json:"fromMe,omitempty"`
@@ -155,7 +156,7 @@ func (b *Backend) loadFlows() {
 			r.Turns = map[int]int{}
 		}
 		if s := r.Said; s != nil {
-			r.m = &model.Message{ID: s.ID, ChatID: r.Chat, Sender: s.Sender, SenderID: s.SenderID, FromMe: s.FromMe, Text: s.Text, Time: s.Time}
+			r.m = &model.Message{ID: s.ID, ChatID: cmp.Or(s.Chat, r.Chat), Sender: s.Sender, SenderID: s.SenderID, FromMe: s.FromMe, Text: s.Text, Time: s.Time}
 		}
 		b.flows.waits = append(b.flows.waits, r)
 	}
@@ -591,14 +592,22 @@ func (b *Backend) answered(m *model.Message) bool {
 		return false
 	}
 	who, text := b.who(m), strings.TrimSpace(usercmd.PlainText(m))
+	_, group := b.chatOf(m.ChatID)
 	theirs := func(r *flowRun) bool {
-		return r.Chat == m.ChatID && (r.Who == who || r.Who == "" && !m.FromMe)
+		return r.Who == who || r.Who == "" && !m.FromMe && r.Chat == m.ChatID
 	}
 	id, read := "", false
+	var form map[string][]string // the answers to a form
+	var shared *flowRun          // waits for them too, from someone else in the group
 	for i := len(b.flows.waits) - 1; i >= 0; i-- {
 		r := b.flows.waits[i]
 		x := b.Find(r.Flow)
-		if r.Chat != m.ChatID || x == nil || !x.On {
+		if x == nil || !x.On {
+			continue
+		}
+		asks := slices.IndexFunc(r.Answers, isForm)
+		// Phones send the answers to a group's form to its sender, in private.
+		if r.Chat != m.ChatID && (r.For != forPress || asks < 0 || group) {
 			continue
 		}
 		switch r.For {
@@ -609,23 +618,56 @@ func (b *Backend) answered(m *model.Message) bool {
 			}
 		case forPress:
 			quoted := m.Quote != nil && m.Quote.ID == r.Sent
-			if m.FromMe && r.Who != "me" || !quoted && (!theirs(r) || r.Pressed) {
+			if m.FromMe && r.Who != "me" || asks < 0 && !quoted && (!theirs(r) || r.Pressed) {
 				continue
 			}
-			if quoted && !read {
-				id, read = b.pressedID(m), true
+			if (quoted || asks >= 0) && !read {
+				id, form = b.pressed(m)
+				read = true
+			}
+			if asks >= 0 {
+				switch {
+				case form == nil:
+				case quoted:
+					r.press(m, asks, form)
+					return true
+				// WhatsApp Web doesn't quote the form it answers.
+				case m.Quote != nil || !answersForm(r.Answers[asks].Form, form):
+				case theirs(r):
+					r.press(m, asks, form)
+					return true
+				case shared == nil && r.Chat == m.ChatID && len(form) > 0:
+					shared = r
+				}
+				continue
+			}
+			if form != nil {
+				continue
 			}
 			if port := Pressed(r.Answers, id, text, m.Media == model.MediaLocation); port >= 0 {
-				r.press(m, port)
+				r.press(m, port, nil)
 				return true
 			}
 		}
 	}
+	if shared != nil {
+		shared.press(m, slices.IndexFunc(shared.Answers, isForm), form)
+		return true
+	}
 	return false
 }
 
+func isForm(a model.IxAnswer) bool { return a.Form != nil }
+
+// answersForm reports whether answers are to these questions: one is, or
+// there are none at all.
+func answersForm(asked []model.IxQuestion, answers map[string][]string) bool {
+	return len(answers) == 0 || slices.ContainsFunc(asked, func(q model.IxQuestion) bool { return answers[q.ID] != nil })
+}
+
 // Pressed is which answer to an interactive message a message is, by its ID
-// or what it says, -1 for none. place is set for a location.
+// or what it says, -1 for none. place is set for a location. Nothing written
+// answers a form.
 func Pressed(answers []model.IxAnswer, id, text string, place bool) int {
 	if place {
 		return slices.IndexFunc(answers, func(a model.IxAnswer) bool { return a.Place })
@@ -638,18 +680,51 @@ func Pressed(answers []model.IxAnswer, id, text string, place bool) int {
 	if text == "" {
 		return -1
 	}
-	return slices.IndexFunc(answers, func(a model.IxAnswer) bool { return !a.Place && strings.EqualFold(a.Label, text) })
+	return slices.IndexFunc(answers, func(a model.IxAnswer) bool { return !a.Place && a.Form == nil && strings.EqualFold(a.Label, text) })
 }
 
-// pressedID is the ID in the answer to a button or a list, "" for a message
-// that was typed.
-func (b *Backend) pressedID(m *model.Message) string {
+// pressed is the ID in the answer to a button or a list, "" for a message
+// that was typed, or what the answer to a form says, nil for anything else.
+func (b *Backend) pressed(m *model.Message) (id string, form map[string][]string) {
 	s, err := b.MessagePayload(m.ChatID, m.ID)
 	var v any
 	if err != nil || json.Unmarshal([]byte(s), &v) != nil {
-		return ""
+		return "", nil
 	}
-	return findID(v)
+	if form = findForm(v); form != nil {
+		return "", form
+	}
+	return findID(v), nil
+}
+
+// findForm is a form's answers in a message, nil when it's none.
+func findForm(v any) map[string][]string {
+	o, ok := v.(map[string]any)
+	if !ok {
+		return nil
+	}
+	name, params := "", ""
+	for k, x := range o {
+		s, _ := x.(string)
+		switch strings.ToLower(k) {
+		case "name":
+			name = s
+		case "paramsjson":
+			params = s
+		case "contextinfo", "messagecontextinfo": // the message it answers
+		default:
+			if f := findForm(x); f != nil {
+				return f
+			}
+		}
+	}
+	if name != "form_message" || params == "" {
+		return nil
+	}
+	if f := model.FormAnswers(params); f != nil {
+		return f
+	}
+	return map[string][]string{}
 }
 
 func findID(v any) string {
@@ -723,9 +798,9 @@ func (r *flowRun) answer(m *model.Message, text string) {
 	b.post(func() { r.resume(0) })
 }
 
-// press goes on along a button's path. The message stays there to press
-// another.
-func (r *flowRun) press(m *model.Message, port int) {
+// press goes on along a button's path, or a form's, whose answers form has.
+// The message stays there to press another.
+func (r *flowRun) press(m *model.Message, port int, form map[string][]string) {
 	b := r.b
 	if !b.mayRun(r.Flow, "answer:"+r.Chat, 0) {
 		return
@@ -745,7 +820,15 @@ func (r *flowRun) press(m *model.Message, port int) {
 	n.Who = b.who(m)
 	n.recall()
 	a := r.Answers[port]
-	n.Vars["button"], n.Vars["button_id"] = a.Label, a.ID
+	if a.Form == nil {
+		n.Vars["button"], n.Vars["button_id"] = a.Label, a.ID
+	}
+	for _, q := range a.Form {
+		n.Vars[q.ID] = q.Says(form[q.ID])
+	}
+	if s := model.FormText(a.Form, form); s != "" {
+		n.Vars["text"] = s
+	}
 	if l := m.Location; l != nil && a.Place {
 		n.Vars["lat"], n.Vars["lng"] = strconv.FormatFloat(l.Lat, 'f', -1, 64), strconv.FormatFloat(l.Lng, 'f', -1, 64)
 		n.Vars["place"], n.Vars["map"] = cmp.Or(l.Name, l.Address), l.MapURL()
@@ -762,6 +845,9 @@ func (r *flowRun) wait(what asked, d time.Duration) {
 	if r.m != nil && r.Said == nil {
 		m := r.m
 		r.Said = &said{ID: m.ID, Sender: m.Sender, SenderID: m.SenderID, FromMe: m.FromMe, Text: cutTo(usercmd.PlainText(m), 500), Time: m.Time}
+		if m.ChatID != r.Chat {
+			r.Said.Chat = m.ChatID
+		}
 	}
 	r.steps = 0
 	b.flows.waits = append(b.flows.waits, r)
@@ -879,15 +965,19 @@ func (r *flowRun) do(s *Block) (port int, on bool, err error) {
 			to = s.Chat
 		}
 		var reply *model.Message
-		if s.Quote && to == r.Chat {
-			reply = r.m
+		if s.Quote && r.m != nil && to == cmp.Or(r.m.ChatID, r.Chat) {
+			reply = r.m // never a private answer in the group
 		}
 		return 0, true, r.text(to, s.Text, reply)
 	case DoButtons, DoInteractive:
 		d, answers := s.Draft(r.Vars)
 		m := b.Backend.SendInteractive(r.Chat, *d)
 		if m == nil {
-			return 0, false, errors.New("the message wasn't sent.")
+			why := "the message wasn't sent."
+			if ps := d.Problems(); len(ps) > 0 && ps[0].Blocking {
+				why = "the message wasn't sent. " + ps[0].Text // with its values filled in
+			}
+			return 0, false, errors.New(why)
 		}
 		b.sent(m)
 		if len(answers) == 0 {

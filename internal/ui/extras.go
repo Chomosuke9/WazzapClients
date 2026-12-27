@@ -246,7 +246,7 @@ func (u *UI) extraMessageSettings() []settingsSection {
 			"In a private chat, type @ to mention the person you're talking to, or yourself."},
 		{rows: []settingRow{
 			u.extraToggle(prefInteractive, "Interactive message builder",
-				"Send buttons, lists, carousels and offers, as bots do, from the attach menu",
+				"Send buttons, lists, carousels, offers, forms and payments, as bots do, from the attach menu",
 				&u.interactive, nil),
 		}, note: "WhatsApp's apps don't show every kind. The builder says which ones do before you send."},
 		{rows: []settingRow{

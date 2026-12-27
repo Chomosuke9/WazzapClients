@@ -89,12 +89,24 @@ func buildInteractive(d *model.InteractiveDraft, now time.Time, media *ixHeaderM
 		return nil, errIxNotReady
 	}
 	switch d.Type {
-	case model.IxTypeLocation:
-		return &waE2E.Message{RequestLocationMessage: &waE2E.RequestLocationMessage{}}, nil
 	case model.IxTypeList:
 		return &waE2E.Message{ListMessage: buildList(d)}, nil
-	case model.IxTypeTemplate:
-		return &waE2E.Message{TemplateMessage: buildTemplate(d)}, nil
+	case model.IxTypeForm, model.IxTypePayment:
+		im, err := buildCard(d.Header, d.Body, d.Footer, nil, nil)
+		if err != nil {
+			return nil, err
+		}
+		nf, name := im.GetNativeFlowMessage(), d.Payment.Kind.NativeName()
+		var params string
+		if d.Type == model.IxTypeForm {
+			b, _ := json.Marshal(map[string]string{"display_text": strings.TrimSpace(d.Form.Button)})
+			name, params = flowForm, string(b)
+			nf.MessageParamsJSON = proto.String(formJSON(d.Clone().Form))
+		} else if params, err = payParams(&d.Payment, now); err != nil {
+			return nil, err
+		}
+		nf.Buttons = []*waE2E.InteractiveMessage_NativeFlowMessage_NativeFlowButton{{Name: proto.String(name), ButtonParamsJSON: proto.String(params)}}
+		return &waE2E.Message{InteractiveMessage: im}, nil
 	case model.IxTypeCarousel:
 		if len(cardMedia) != len(d.Cards) {
 			return nil, errors.New("not every card's file is uploaded")
@@ -162,36 +174,6 @@ func buildList(d *model.InteractiveDraft) *waE2E.ListMessage {
 		l.Sections = append(l.Sections, sec)
 	}
 	return l
-}
-
-// buildTemplate is a templateMessage with both of the fields its content
-// goes in.
-func buildTemplate(d *model.InteractiveDraft) *waE2E.TemplateMessage {
-	t := &waE2E.TemplateMessage_HydratedFourRowTemplate{HydratedContentText: proto.String(d.Body)}
-	if d.Header.Kind == model.IxHeaderText {
-		t.Title = &waE2E.TemplateMessage_HydratedFourRowTemplate_HydratedTitleText{HydratedTitleText: strings.TrimSpace(d.Header.Title)}
-	}
-	if f := strings.TrimSpace(d.Footer); f != "" {
-		t.HydratedFooterText = proto.String(f)
-	}
-	for i, b := range d.Buttons {
-		label := proto.String(strings.TrimSpace(b.Label))
-		hb := &waE2E.HydratedTemplateButton{Index: proto.Uint32(uint32(i))}
-		switch b.Kind {
-		case model.IxURL:
-			hb.HydratedButton = &waE2E.HydratedTemplateButton_UrlButton{UrlButton: &waE2E.HydratedTemplateButton_HydratedURLButton{
-				DisplayText: label, URL: proto.String(strings.TrimSpace(b.URL))}}
-		case model.IxCall:
-			hb.HydratedButton = &waE2E.HydratedTemplateButton_CallButton{CallButton: &waE2E.HydratedTemplateButton_HydratedCallButton{
-				DisplayText: label, PhoneNumber: proto.String(strings.TrimSpace(b.Phone))}}
-		default:
-			hb.HydratedButton = &waE2E.HydratedTemplateButton_QuickReplyButton{QuickReplyButton: &waE2E.HydratedTemplateButton_HydratedQuickReplyButton{
-				DisplayText: label, ID: proto.String(strings.TrimSpace(b.ID))}}
-		}
-		t.HydratedButtons = append(t.HydratedButtons, hb)
-	}
-	return &waE2E.TemplateMessage{HydratedTemplate: t,
-		Format: &waE2E.TemplateMessage_HydratedFourRowTemplate_{HydratedFourRowTemplate: t}}
 }
 
 // copyIndex is where a message's first copy-code button is, or -1.

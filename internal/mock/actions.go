@@ -393,7 +393,7 @@ func (b *Backend) SendInteractive(chatID string, d model.InteractiveDraft) *mode
 			p = d.Preview(x.ID, x.Time)
 		}
 		x.Kind, x.Media, x.Thumb, x.Text, x.Footer, x.Buttons = p.Kind, p.Media, p.Thumb, p.Text, p.Footer, p.Buttons
-		x.FileName, x.LocationRequest, x.Offer = p.FileName, p.LocationRequest, p.Offer
+		x.FileName, x.Offer, x.Payment = p.FileName, p.Offer, p.Payment
 		if p.Media == model.MediaDocument {
 			x.FileType = "application/octet-stream"
 		}

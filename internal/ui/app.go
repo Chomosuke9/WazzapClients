@@ -2471,12 +2471,13 @@ func (u *UI) ShowOverlay(name string, x, y int) {
 		u.ixDemoMedia(name)
 	case "bots", "botrule", "botsteps", "botcode", "botnew":
 		u.showBotPreview(name)
-	case "flow", "flowempty", "flowtodo", "flowtry", "flowmany", "flowmessage", "flowbuilder", "flowmenu", "flowimport":
+	case "flow", "flowempty", "flowtodo", "flowtry", "flowmany", "flowmessage", "flowbuilder", "flowmenu", "flowform", "flowimport":
 		u.showFlowPreview(name)
 	case "interactivedemo":
 		u.openInteractive()
 		u.ixDemo()
-	case "interactivelist", "interactiveoffer", "interactivelocation", "interactivetemplate", "interactiveflow":
+	case "interactivelist", "interactiveoffer", "interactiveform", "interactivesteps", "interactivepayment", "interactiveways", "interactivepix", "interactiverequest",
+		"interactiveupdate", "interactivereminder", "interactiveflow":
 		u.openInteractive()
 		u.ixDemoType(name)
 	case "interactiveemoji":

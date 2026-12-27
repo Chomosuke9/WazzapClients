@@ -77,7 +77,7 @@ counted from 0, and `port` may be left out when it's 0.
 | `web` | 0 worked, 1 didn't work |
 | `buttons` | One for each button, in the order of `lines`: 0, 1, 2… |
 | `choose` | One for each of `lines`: 0, 1, 2…, and after them one more for "otherwise": with 3 lines, port 3 |
-| `interactive` | One for each quick reply, row of a list or location asked for, in order, and after them one more for "no answer" |
+| `interactive` | One for each quick reply or row of a list, in order, and after them one more for "no answer". A form: 0 answered, 1 no answer |
 | `repeat` | 0 each time, 1 done |
 | `random` | One for each way: 0 to `num` − 1 |
 | every other | 0 |
@@ -99,16 +99,17 @@ counted from 0, and `port` may be left out when it's 0.
 | --- | --- |
 | `{name}`, `{first}` | Who wrote: their name, and its first word |
 | `{mention}` | Who wrote, as an @mention |
-| `{text}` | The message: the one that started the flow, and after an `ask` or a button pressed, that answer |
+| `{text}` | The message: the one that started the flow, and after an `ask`, a button pressed or a form, that answer |
 | `{args}`, `{arg1}`, `{arg2}`… | What follows the words the flow started with, whole and word by word. With `"match": "regex"`, the groups of the pattern |
 | `{match}` | The words that were found |
 | `{chat}`, `{me}` | The chat's name, and yours |
 | `{time}`, `{date}`, `{day}`, `{greeting}` | `14:05`, `5 October 2026`, `Monday`, `Good morning` |
 | what a `save` names | Set by an `ask`, `set`, `web` or `code` block |
+| what a form's answers are called | Each answer to the form of an `interactive` block: [forms](#a-form) |
 | `{button}` | The text of the button or row that was pressed |
 | `{turn}` | Which time it is in a `repeat`: 1, 2, 3… |
 | `{emoji}` | In a flow that starts with `reacted` |
-| `{lat}`, `{lng}`, `{place}`, `{map}` | After a location was sent to an `interactive` block; `{map}` is a link |
+| `{lat}`, `{lng}`, `{place}`, `{map}` | After a location was sent with an `interactive` block's location button; `{map}` is a link |
 
 - Names are lowercase letters, digits and `_`.
 - Values stay for the whole run: through an `ask`, a `wait`, a button and a restart of the app. Of the next run, only those that
@@ -281,13 +282,15 @@ This list's ports are 0 Coffee, 1 Tea, 2 Cake and 3 no answer, within the time `
 
 | Field of `message` | |
 | --- | --- |
-| `Type` | `0` buttons, `1` a list, `3` an offer, `4` asks for a location. (`2`, a carousel, needs pictures: make it in the editor) |
+| `Type` | `0` buttons, `1` a list, `3` an offer, `6` a form, `7` a payment. (`2`, a carousel, needs pictures: make it in the editor. `4` and `5` aren't sent any more) |
 | `Header` | `{ "Kind": 1, "Title": "…" }` for a line of text on top, at most 60 characters. Left out for none |
-| `Body` | The text. Needed, but for `Type` 4 |
+| `Body` | The text. Needed |
 | `Footer` | Small text at the bottom, at most 60 characters; optional |
 | `List` | For `Type` 1: `Label`, the button that opens it, and `Sections`, each a `Title` and `Rows` of a `Title` (at most 24 characters) and maybe a `Description` (72). At most 10 rows in all |
 | `Buttons` | For `Type` 0, at most 10, each with a `Kind` and a `Label` (25 characters) |
 | `Offer` | For `Type` 3: `Text`, and a `Code` to copy or a `URL` to open |
+| `Form` | For `Type` 6: [a form](#a-form) |
+| `Payment` | For `Type` 7: [a payment](#a-payment) |
 
 | A button's `Kind` | Its other field |
 | --- | --- |
@@ -300,8 +303,101 @@ This list's ports are 0 Coffee, 1 Tea, 2 Cake and 3 no answer, within the time `
   hides the whole message; `"CopyForMac": true`, a field of `message`, sends the form a Mac shows instead, which WhatsApp Web doesn't.
 - Links, codes and calls answer nothing. A message with only those has one port, 0, and the flow goes on at once.
 - Don't mix quick replies with other buttons, nor use more than 3 links, codes and calls: WhatsApp Web then doesn't show the message.
-- `Type` 4 is only `{ "Type": 4 }`: WhatsApp words it. Its ports are 0 sent, with `{lat}`, `{lng}`, `{place}` and `{map}`, and 1 no answer. Only
-  phones show it.
+
+### A form
+
+`Type` 6 sends a button that opens a form of up to 3 steps. The flow waits for it: port 0 is answered, 1 no answer.
+
+```json
+{
+  "id": 2,
+  "kind": "interactive",
+  "unit": 2,
+  "message": {
+    "Type": 6,
+    "Body": "What can we get you, {first}?",
+    "Form": {
+      "Button": "Order",
+      "Steps": [
+        {
+          "Kind": 1,
+          "ID": "dish",
+          "Label": "What would you like?",
+          "Options": [
+            { "Title": "Noodles", "Follow": [{ "ID": "heat", "Label": "How hot?", "Options": [{ "Title": "Mild" }, { "Title": "Hot" }] }] },
+            { "Title": "Rice", "Default": true }
+          ]
+        },
+        { "Kind": 0, "ID": "extras", "Label": "Extras", "Multiple": true, "Custom": true, "Options": [{ "Title": "Egg" }, { "Title": "Chili" }] },
+        { "Kind": 2, "Label": "Where to?", "Button": "Send", "Fields": [{ "ID": "address", "Label": "Address", "Required": true }] }
+      ]
+    }
+  }
+}
+```
+
+After it `{dish}` is `Noodles`, `{heat}` is `Hot`, `{extras}` is `Egg, Chili`, and `{text}` has every question with its answer.
+
+| Field of a step | |
+| --- | --- |
+| `Kind` | `0` options under each other (at most 100), `1` options in rows (14), `2` lines to write |
+| `Label` | The question; for `Kind` 2, a title |
+| `ID` | What the answer is called: letters, digits and `_`. Left out, it's made from `Label`, and then changes with it. For `Kind` 2 each of `Fields` has one instead |
+| `Options` | For `Kind` 0 and 1: each a `Title`, `"Default": true` for one chosen from the start, and, for `Kind` 1, maybe `Follow`: up to 3 questions asked once it's chosen, each with an `ID`, `Label`, `Options`, `Multiple` and `Custom` |
+| `Multiple` | `true` lets people choose several; `Follow` isn't asked then |
+| `Custom` | `true` lets people write an answer of their own |
+| `Fields` | For `Kind` 2, at most 5: each a `Label`, and maybe an `ID`, `"Required": true` and a `Default` text |
+| `Button` | The text of the step's own button; optional |
+
+- No two answers have the same name, and none has that of a value every flow has, such as `name` or `text`.
+- An answer that wasn't given is empty: check it with an `if` and `"match": "empty"`.
+- In a group anyone may fill it in, and the flow goes on in the group for each. Phones send the answers to you in private, WhatsApp Web to the
+  group. To answer someone alone, `send` with `"to": 1`.
+
+### A payment
+
+`Type` 7 asks for money, or says how an order is doing. WhatsApp moves no money and never says whether anyone paid, so it answers nothing:
+the flow goes on at once, on port 0.
+
+```json
+{
+  "id": 2,
+  "kind": "interactive",
+  "message": {
+    "Type": 7,
+    "Body": "Thanks, {first}! Here's your order.",
+    "Payment": {
+      "Kind": 0,
+      "Ref": "TEA-{points}",
+      "Currency": "USD",
+      "Items": [{ "Name": "Tea", "Price": "2.50", "Count": "{cups}" }],
+      "Shipping": "1",
+      "Methods": [{ "Kind": 0, "URL": "https://example.com/pay" }]
+    }
+  }
+}
+```
+
+| `Kind` of `Payment` | Its fields |
+| --- | --- |
+| `0` an order | `Currency`, `Methods`, and `Items` (each a `Name`, a `Price` and maybe a `Count`) with maybe `Shipping`, `Tax` and `Discount`; or, without items, a `Total`. `Ref` is the order's ID, made up when it's left out |
+| `1` a button to pay | `Button`, one of `Methods`, and maybe `Total` and `Currency` |
+| `2` a Pix key | One of `Methods`: `{ "Kind": 2, "Name": "…", "Key": "…" }` |
+| `3` an order's update | `Ref`, the order's ID, `Status`: `pending`, `confirmed`, `processing`, `shipped`, `out_for_delivery`, `delivered`, `completed`, `canceled`…, and maybe `Paid`: `pending`, `captured` or `failed` |
+| `4` a reminder | `Button`, `URL`, and maybe `Title`, `Total` (as it's shown) and `Due` |
+
+| `Kind` of one of `Methods` | Its fields |
+| --- | --- |
+| `0` a link | `URL` |
+| `1` an account | `Bank`, `Name` (whose it is), `Number`, `Account`: `bank_account`, `digital_wallet`, `mobile_money` or `qr_code`, and `NumberKind`: `account_number`, `phone_number`, `email`, `iban`, `qris`… |
+| `2` a Pix key | `Name` and `Key` |
+| `3` a Pix code | `Name`, `Key` and `Code` |
+| `4` a boleto | `Code`, its number |
+
+- Amounts are texts, as people write them: `"49.90"`, `"1.250,50"`, `"Rp 50.000"`. When a `{value}` makes one that isn't an amount, the message isn't sent: the
+  flow ends there, and its log says why.
+- An account doesn't go beside a Pix key, a Pix code or a boleto, and those three are in `BRL` only.
+- WhatsApp may refuse a payment from an account that can't use them; the message then shows as not sent. A button with a link always goes.
 
 ## Recipes
 

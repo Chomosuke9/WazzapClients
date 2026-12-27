@@ -335,7 +335,7 @@ svg[hidden],:is(.demo,.ix)[hidden],:is(.demo,.ix) [hidden]{display:none}
 .trio{display:grid;grid-template-columns:minmax(0,23fr) minmax(0,16fr) minmax(0,29fr) 40px;align-items:center;gap:0 12px;padding-left:28px}
 .in{padding-left:18px}
 .ix :is(.more,.file){display:flex;align-items:center;gap:10px;min-height:42px;padding:0 14px 0 10px;border-radius:99px;font-weight:640;color:var(--key)}
-.ix .more{justify-self:start;align-self:flex-start}
+.ix .more{justify-self:start;align-self:flex-start;margin-top:0}
 .ix .file{max-width:100%;margin-left:-8px;font-weight:400;color:var(--ink);overflow-wrap:anywhere;text-align:left}
 .file svg{color:var(--key)}
 .about{color:var(--soft)}
@@ -401,6 +401,39 @@ svg[hidden],:is(.demo,.ix)[hidden],:is(.demo,.ix) [hidden]{display:none}
 .exits li{margin:0;padding:3px 11px;border:1px solid var(--rim);border-radius:99px;color:var(--ink);font-size:0.9062rem;overflow-wrap:anywhere}
 .aloud{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 
+/* A payment's card, over its text. */
+.pay{display:grid;gap:8px;margin:-2px -4px 6px;padding:10px 12px;border-radius:7px;background:color-mix(in srgb,var(--in) 42%,transparent)}
+.pay small{display:block;font-size:0.875rem;color:var(--soft)}
+.pay .ref{font-size:0.75rem;font-weight:640;letter-spacing:.03em;text-transform:uppercase}
+.pay>div{padding-top:8px;border-top:1px dashed color-mix(in srgb,var(--ink) 34%,transparent)}
+.pay .sum{display:flex;justify-content:space-between;gap:20px}
+.pay .alone{justify-content:center;font-size:1.5rem}
+.pay.pix{grid-template-columns:auto minmax(0,1fr);align-items:center;gap:12px}
+.pay i{display:grid;place-items:center;width:38px;height:38px;border-radius:50%;background:color-mix(in srgb,var(--key) 20%,transparent);color:var(--key)}
+
+/* A form, as its button opens it, and its steps in the builder. */
+.sheet{align-self:center;display:grid;gap:8px;width:min(100%,360px);padding:8px 14px 14px;border:1px solid var(--rim);border-radius:14px;background:var(--page)}
+.sheet .step{display:grid;grid-template-columns:36px 1fr 36px;align-items:center;min-height:36px;text-align:center;font-size:0.9062rem;color:var(--soft)}
+.ix .step button{display:grid;place-items:center;width:36px;height:36px;border-radius:50%}
+.ix .step button:hover{background:color-mix(in srgb,var(--ink) 9%,transparent)}
+.ix .sheet h4,.ix .sheet h5{margin:0;padding:0;font-size:1.0625rem;font-weight:640;color:var(--ink);overflow-wrap:anywhere}
+.ix .sheet h5{margin-top:4px;font-size:0.9375rem}
+.sheet .all label{display:flex;align-items:center;justify-content:space-between;gap:14px;min-height:42px;cursor:pointer;overflow-wrap:anywhere}
+.sheet .all input{flex:none;width:20px;height:20px;margin:0;accent-color:var(--key)}
+.ix .sheet .next{min-height:44px;margin-top:6px;border-radius:99px;background:var(--ink);color:var(--page);font-weight:640}
+.trial .sheet{flex:none}
+.trio.named{grid-template-columns:minmax(0,5fr) minmax(0,3fr) 40px;padding-left:0}
+.trio.sums{grid-template-columns:repeat(3,minmax(0,1fr));padding:6px 0 0}
+.sums label{font-size:0.875rem;color:var(--soft)}
+.choice,.ticks{display:flex;align-items:center;gap:6px 12px}
+.ticks{flex-wrap:wrap}
+.ix .ticks .more{margin-right:auto;padding-left:0}
+.ticks input[type=text]{flex:1 1 160px}
+.choice>input[type=text]{flex:1}
+:is(.choice,.tick) input:not([type=text]){flex:none;width:20px;height:20px;margin:0;accent-color:var(--key)}
+.tick{display:flex;align-items:center;gap:8px;min-height:40px;font-size:0.9062rem;color:var(--soft);cursor:pointer}
+.then{margin-left:9px;padding-left:20px;border-left:2px solid var(--rim)}
+
 /* The list a button opens. */
 .rows{z-index:1;grid-area:1/2/3/3;align-self:end;display:flex;flex-direction:column;max-height:calc(100% - 20px);margin:10px;border:1px solid var(--rim);border-radius:14px;background:var(--page);box-shadow:0 2px 14px rgb(0 0 0/.18);animation:say .18s cubic-bezier(.16,1,.3,1)}
 .rows>b{padding:14px 18px 8px;font-size:1.0625rem;font-weight:640;overflow-wrap:anywhere}
@@ -427,8 +460,8 @@ svg[hidden],:is(.demo,.ix)[hidden],:is(.demo,.ix) [hidden]{display:none}
   .rows{grid-area:1/1/3/2;align-self:start;max-height:560px}
   .exits{padding-inline:14px}
   .ix .bar{padding-left:14px}
-  .kind:has(>span){flex-wrap:wrap;margin-block:4px}
-  .kind>span~.pick{order:1}
+  .kind:has(>:is(span,b)){flex-wrap:wrap;margin-block:4px}
+  .kind>:is(span,b)~.pick{order:1}
   .moves{align-self:center}
 }
 @container(max-width:480px){
@@ -440,6 +473,11 @@ svg[hidden],:is(.demo,.ix)[hidden],:is(.demo,.ix) [hidden]{display:none}
   .trio [data-k$=title]{grid-column:1/3}
   .trio [data-k$=title]~.small{grid-area:1/3}
   .trio [data-k$=desc]{grid-column:2/4}
+  .trio.named{grid-template-columns:minmax(0,1fr) 40px;padding:0}
+  .trio.named>input{grid-column:1}
+  .trio.named>.small{grid-area:1/2}
+  .trio.sums{grid-template-columns:repeat(3,minmax(0,1fr));padding:6px 0 0}
+  .then{padding-left:10px}
   .card{padding-inline:10px}
 }
 @media(hover:none){

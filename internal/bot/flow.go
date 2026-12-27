@@ -218,7 +218,7 @@ func (m *Interactive) look() {
 	m.read = true
 	d := m.Draft.Clone()
 	m.answers = d.Answers()
-	if ps := d.Problems(); len(ps) > 0 && ps[0].Blocking {
+	if ps := d.FlowProblems(); len(ps) > 0 && ps[0].Blocking {
 		m.problem = strings.TrimSuffix(ps[0].Text, ".")
 	}
 }
@@ -313,6 +313,23 @@ func (b *Block) Saves() string {
 		return "turn"
 	}
 	return ""
+}
+
+// Keeps are all the variables b keeps something in: a form's answers have
+// one each.
+func (b *Block) Keeps() []string {
+	var out []string
+	if s := b.Saves(); s != "" {
+		out = append(out, s)
+	}
+	if b.Kind == DoInteractive {
+		for _, a := range b.Message.Answers() {
+			for _, q := range a.Form {
+				out = append(out, q.ID)
+			}
+		}
+	}
+	return out
 }
 
 // Missing is what b still needs, "" when nothing.
@@ -485,7 +502,7 @@ func (f *Flow) Blanks(b *Block, vars map[string]string) []string {
 			if _, ok := vars[n]; ok || n == b.Saves() {
 				continue
 			}
-			if slices.Contains(eventNames, n) || slices.ContainsFunc(f.Blocks, func(o Block) bool { return o.Saves() == n || o.SetsVar(n) }) {
+			if slices.Contains(eventNames, n) || slices.ContainsFunc(f.Blocks, func(o Block) bool { return slices.Contains(o.Keeps(), n) || o.SetsVar(n) }) {
 				vars[n] = ""
 				out = append(out, n)
 			}
@@ -791,7 +808,9 @@ func (b *Block) Draft(vars map[string]string) (*model.InteractiveDraft, []model.
 		}
 		return d, d.Answers()
 	}
-	d := b.Message.Draft.Map(fill)
+	c := b.Message.Draft.Clone()
+	c.Answers() // a form's go by the names they have here, whatever {values} are in its questions
+	d := c.Map(fill)
 	return &d, d.Answers()
 }
 
