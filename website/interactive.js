@@ -404,7 +404,7 @@ const Interactive = (() => {
       if (!trim(it.name)) return { ...s, error: `Name item ${n}.` }
       const l = { name: trim(it.name), price: amount(`item ${n}'s price`, it.price), count: count ? Number(count) : 1 }
       if (s.error) return s
-      if (count && !/^\+?\d+$/.test(count) || l.count < 1) return { ...s, error: `Write how many of item ${n} as a whole number.` }
+      if (count && (!/^\+?\d+$/.test(count) || BigInt(count.replace('+', '')) >= 2n ** 63n) || l.count < 1) return { ...s, error: `Write how many of item ${n} as a whole number.` }
       if (l.price && l.count >= Math.floor((maxAmount - all) / l.price)) return { ...s, error: 'The order adds up to too much.' }
       s.items.push(l)
       all += l.price * l.count
@@ -447,7 +447,7 @@ const Interactive = (() => {
 
   const payProblems = (p, no, hint, vars) => {
     const bad = (s) => no('payment', s)
-    const open = (s) => vars && /\{\w+\}/.test(s), link = (s) => webLink(s) || open(s)
+    const open = (s) => vars && /\{[\p{L}\p{M}\p{Nd}_]+\}/u.test(s), link = (s) => webLink(s) || open(s)
     if (p.kind === REQUEST || p.kind === REMIND) {
       if (!trim(p.button)) bad("Write the button's text.")
       else if (long(p.button, max.label)) hint('payment', "The button's text is long; WhatsApp may cut it.")
@@ -490,7 +490,7 @@ const Interactive = (() => {
     if (!s.none) {
       if (!cur) bad('Write the currency, like USD or IDR.')
       else if (!/^[A-Z]{3}$/.test(cur) && !open(cur)) bad('A currency is three letters, like USD or IDR.')
-      else if (cur !== 'BRL' && ways.some(brazilian)) bad('Pix and boletos take the currency BRL only.')
+      else if (cur !== 'BRL' && ways.some(brazilian) && !open(cur)) bad('Pix and boletos take the currency BRL only.')
     }
     const m = wayOf(p), [key, kind] = pixKey(m.key)
     if (p.kind === REQUEST && m.kind === W_PIX && !vars && kind && trim(m.name) && !pixCode(m.name, key, s.none ? -1 : s.total)) bad("The Pix key's name or total doesn't fit in a Pix code.")

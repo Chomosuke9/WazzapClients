@@ -76,7 +76,7 @@ const Chat = (() => {
   // and close, if any, its ✕.
   let sheets = 0
   const sheet = (form, done, close) => {
-    const f = I.nameForm(structuredClone(form)), made = `sheet${++sheets}`, picked = {}, texts = {}
+    const f = I.nameForm(structuredClone(form)), made = `sheet${++sheets}`, picked = Object.create(null), texts = Object.create(null) // an answer may be named constructor
     let at = 0
     const begin = (s) => {
       const rows = I.rowsOf(s)
@@ -87,7 +87,7 @@ const Chat = (() => {
     f.steps.forEach(begin)
     const asked = (s) => I.asksMore(s) ? [s, ...I.rowsOf(s).flatMap((r, i) => picked[s.id].includes(r.id) ? s.options[i].follow : [])] : [s]
     const answers = () => {
-      const out = {}
+      const out = Object.create(null)
       for (const s of f.steps.flatMap(asked)) {
         const own = s.custom ? I.trim(texts[s.id] || '') : '', a = [...own && !s.multiple ? [] : picked[s.id], ...own ? [own] : []]
         if (a.length && s.kind !== 2) out[s.id] = a
@@ -128,7 +128,7 @@ const Chat = (() => {
   // bubble is a message m (Interactive.preview's) with the header h. act does
   // what its buttons do: press(b, k), code(text) and link(url).
   const bubble = (m, h, k, act, sent = true) => {
-    const buttons = m.buttons.map((b, i) => el('button', { 'data-p': `${k}${i}`, onclick: () => act.press(b, `${k}${i}`) }, !['form_message', 'review_and_pay'].includes(b.value) && icon(icons[b.kind] || (b.value === 'send_location' ? 'place' : 'info')), el('span', {}, b.label)))
+    const buttons = m.buttons.map((b, i) => el('button', { 'data-p': `${k}${i}`, onclick: () => act.press(b, `${k}${i}`) }, !(b.kind && ['form_message', 'review_and_pay'].includes(b.value)) && icon(icons[b.kind] || (b.value === 'send_location' ? 'place' : 'info')), el('span', {}, b.label)))
     const top = el('div', { className: 'top-half' })
     let text = m.text
     if (m.media === H_IMAGE || m.media === H_VIDEO) top.append(picture(h))

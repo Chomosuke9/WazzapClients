@@ -836,6 +836,7 @@ func (t *flowTry) begin(u *UI, f *flowForm, b *flowBlock, vars map[string]string
 
 // follow goes on along a path of the block that just ran.
 func (t *flowTry) follow(f *flowForm, b *flowBlock, port int) {
+	t.fill = nil // the form of the message it leaves
 	l, ok := f.link(b.id, port)
 	if !ok {
 		t.at, t.next = 0, time.Time{}

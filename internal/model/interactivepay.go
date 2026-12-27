@@ -366,7 +366,7 @@ func (p *IxPayment) Sum() (IxSum, error) {
 var (
 	refRe = regexp.MustCompile(`^[A-Za-z0-9_.\-]+$`)
 	evpRe = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
-	ixVar = regexp.MustCompile(`\{\w+\}`)
+	ixVar = regexp.MustCompile(`\{[\p{L}\p{M}\p{Nd}_]+\}`)
 )
 
 // PixKey reads a Pix key: the key without its dividers, and its kind as
@@ -554,7 +554,7 @@ func (p *IxPayment) problems(pl *problemList) {
 			bad("Write the currency, like USD or IDR.")
 		case !currencyLike(cur) && !open(cur):
 			bad("A currency is three letters, like USD or IDR.")
-		case cur != "BRL" && others:
+		case cur != "BRL" && others && !open(cur):
 			bad("Pix and boletos take the currency BRL only.")
 		}
 	}

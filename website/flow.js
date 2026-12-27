@@ -207,7 +207,7 @@ const Flow = (() => {
     return h >= 0 && h < 24 && min >= 0 && min < 60 ? h * 60 + min : null
   }
   // An address is checked with letters where its {values} go.
-  const plainVars = (s) => s.replace(/\{\w+\}/g, 'x')
+  const plainVars = (s) => s.replace(/\{[\p{L}\p{M}\p{Nd}_]+\}/gu, 'x')
   // The host of a web address, "" for one that isn't. any takes ftp:// too.
   const hostOf = (s, any) => {
     s = trim(s)
@@ -270,7 +270,7 @@ const Flow = (() => {
   const next = (f, id, port) => { const l = link(f, id, port); return l && blockOf(f, l.to) }
 
   // Values.
-  const names = (text) => [...new Set([...text.matchAll(/\\?\{(\w+)\}/g)].filter((m) => m[0][0] !== '\\').map((m) => m[1].toLowerCase()))]
+  const names = (text) => [...new Set([...text.matchAll(/\\?\{([\p{L}\p{M}\p{Nd}_]+)\}/gu)].filter((m) => m[0][0] !== '\\').map((m) => m[1].toLowerCase()))]
   const always = ['name', 'first', 'chat', 'me', 'quote', 'greeting', 'date', 'time', 'day', 'text', 'args', 'match', 'sender', 'mention', ...Array.from({ length: 9 }, (_, i) => `arg${i + 1}`)]
   const sometimes = ['button', 'button_id', 'emoji', 'turn', 'lat', 'lng', 'place', 'map']
   const setsVar = (b, name) => b.kind === 'code' && new RegExp(`\\bvars(\\.|\\[["'\`])${name}\\b`, 'i').test(b.text)
@@ -423,7 +423,7 @@ const Flow = (() => {
     const fill = (s) => expand(s, vars)
     if (b.kind !== 'buttons') {
       const c = structuredClone(b.message)
-      I.answers(c) // a form's go by the names they have here
+      if (I.types[c.type] === 'Form') I.nameForm(c.form) // its answers go by the names they have here
       const d = mapTexts(c, fill)
       return { d, ways: I.answers(d) }
     }

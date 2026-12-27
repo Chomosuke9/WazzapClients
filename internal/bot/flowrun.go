@@ -644,7 +644,13 @@ func (b *Backend) answered(m *model.Message) bool {
 			if form != nil {
 				continue
 			}
-			if port := Pressed(r.Answers, id, text, m.Media == model.MediaLocation); port >= 0 {
+			// The IDs a flow gives are the same in every message, so one counts
+			// only for the message it's quoted from.
+			own := ""
+			if quoted {
+				own = id
+			}
+			if port := Pressed(r.Answers, own, text, m.Media == model.MediaLocation); port >= 0 {
 				r.press(m, port, nil)
 				return true
 			}

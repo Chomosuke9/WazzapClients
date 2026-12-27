@@ -458,13 +458,15 @@ func (b *Block) Missing() string {
 	return ""
 }
 
-var varRe = regexp.MustCompile(`\{\w+\}`)
+// A {variable}'s letters are any language's: a form's answers go by their
+// questions' words.
+var varRe = regexp.MustCompile(`\{[\p{L}\p{M}\p{Nd}_]+\}`)
 
 // plainVars is an address with its {variables} as letters, which it's
 // checked with.
 func plainVars(s string) string { return varRe.ReplaceAllString(s, "x") }
 
-var nameRe = regexp.MustCompile(`\\?\{(\w+)\}`)
+var nameRe = regexp.MustCompile(`\\?\{([\p{L}\p{M}\p{Nd}_]+)\}`)
 
 // Names are the {values} a text asks for, in lower case.
 func Names(text string) []string {
@@ -809,7 +811,9 @@ func (b *Block) Draft(vars map[string]string) (*model.InteractiveDraft, []model.
 		return d, d.Answers()
 	}
 	c := b.Message.Draft.Clone()
-	c.Answers() // a form's go by the names they have here, whatever {values} are in its questions
+	if c.Type == model.IxTypeForm {
+		c.Form.Name() // its answers go by the names they have here, whatever {values} are in its questions
+	}
 	d := c.Map(fill)
 	return &d, d.Answers()
 }

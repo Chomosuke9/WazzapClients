@@ -501,6 +501,18 @@ func TestFlowTryForm(t *testing.T) {
 	if m := ft.f.try.items[3].msg; m.Payment == nil || m.Payment.Total != "$12.50" || m.Payment.Title != "Noodles" {
 		t.Fatalf("the payment is %+v", m.Payment)
 	}
+	// Nobody answers it: its sheet goes with it.
+	ft.btn("flow:again")
+	ft.say("menu")
+	ft.u.lastButton.key = ""
+	ft.btn("mbtn:" + ft.f.try.items[1].msg.ID + ":0")
+	if ft.f.try.fill == nil {
+		t.Fatal("the form didn't open")
+	}
+	ft.f.try.follow(ft.f, ft.f.block(form.id), 1)
+	if ft.f.try.fill != nil {
+		t.Fatal("the form stayed open after its wait")
+	}
 	order("call me")
 	if got := ft.tried(); len(got) != 4 || !strings.Contains(got[3], "the message wasn't sent. Write item 1's price as an amount") || ft.f.try.at != 0 {
 		t.Fatalf("a price that is no amount: %q", got)

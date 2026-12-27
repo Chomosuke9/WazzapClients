@@ -172,6 +172,38 @@ func TestFlowManyWait(t *testing.T) {
 	}
 }
 
+// TestFlowPressedQuoted: IDs are the same in every message, so a press goes
+// to the one it quotes, though a form that waits has it read.
+func TestFlowPressedQuoted(t *testing.T) {
+	form := Block{Kind: DoInteractive, Message: NewInteractive(&model.InteractiveDraft{Type: model.IxTypeForm, Body: "Form",
+		Form: model.IxForm{Button: "Open", Steps: []model.IxStep{{Label: "Dish", Options: []model.IxOption{{Title: "Rice"}}}}}})}
+	r := startFlow(t, wired("1>2 2>3 4>5 5>6 7>8", on("one"), Block{Kind: DoButtons, Text: "First?", Lines: []string{"Red"}}, send("red"),
+		on("two"), Block{Kind: DoButtons, Text: "Second?", Lines: []string{"Blue"}}, send("blue"), on("three"), form))
+	for _, s := range []string{"one", "two", "three"} {
+		r.says("rina", s)
+	}
+	if a, b := r.f.ix[0].Buttons[0].ID, r.f.ix[1].Buttons[0].ID; a != b {
+		t.Fatalf("the IDs are %q and %q", a, b)
+	}
+	r.pressed("rina", "22", "sentb", r.f.ix[0].Buttons[0].ID, "Red")
+	if got := r.texts(); got[len(got)-1] != "red" {
+		t.Errorf("it went on with %q", got)
+	}
+}
+
+// TestFlowDraftIDs: a button without an ID gets one that no {value} makes.
+func TestFlowDraftIDs(t *testing.T) {
+	b := Block{Kind: DoInteractive, Message: NewInteractive(&model.InteractiveDraft{Body: "Hi", Buttons: []model.IxButton{
+		{Kind: model.IxQuickReply, Label: "A"}, {Kind: model.IxQuickReply, Label: "B", ID: "{choice}"}}})}
+	d, _ := b.Draft(map[string]string{"choice": "wz1"})
+	if x, y := d.Buttons[0].ID, d.Buttons[1].ID; x == y || y != "wz1" {
+		t.Errorf("the IDs are %q and %q", x, y)
+	}
+	if got := Names("{Preço} {größe} \\{não}"); !slices.Equal(got, []string{"preço", "größe"}) {
+		t.Errorf("names %q", got)
+	}
+}
+
 func TestFlowInteractive(t *testing.T) {
 	d := &model.InteractiveDraft{Type: model.IxTypeButtons, Body: "Hi {first}", Buttons: []model.IxButton{
 		{Kind: model.IxQuickReply, Label: "Yes"}, {Kind: model.IxURL, Label: "Site", URL: "https://example.com/{text}"},

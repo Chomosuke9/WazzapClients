@@ -147,3 +147,19 @@ func TestPaymentValues(t *testing.T) {
 		t.Errorf("filled in: %v, %+v", ps, filled.Preview("x", time.Time{}).Payment)
 	}
 }
+
+// TestPaymentOpenCurrency: a currency that's a {value} may be BRL, and one
+// by any language's name is a value too.
+func TestPaymentOpenCurrency(t *testing.T) {
+	d := orderDraft()
+	d.Payment.Currency, d.Payment.Items[0].Price = "{currency}", "{preço}"
+	if ps := d.FlowProblems(); len(ps) > 0 {
+		t.Errorf("in a flow: %v", ps)
+	}
+	for cur, want := range map[string]int{"BRL": 0, "USD": 1} {
+		filled := d.Map(func(s string) string { return strings.NewReplacer("{currency}", cur, "{preço}", "5").Replace(s) })
+		if ps := filled.Problems(); len(ps) != want {
+			t.Errorf("in %s: %v", cur, ps)
+		}
+	}
+}

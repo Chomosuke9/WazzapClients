@@ -48,6 +48,10 @@
   })
   let it = example()
 
+  // A step with only what its kind asks: what another kind had stays in the
+  // builder, for switching back.
+  const asked = (s) => s.kind === WRITE ? { ...s, id: '', multiple: false, custom: false, options: [] }
+    : { ...s, fields: [], options: s.options.map((o) => ({ ...o, follow: I.asksMore(s) ? o.follow.map(asked) : [] })) }
   // What the form holds, as the message it makes (ixState.draft).
   const draft = () => {
     const bare = (h) => ({ kind: h.kind, title: h.title, file: h.file, lat: h.lat, lng: h.lng })
@@ -56,7 +60,7 @@
       type: it.type, header: bare(it.type === BUTTONS || it.header.kind <= H_TEXT ? it.header : header(H_NONE)), body: it.body, footer: it.footer,
       buttons: copy(it.buttons), list: copy(it.list), offer: { ...it.offer }, mac: false,
       cards: it.type === CAROUSEL ? it.cards.map((c) => ({ header: bare(c.header), body: c.body, footer: c.footer, buttons: copy(c.buttons) })) : [],
-      form: copy(it.form), payment: copy(it.payment),
+      form: copy({ ...it.form, steps: it.form.steps.map(asked) }), payment: copy(it.payment),
     }
     if (it.type === CAROUSEL) Object.assign(d, { header: header(H_NONE), footer: '', buttons: [] })
     d.mac = it.mac && I.copies(d)

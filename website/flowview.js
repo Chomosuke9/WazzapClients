@@ -290,7 +290,7 @@ const FlowView = (() => {
   const pace = 550, longest = 100, tries = 3
   const tryOut = (r, board) => {
     const f = r.flow
-    let at = 0, going = 0, runs = 0, wrong = 0, vars = {}, turns = {}, kept = {}, ways = [], card = null, halt = null, store = []
+    let at = 0, going = 0, runs = 0, wrong = 0, vars = {}, turns = {}, kept = {}, ways = [], form = null, card = null, halt = null, store = []
     const chat = f.blocks.some((b) => b.where === 'groups' || b.kind === 'group') ? { id: '120363000000000000@g.us', name: 'Your group', group: true } : { id: '1009@lid', name: who, group: false }
     const people = [['1000@lid', 'You'], ['1009@lid', who], ['1010@lid', 'Budi Santoso']].map(([id, name], i) => ({ id, lid: id, name, me: !i, admin: i ? null : 'superadmin' }))
     const log = el('div', { className: 'talk', role: 'log', tabIndex: 0, 'aria-label': 'The chat' })
@@ -386,9 +386,9 @@ const FlowView = (() => {
     }
     // The form the flow waits for, open in the chat.
     const fillIn = (b) => {
-      const { d } = F.draft(b, vars), i = ways.findIndex((w) => w.form), asked = ways[i].form
+      const i = ways.findIndex((w) => w.form), asked = ways[i].form
       const shut = () => { const c = card; card = null; c.remove(); offer(); refocus() }
-      card = Chat.sheet(d.form, (said) => {
+      card = Chat.sheet(form, (said) => {
         shut()
         const text = I.formText(asked, said)
         bub(false, text || 'Sent the form without any answers')
@@ -409,8 +409,8 @@ const FlowView = (() => {
         else if (x.kind === LINK) note(v ? `Opens ${v}` : 'There is no link yet.')
         else if (x.kind === COPY) note(v ? `Copies ${v}` : 'There is no code yet.')
         else if (x.kind === CALL) note(`Calls ${v.replace('tel:', '')}`)
-        else if (v === 'review_and_pay') note('Opens the order, with its ways to pay.')
-        else if (v === 'form_message') {
+        else if (v === 'review_and_pay' && I.types[d.type] === 'Payment') note('Opens the order, with its ways to pay.')
+        else if (v === 'form_message' && I.types[d.type] === 'Form') {
           if (at === b.id && !going && !card) fillIn(b)
           else if (!card) note('This form was answered already.')
         }
@@ -504,6 +504,7 @@ const FlowView = (() => {
           }
           show(b, x.d)
           ways = x.ways
+          form = x.d.form // as it was sent, whatever its {values} become
           if (ways.length) return
           break
         }
