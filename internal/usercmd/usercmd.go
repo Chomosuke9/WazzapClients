@@ -51,7 +51,12 @@ type Command struct {
 	template string // the text to send; "" has a run function to call
 }
 
-var nameRe = regexp.MustCompile(`^[a-z][a-z0-9_]{0,23}$`)
+// nameRe is an option's name, which a template has as {name}, and cmdRe a
+// command's.
+var (
+	nameRe = regexp.MustCompile(`^[a-z][a-z0-9_]{0,23}$`)
+	cmdRe  = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,23}$`)
+)
 
 // Load reads a command's file. It runs the file's top level, which
 // declares the command, and not the command itself. The engine goes once
@@ -461,8 +466,8 @@ func (c *Command) declare(e *engine) (err error) {
 	if cmd.Name, err = str(spec, "command", "name"); err != nil {
 		return err
 	}
-	if !nameRe.MatchString(cmd.Name) {
-		return fmt.Errorf("command: name %q: use lowercase letters, digits and _, at most 24", cmd.Name)
+	if !cmdRe.MatchString(cmd.Name) {
+		return fmt.Errorf("command: name %q: use lowercase letters, digits, _ and -, at most 24", cmd.Name)
 	}
 	if cmd.Description, err = str(spec, "command", "description"); err != nil {
 		return err

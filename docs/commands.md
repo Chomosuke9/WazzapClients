@@ -54,7 +54,7 @@ command({
 
 | Key | |
 | --- | --- |
-| `name` | What's typed after `/`: lowercase letters, digits and `_`, at most 24. Not one of the app's own: `add`, `kick`, `promote`, `demote`, `link`, `lockdown`, `description`, `sticker`, `purge`, `raffle`, `calc`, `afk`, `ghost`, `whisper`, `snippet`, `catch` |
+| `name` | What's typed after `/`: lowercase letters, digits, `_` and `-`, at most 24. Not one of the app's own: `add`, `kick`, `promote`, `demote`, `link`, `lockdown`, `description`, `sticker`, `purge`, `raffle`, `calc`, `afk`, `ghost`, `whisper`, `snippet`, `catch` |
 | `description` | One line for the picker. Required |
 | `options` | What's typed after the name: a list, below |
 | `text` or `run` | One of them: a template, or a function |
