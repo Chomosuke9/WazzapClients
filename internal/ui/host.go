@@ -28,6 +28,7 @@ import (
 	"github.com/chomosuke9/wazzapclients/internal/model"
 	"github.com/chomosuke9/wazzapclients/internal/notify"
 	"github.com/chomosuke9/wazzapclients/internal/remote"
+	"github.com/chomosuke9/wazzapclients/internal/remote/client"
 	"github.com/chomosuke9/wazzapclients/internal/transcribe"
 	"github.com/chomosuke9/wazzapclients/internal/translate"
 	"github.com/chomosuke9/wazzapclients/internal/ui/icon"
@@ -71,6 +72,9 @@ type Options struct {
 	WallpaperDir string
 	// BotDir keeps the files of the user's bots, a folder each.
 	BotDir string
+	// RemoteDir keeps the files other computers send with this one's
+	// accounts, until they're sent (control.go).
+	RemoteDir string
 	// Accounts lists the accounts linked on this computer, and Open opens
 	// the backend of one's data directory; the backend given to Run is
 	// the open one's. With nil Accounts there is only that backend.
@@ -396,6 +400,9 @@ type host struct {
 	remote      *remote.Server
 	remoteCfg   remoteConfig
 	remoteCalls chan func()
+	// inUse are the accounts, by Dir, that other computers use, and
+	// inFront those one of them has in its window (control.go).
+	inUse, inFront map[string]bool
 	// headless is set in the headless mode (headless.go).
 	headless *headlessHost
 }
@@ -484,6 +491,7 @@ func (h *host) poll(invalidate bool) {
 		h.notes.event(ev)
 		if h.remote != nil {
 			h.remote.Event(ev)
+			h.tellRemote(h.openDir(), h.b, ev)
 		}
 	}
 	if online && len(h.later) > 0 {
@@ -869,22 +877,31 @@ func (h *host) closeWindow() {
 // scheduled messages and AFK replies (package auto), which the host's backend has already: they go on without a
 // window.
 func withAuto(b model.Backend) (model.Backend, *auto.Backend) {
+	now := func() time.Time { return timeNow() }
 	switch x := b.(type) {
 	case nil:
 		return nil, nil
 	case *bot.Backend:
 		return x, x.Backend
+	case *auto.Backend:
+		return x, x
 	case hostBackend:
-		if a, ok := x.Backend.(*bot.Backend); ok {
+		switch a := x.Backend.(type) {
+		case *bot.Backend:
 			return x, a.Backend
+		case *auto.Backend:
+			return x, a
 		}
+	case *client.Backend:
+		// Its computer runs the bots and answers for it.
+		a := auto.Follow(x, now)
+		return a, a
 	}
 	// A logout wipes the account's data, but not the app's preferences,
 	// nor the bots, which are the user's work: they're only turned off.
 	if k, ok := b.(model.PrefKeeper); ok {
 		k.KeepPrefs(append(slices.Clone(appPrefs), bot.PrefBots))
 	}
-	now := func() time.Time { return timeNow() }
 	a := auto.Wrap(b, now)
 	return bot.Wrap(a, botFolder(), now), a
 }

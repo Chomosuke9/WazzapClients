@@ -168,7 +168,9 @@ func (u *UI) layoutLogin(gtx C) D {
 		gtx.Constraints.Max.X = min(gtx.Constraints.Max.X-gtx.Dp(64), gtx.Dp(1000))
 		return layout.Flex{Axis: layout.Vertical, Alignment: layout.Middle}.Layout(gtx,
 			layout.Rigid(u.layoutLoginCard),
-			layout.Rigid(layout.Spacer{Height: 28}.Layout),
+			layout.Rigid(layout.Spacer{Height: 20}.Layout),
+			layout.Rigid(u.layoutLoginConnect),
+			layout.Rigid(layout.Spacer{Height: 12}.Layout),
 			layout.Rigid(func(gtx C) D {
 				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 					layout.Rigid(func(gtx C) D { return drawIcon(gtx, icLock, 14, p.TextSecondary) }),
@@ -186,6 +188,9 @@ func (u *UI) layoutLoginCard(gtx C) D {
 	gtx.Constraints.Min.X = gtx.Constraints.Max.X
 	m := op.Record(gtx.Ops)
 	dims := layout.Inset{Left: 56, Right: 56, Top: 52, Bottom: 52}.Layout(gtx, func(gtx C) D {
+		if u.conn.State == model.StateError && u.elsewhere() != "" {
+			return u.layoutLoginElsewhere(gtx)
+		}
 		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 			layout.Flexed(1, func(gtx C) D {
 				children := []layout.FlexChild{

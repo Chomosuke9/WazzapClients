@@ -1,6 +1,7 @@
 package mock
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -40,8 +41,12 @@ func (b *Backend) find(m *model.Message) *model.Message {
 	return nil
 }
 
-func (b *Backend) add(m *model.Message) {
-	m.ID = fmt.Sprintf("%s-%d", m.ChatID, len(b.msgs[m.ChatID]))
+// add adds a message to its chat's end, under an ID of its own.
+func (b *Backend) add(m *model.Message) { b.addAs("", m) }
+
+// addAs is add for a message sent with an ID it must have; "" makes one.
+func (b *Backend) addAs(id string, m *model.Message) {
+	m.ID = cmp.Or(id, fmt.Sprintf("%s-%d", m.ChatID, len(b.msgs[m.ChatID])))
 	b.msgs[m.ChatID] = append(b.msgs[m.ChatID], m)
 	if c := b.chat(m.ChatID); c != nil {
 		c.Last, c.Time = m, m.Time
@@ -51,14 +56,14 @@ func (b *Backend) add(m *model.Message) {
 
 func (b *Backend) Send(chatID string, d model.Draft) *model.Message {
 	m := &model.Message{ChatID: chatID, FromMe: true, Text: b.showMentions(chatID, d), Time: b.now(), Receipt: model.Sent}
-	m.Quote = quoteOf(d.Reply)
+	m.Quote = model.QuoteOf(d.Reply)
 	if d.Link.Shown(d.Text) {
 		m.Link, m.Thumb = d.Link, d.LinkThumb
 	}
 	if d.ViewOnce {
 		m.Kind = model.KindViewOnce
 	}
-	b.add(m)
+	b.addAs(d.ID, m)
 	b.keepGroupPeople(m, d)
 	cp := *m
 	return &cp
@@ -94,24 +99,6 @@ func (b *Backend) Receive(chatID, who, text string) {
 	b.add(m)
 	cp := *m
 	b.emit(model.MessageEvent{Msg: &cp, New: true})
-}
-
-// quoteOf returns the quote of a reply to r, or nil.
-func quoteOf(r *model.Message) *model.Quote {
-	if r == nil {
-		return nil
-	}
-	name := r.Sender
-	if r.FromMe {
-		name = ""
-	}
-	if r.Whole != nil {
-		q := &model.Quote{ID: r.Album, Sender: name, SenderID: r.SenderID, Album: true}
-		q.Text, q.Media = r.Whole.Text()
-		return q
-	}
-	return &model.Quote{ID: r.ID, Sender: name, SenderID: r.SenderID, Text: r.Text, Media: r.Media, Round: r.Round,
-		Status: r.ChatID == "status@broadcast"}
 }
 
 func (b *Backend) copyTo(src *model.Message, chatID string, forwarded bool, quote *model.Quote) {
@@ -168,7 +155,7 @@ func (b *Backend) PressButton(m *model.Message, i int, row string) *model.Messag
 }
 
 func (b *Backend) SendSticker(chatID string, s, reply *model.Message) {
-	b.copyTo(s, chatID, false, quoteOf(reply))
+	b.copyTo(s, chatID, false, model.QuoteOf(reply))
 }
 
 func (b *Backend) Stickers(model.StickerSet) []*model.Message { return nil }
@@ -551,39 +538,9 @@ func (b *Backend) SetPref(key, value string) {
 	b.prefs[key] = value
 }
 
-// showMentions turns a draft's "@<user>" mentions into highlighted names,
-// like the real backend does when it loads a message.
+// showMentions is d's text as it shows in the chat, with names.
 func (b *Backend) showMentions(chatID string, d model.Draft) string {
-	mark := func(name string) string { return "⁨@" + name + "⁩" }
-	txt := d.Text
-	if d.MentionAll {
-		txt = strings.ReplaceAll(txt, "@all", "⁨"+string(model.MentionNotifies)+"@all⁩")
-	}
-	// Before the chat's own: demo IDs have no server, so "@work" starts "@work-1@".
-	for i, name := range d.GroupNames {
-		mark := model.MentionGroup
-		if name == "admin" {
-			mark = model.MentionAdmins
-		}
-		txt = strings.ReplaceAll(txt, "@"+model.GroupNameJID(chatID, i+1), "⁨"+string(mark)+"@"+name+"⁩")
-	}
-	if d.MentionAdmins {
-		txt = strings.ReplaceAll(txt, "@"+chatID, "⁨"+string(model.MentionAdmins)+"@admin⁩")
-	}
-	if d.MentionChat != "" {
-		txt = strings.ReplaceAll(txt, "@"+chatID, "⁨"+string(model.MentionGroup)+"@"+d.MentionChat+"⁩")
-	}
-	if info := b.Info(chatID); info != nil {
-		for _, m := range info.Members {
-			user, _, _ := strings.Cut(m.ID, "@")
-			for _, id := range d.Mentions {
-				if id == m.ID {
-					txt = strings.ReplaceAll(txt, "@"+user, mark(m.Name))
-				}
-			}
-		}
-	}
-	return txt
+	return d.Shown(chatID, b.Info(chatID))
 }
 
 func (b *Backend) SetBlocked(id string, blocked bool) {

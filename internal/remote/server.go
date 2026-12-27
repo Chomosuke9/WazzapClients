@@ -1,6 +1,8 @@
 // Package remote serves the open account's chats over HTTP to the
 // watch app (github.com/Chomosuke9/WazzapWatch, Amazfit, Zepp OS), whose
-// side service on the phone reaches this computer through Tailscale. It knows only internal/model:
+// side service on the phone reaches this computer through Tailscale, and
+// its accounts to WazzapClients on other computers (control.go), which use
+// them as their own. It knows only internal/model:
 // every request runs on the app's UI goroutine (Options.Do), so the
 // backend is never called from two goroutines at once.
 //
@@ -77,6 +79,10 @@ type Options struct {
 	// when f couldn't run in time (it may still run later).
 	Do   func(f func()) error
 	Host Host
+	// Control, when set, lets other computers use the accounts here
+	// (control.go), which keep the files they send in Dir meanwhile.
+	Control Control
+	Dir     string
 }
 
 // Server is a running API server.
@@ -99,6 +105,8 @@ type Server struct {
 
 	// Requests waiting for a backend event (images.go). UI goroutine only.
 	waiters []*waiter
+
+	ctl control // the computers that use the accounts here (control.go)
 }
 
 // Status is what the settings page shows about a server.
@@ -114,6 +122,9 @@ type Status struct {
 // looking for the ones it can't (Tailscale may come up later).
 func Start(o Options) *Server {
 	s := newServer(o)
+	if o.Control != nil {
+		s.sweep(true)
+	}
 	s.relisten()
 	go s.watchAddrs()
 	return s
@@ -144,6 +155,9 @@ func newServer(o Options) *Server {
 	mux.HandleFunc("GET /v1/login/qr.svg", s.auth(s.loginQR))
 	mux.HandleFunc("POST /v1/login/code", s.auth(s.loginCode))
 	mux.HandleFunc("POST /v1/login/retry", s.auth(s.loginRetry))
+	if o.Control != nil {
+		s.controlRoutes(mux)
+	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { fail(w, http.StatusNotFound, "no such endpoint") })
 	s.srv = &http.Server{
 		Handler:           mux,

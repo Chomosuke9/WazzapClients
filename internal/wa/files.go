@@ -2,6 +2,7 @@ package wa
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/binary"
@@ -22,6 +23,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
+	"github.com/chomosuke9/wazzapclients/internal/download"
 	"github.com/chomosuke9/wazzapclients/internal/model"
 	"github.com/chomosuke9/wazzapclients/internal/photo"
 	"github.com/chomosuke9/wazzapclients/internal/protojs"
@@ -50,52 +52,10 @@ func (f fileInfo) apply(m *model.Message) {
 	m.FileName, m.FileSize, m.FileType, m.Pages, m.Waveform = f.Name, f.Size, f.Type, f.Pages, f.Wave
 }
 
-// mediaExt is the extension a downloaded file is kept with, so the system
-// knows what opens it.
-func mediaExt(m *model.Message) string {
-	switch m.Media {
-	case model.MediaVideo, model.MediaGIF:
-		return ".mp4"
-	case model.MediaVoice:
-		return ".ogg"
-	}
-	if ext := strings.ToLower(filepath.Ext(m.FileName)); len(ext) > 1 && len(ext) <= 8 && safeExt(ext) {
-		return ext
-	}
-	if t, _, err := mime.ParseMediaType(m.FileType); err == nil {
-		switch t {
-		case "audio/mpeg":
-			return ".mp3"
-		case "audio/ogg":
-			return ".ogg"
-		case "audio/mp4", "audio/aac":
-			return ".m4a"
-		case "application/pdf":
-			return ".pdf"
-		}
-		if exts, _ := mime.ExtensionsByType(t); len(exts) > 0 {
-			return exts[0]
-		}
-	}
-	if m.Media == model.MediaAudio {
-		return ".mp3"
-	}
-	return ".bin"
-}
-
-func safeExt(ext string) bool {
-	for _, r := range ext[1:] {
-		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9') {
-			return false
-		}
-	}
-	return true
-}
-
 // mediaFilePath is where a video, audio file or document is downloaded to:
 // next to the other media, with an extension.
 func (b *Backend) mediaFilePath(m *model.Message) string {
-	return b.mediaPath(m.ChatID, m.ID) + mediaExt(m)
+	return b.mediaPath(m.ChatID, m.ID) + download.Ext(m)
 }
 
 // HasMediaFile implements model.Backend. A picture or sticker is where
@@ -141,7 +101,7 @@ func (b *Backend) OpenMedia(m *model.Message) {
 				return
 			}
 		}
-		if err := openFile(path); err != nil {
+		if err := download.Open(path); err != nil {
 			b.log.Warnf("open %s: %v", path, err)
 			b.emit(model.NoticeEvent{Text: "Couldn't find an app to open this file."})
 		}
@@ -303,7 +263,7 @@ func (b *Backend) SendFile(chatID string, a model.Attachment, d model.Draft) *mo
 		b.emit(model.NoticeEvent{Text: err.Error()})
 		return nil
 	}
-	m.ID, m.ChatID, m.Time, m.Receipt = cli.GenerateMessageID(), chatID, b.sendTime(), model.Pending
+	m.ID, m.ChatID, m.Time, m.Receipt = cmp.Or(d.ID, cli.GenerateMessageID()), chatID, b.sendTime(), model.Pending
 	ci := b.draftContext(chatID, d, m)
 	msg, inner := fileMessage(m, up, d.Text, ci, a.ViewOnce)
 	if err := setFields(inner, a.Fields); err != nil {
@@ -346,6 +306,15 @@ func setFields(inner proto.Message, body string) error {
 		return true
 	})
 	return nil
+}
+
+// OutgoingFile is a file to send with caption as its message shows it,
+// without an ID, chat or time, and what it's sent as: a photo scaled and
+// compressed and a voice message, or nil for one sent from its path. It's
+// for an account on another computer (remote/client), which sends it.
+func OutgoingFile(a model.Attachment, caption string) (m *model.Message, data []byte, err error) {
+	m, up, err := readFile(a, caption)
+	return m, up.data, err
 }
 
 // readFile reads a file to send with caption: what its message shows,

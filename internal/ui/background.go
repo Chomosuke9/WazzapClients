@@ -91,7 +91,12 @@ func (h *host) bgMode(dir string) accounts.Mode {
 	if l == nil || h.o.Open == nil || dir == l.Active {
 		return accounts.Off
 	}
-	if a := l.Find(dir); a != nil && a.InBackground() {
+	a := l.Find(dir)
+	switch {
+	case a == nil || !a.Linked():
+	case h.inUse[dir]:
+		return accounts.Always // another computer uses it (control.go)
+	default:
 		return a.Background
 	}
 	return accounts.Off
@@ -247,14 +252,14 @@ func (h *host) armBg() {
 func (h *host) openBg(bg *bgAccount, check bool) {
 	bg.opening, bg.checking = true, check
 	bg.started = timeNow()
-	dir, path, open, out := bg.dir, h.o.Accounts.Path(bg.dir), h.o.Open, h.bgOpen
+	dir, open, out := bg.dir, accountOpener(h.o.Accounts, bg.dir, h.o.Open), h.bgOpen
 	closing := h.closing[dir]
 	delete(h.closing, dir)
 	go func() {
 		if closing != nil {
 			<-closing
 		}
-		b, err := open(path)
+		b, err := open()
 		var chats []*model.Chat
 		if err == nil {
 			chats = b.Chats()
@@ -294,8 +299,10 @@ func (h *host) bgOpened(o bgOpened) {
 // the chats of.
 func (h *host) startBg(bg *bgAccount, b model.Backend, chats []*model.Chat) {
 	b, _ = withAuto(b)
-	if x, ok := b.(model.Backgrounder); ok {
-		x.SetBackground(true)
+	bg.b = b
+	h.setHidden(bg)
+	if h.remote != nil {
+		h.remote.AccountOpened(bg.dir)
 	}
 	if bg.notes == nil {
 		bg.notes = h.newNotifier(b, bg.dir)
@@ -303,7 +310,7 @@ func (h *host) startBg(bg *bgAccount, b model.Backend, chats []*model.Chat) {
 	bg.notes.b = b
 	h.backgroundNotes(bg.notes, bg.dir)
 	bg.notes.setChats(chats)
-	bg.b, bg.conn = b, model.ConnEvent{State: model.StateConnecting}
+	bg.conn = model.ConnEvent{State: model.StateConnecting}
 	bg.sync, bg.catchUp = model.SyncEvent{}, model.CatchUpEvent{}
 	bg.caughtUp, bg.sending = time.Time{}, map[string]bool{}
 	b.Start(h.poke)
@@ -453,6 +460,7 @@ func (h *host) bgEvents(bg *bgAccount, evs []model.Event) {
 			h.toast(h.accountLabel(bg.dir) + ": " + e.Text)
 		}
 		bg.notes.event(ev)
+		h.tellRemote(bg.dir, bg.b, ev)
 	}
 	switch {
 	case out != nil && out.State == model.StateError:
@@ -521,7 +529,11 @@ func (h *host) logoutAccount(dir string) {
 		h.logout()
 		return
 	}
-	if a := l.Find(dir); a == nil || !a.Linked() {
+	switch a := l.Find(dir); {
+	case a == nil || !a.Linked():
+		return
+	case a.Remote != nil:
+		h.forgetElsewhere(dir)
 		return
 	}
 	bg := h.bg[dir]

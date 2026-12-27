@@ -372,7 +372,7 @@ func (u *UI) flowHeader(gtx C, f *flowForm, list, form bool) D {
 		u.saveFlow(f, f.on)
 	}
 	if u.btn("flow:on").Clicked(gtx) {
-		if f.on && f.id != "" {
+		if f.on && f.id != "" && u.bots != nil {
 			_ = u.bots.SetOn(f.id, false) // what's changed waits for Save
 			u.settings.stale = true
 		} else {
@@ -389,7 +389,7 @@ func (u *UI) flowHeader(gtx C, f *flowForm, list, form bool) D {
 		}
 	}
 	status, scol := "Not saved", p.AdminBadge
-	if f.id != "" && !f.changed() {
+	if f.id != "" && !f.changed() && u.bots != nil {
 		status, scol = u.botStatus(u.bots.Find(f.id))
 	}
 	wide := gtx.Constraints.Max.X >= gtx.Dp(980)

@@ -30,6 +30,7 @@ import (
 	"github.com/chomosuke9/wazzapclients/internal/linkpreview"
 	"github.com/chomosuke9/wazzapclients/internal/model"
 	recorder "github.com/chomosuke9/wazzapclients/internal/record"
+	"github.com/chomosuke9/wazzapclients/internal/remote/wire"
 )
 
 // Chat list filters, in chip order.
@@ -176,6 +177,7 @@ type UI struct {
 	login struct {
 		retry      widget.Clickable
 		switchAcct widget.Clickable
+		connect    widget.Clickable // to another computer's account (elsewhere.go)
 		qrData     string
 		qr         *qr.Code
 		// history is model.PrefHistorySync ("" until read), and recent
@@ -236,6 +238,7 @@ type UI struct {
 	pollAdd pollAddState
 	// memberTag is the Add member tag dialog (membertag.go).
 	memberTag memberTagState
+	connect   connectState // using another computer's account (elsewhere.go)
 
 	// Overlays: context menu, modal dialog, emoji picker, media viewer, toast.
 	ctx                     ctxMenu
@@ -931,6 +934,7 @@ func (u *UI) layoutWindow(gtx C) D {
 		u.layoutLogin(gtx)
 		u.layoutLoginSwitch(gtx)
 		u.layoutAccountMenu(gtx)
+		u.layoutDialog(gtx) // Connect to another computer
 		u.layoutToast(gtx)
 		return D{Size: sz}
 	}
@@ -1599,6 +1603,10 @@ func (u *UI) applyEvents() {
 			u.linkResolved(e)
 		case model.GroupCreatedEvent:
 			u.groupCreated(e)
+		case model.MessagesEvent:
+			if u.selected != nil && u.selected.ID == e.ChatID {
+				u.reloadMessages()
+			}
 		case model.DeletedEvent:
 			u.searchChatChanged(e.ChatID)
 			if u.selected != nil && u.selected.ID == e.ChatID {
@@ -1978,6 +1986,22 @@ func (u *UI) ShowOverlay(name string, x, y int) {
 		u.acctMenu.open = name != "menu"
 		if name == "acctmode" {
 			u.ctx = ctxMenu{kind: ctxAcctMode, chatID: u.accounts[1].Dir, at: image.Pt(x, y)}
+		}
+	case "connect", "connectwrong", "connectaccounts":
+		// Connect to another computer: its form, with what went wrong, and
+		// the accounts found there.
+		u.openConnect()
+		c := &u.connect
+		if name != "connect" {
+			c.addr.SetText("http://100.64.0.12:8642")
+			c.token.SetText("3tT0p9qLr2Vx8mWcY5nZbA7kE1sUhG4d")
+		}
+		if name == "connectwrong" {
+			c.err, c.tried = "The other computer didn't take that token.", c.typed()
+		}
+		if name == "connectaccounts" {
+			c.at.Computer = "studio-pc"
+			c.found = &wire.Computer{Accounts: []wire.Account{{ID: "a", Name: "Alya Putri", Phone: "+1 555 0142", Open: true}, {Dir: "accounts/2", ID: "b", Name: "Shop", Phone: "+1 555 0177"}, {Dir: "accounts/3"}}}
 		}
 	case "selectchats", "selectmenu":
 		// Select chats, with the second and third chats picked, and its

@@ -8,6 +8,7 @@ import (
 	"github.com/polymorfa/hypermeow/proto/waE2E"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/chomosuke9/wazzapclients/internal/download"
 	"github.com/chomosuke9/wazzapclients/internal/model"
 )
 
@@ -246,7 +247,7 @@ func (b *Backend) moveCopyMedia(m storedMsg, id string) {
 	if hd {
 		_ = os.Remove(b.failedPath(chat, m.ID))
 	}
-	ext := mediaExt(&model.Message{Media: m.Media})
+	ext := download.Ext(&model.Message{Media: m.Media})
 	for _, sfx := range []string{"", ext} {
 		from := b.mediaPath(chat, id) + sfx
 		if hd {

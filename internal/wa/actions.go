@@ -2,14 +2,12 @@ package wa
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
-	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -23,6 +21,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
+	"github.com/chomosuke9/wazzapclients/internal/download"
 	"github.com/chomosuke9/wazzapclients/internal/model"
 )
 
@@ -326,7 +325,7 @@ func (b *Backend) Send(chatID string, d model.Draft) *model.Message {
 		return nil
 	}
 	m := &model.Message{
-		ID:      cli.GenerateMessageID(),
+		ID:      cmp.Or(d.ID, cli.GenerateMessageID()),
 		ChatID:  chatID,
 		FromMe:  true,
 		Text:    d.Text,
@@ -1077,18 +1076,22 @@ func (b *Backend) SaveMedia(ms ...*model.Message) {
 				problem = p
 			}
 		}
-		switch {
-		case len(saved) == 1 && problem == "":
-			b.emit(model.NoticeEvent{Text: "Saved to " + saved[0]})
-		case len(saved) > 1 && problem == "":
-			b.emit(model.NoticeEvent{Text: fmt.Sprintf("Saved %d files to %s", len(saved), filepath.Dir(saved[0]))})
-		case len(saved) > 0:
-			b.emit(model.NoticeEvent{Text: fmt.Sprintf("Saved %d of %d files to %s. %s", len(saved), len(ms),
-				filepath.Dir(saved[0]), problem)})
-		case problem != "":
-			b.emit(model.NoticeEvent{Text: problem})
+		if text := download.Saved(saved, len(ms), problem); text != "" {
+			b.emit(model.NoticeEvent{Text: text})
 		}
 	}()
+}
+
+// named is m with the media and file name its stored payload has.
+func named(m *model.Message, media model.Media, blob []byte) *model.Message {
+	cp := *m
+	cp.Media = media
+	if media == model.MediaDocument {
+		var d waE2E.DocumentMessage
+		_ = proto.Unmarshal(blob, &d)
+		cp.FileName = d.GetFileName()
+	}
+	return &cp
 }
 
 // saveMedia saves m's picture or file to the Downloads folder, getting it
@@ -1118,100 +1121,11 @@ func (b *Backend) saveMedia(m *model.Message) (path, problem string) {
 			return "", "Couldn't download the media."
 		}
 	}
-	path, err = saveDownload(fileName(m, media, blob), data)
+	path, err = download.Save(download.Name(named(m, media, blob)), data)
 	if err != nil {
 		return "", "Couldn't save the file: " + err.Error()
 	}
 	return path, ""
-}
-
-// openFile opens a file with the system's default app for its type.
-func openFile(path string) error {
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "windows":
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", path)
-	case "darwin":
-		cmd = exec.Command("open", path)
-	default:
-		cmd = exec.Command("xdg-open", path)
-	}
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	go cmd.Wait() // reap the process
-	return nil
-}
-
-// fileName picks a name for a saved attachment.
-func fileName(m *model.Message, media model.Media, blob []byte) string {
-	stamp := m.Time.Format("2006-01-02 at 15.04.05")
-	switch media {
-	case model.MediaDocument:
-		var d waE2E.DocumentMessage
-		if proto.Unmarshal(blob, &d) == nil && d.GetFileName() != "" {
-			return d.GetFileName()
-		}
-		return "WhatsApp Document " + stamp
-	case model.MediaVideo, model.MediaGIF:
-		return "WhatsApp Video " + stamp + ".mp4"
-	case model.MediaVoice:
-		return "WhatsApp Voice " + stamp + ".ogg"
-	case model.MediaAudio:
-		return "WhatsApp Audio " + stamp + mediaExt(m)
-	case model.MediaSticker:
-		return "WhatsApp Sticker " + stamp + ".webp"
-	}
-	return "WhatsApp Image " + stamp + ".jpg"
-}
-
-// saveDownload writes data into the Downloads folder without overwriting.
-func saveDownload(name string, data []byte) (string, error) {
-	f, err := createDownload(name)
-	if err != nil {
-		return "", err
-	}
-	_, err = f.Write(data)
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	return f.Name(), err
-}
-
-// createDownload creates a new file in the Downloads folder, numbering the
-// name ("file (1).txt") rather than overwriting one.
-func createDownload(name string) (*os.File, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return nil, err
-	}
-	dir := filepath.Join(home, "Downloads")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, err
-	}
-	name = strings.Map(func(r rune) rune {
-		if strings.ContainsRune(`<>:"/\|?*`, r) || r < 32 || isBidiFormatRune(r) {
-			return '_'
-		}
-		return r
-	}, name)
-	ext := filepath.Ext(name)
-	base := strings.TrimSuffix(name, ext)
-	path := filepath.Join(dir, name)
-	for i := 1; ; i++ {
-		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-		if errors.Is(err, os.ErrExist) && i < 1000 {
-			path = filepath.Join(dir, base+" ("+itoa(i)+")"+ext)
-			continue
-		}
-		return f, err
-	}
-}
-
-func isBidiFormatRune(r rune) bool {
-	return r == 0x061C || r == 0x200E || r == 0x200F ||
-		(r >= 0x202A && r <= 0x202E) ||
-		(r >= 0x2066 && r <= 0x2069)
 }
 
 func itoa(n int) string {

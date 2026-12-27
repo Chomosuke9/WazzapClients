@@ -840,6 +840,11 @@ func (b *Backend) Open(chatID string) {
 		cli := b.client()
 		if !b.ghost() {
 			b.markRead(cli, jid, c)
+			if c.Unread != 0 {
+				// For those who didn't open it: the watch, and another
+				// computer using this account (internal/remote).
+				b.emitChat(chatID)
+			}
 		}
 		switch {
 		case !cli.IsConnected():

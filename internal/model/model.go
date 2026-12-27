@@ -3,6 +3,8 @@
 package model
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"slices"
 	"strconv"
 	"strings"
@@ -842,6 +844,76 @@ type Draft struct {
 	// ViewOnce sends the text as a view once message: WhatsApp shows it
 	// to the others once, and only on their phones.
 	ViewOnce bool
+	// ID is the ID the message gets (NewMessageID), for Send and SendFile:
+	// a client on another computer shows it before the account's computer
+	// answers. "" gives it a fresh one.
+	ID string
+}
+
+// NewMessageID makes a message ID as WhatsApp's linked devices do.
+func NewMessageID() string {
+	var b [9]byte
+	_, _ = rand.Read(b[:])
+	return "3EB0" + strings.ToUpper(hex.EncodeToString(b[:]))
+}
+
+// QuoteOf returns the quote a reply to r shows, or nil for a nil r.
+func QuoteOf(r *Message) *Quote {
+	if r == nil {
+		return nil
+	}
+	name := r.Sender
+	if r.FromMe {
+		name = ""
+	}
+	if r.Whole != nil {
+		q := &Quote{ID: r.Album, Sender: name, SenderID: r.SenderID, Album: true}
+		q.Text, q.Media = r.Whole.Text()
+		return q
+	}
+	return &Quote{ID: r.ID, Sender: name, SenderID: r.SenderID, Text: r.Text, Media: r.Media, Round: r.Round,
+		Status: r.ChatID == "status@broadcast"}
+}
+
+// Shown is the draft's text as it shows in the chat once sent, the names
+// of those it mentions in it. info is the chat's, for the members' names,
+// or nil.
+func (d Draft) Shown(chatID string, info *ChatInfo) string {
+	mark := func(sign rune, name string) string {
+		if sign == 0 {
+			return "\u2068@" + name + "\u2069"
+		}
+		return "\u2068" + string(sign) + "@" + name + "\u2069"
+	}
+	txt := d.Text
+	if d.MentionAll {
+		txt = strings.ReplaceAll(txt, "@all", mark(MentionNotifies, "all"))
+	}
+	// Before the chat's own: demo IDs have no server, so "@work" starts "@work-1@".
+	for i, name := range d.GroupNames {
+		sign := MentionGroup
+		if name == "admin" {
+			sign = MentionAdmins
+		}
+		txt = strings.ReplaceAll(txt, "@"+GroupNameJID(chatID, i+1), mark(sign, name))
+	}
+	if d.MentionAdmins {
+		txt = strings.ReplaceAll(txt, "@"+chatID, mark(MentionAdmins, "admin"))
+	}
+	if d.MentionChat != "" {
+		txt = strings.ReplaceAll(txt, "@"+chatID, mark(MentionGroup, d.MentionChat))
+	}
+	if info != nil {
+		for _, m := range info.Members {
+			user, _, _ := strings.Cut(m.ID, "@")
+			for _, id := range d.Mentions {
+				if id == m.ID {
+					txt = strings.ReplaceAll(txt, "@"+user, mark(0, m.Name))
+				}
+			}
+		}
+	}
+	return txt
 }
 
 // Scheduled is a message WhatsApp holds until its time (Backend.Schedule):
@@ -1486,6 +1558,13 @@ type ChatsEvent struct{ Chats []*Chat }
 
 // ChatEvent inserts or updates one chat.
 type ChatEvent struct{ Chat *Chat }
+
+// MessagesEvent says that a chat's messages may be others than those the
+// backend gave before, for one that uses another computer's account and
+// was away from it: the open chat reads them again.
+type MessagesEvent struct{ ChatID string }
+
+func (MessagesEvent) isEvent() {}
 
 // MessageEvent inserts or updates a message (matched by ID).
 type MessageEvent struct {

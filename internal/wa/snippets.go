@@ -9,6 +9,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/chomosuke9/wazzapclients/internal/download"
 	"github.com/chomosuke9/wazzapclients/internal/model"
 	"github.com/polymorfa/hypermeow/proto/waE2E"
 	"github.com/polymorfa/hypermeow/types"
@@ -75,7 +76,7 @@ func (b *Backend) ExportMessagePayload(chat, id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return saveDownload("Message payload.json", []byte(text))
+	return download.Save("Message payload.json", []byte(text))
 }
 
 func (b *Backend) Snippets() ([]model.Snippet, error) {

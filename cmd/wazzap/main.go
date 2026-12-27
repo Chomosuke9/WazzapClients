@@ -140,6 +140,7 @@ func main() {
 		BotDir:        filepath.Join(*dataDir, "bots"),
 		TranscriptDir: filepath.Join(*dataDir, "transcripts"),
 		TranslateDir:  filepath.Join(*dataDir, "translations"),
+		RemoteDir:     *dataDir,
 		StallLog:      filepath.Join(*dataDir, "stalls.log"),
 		Accounts:      list,
 		Open:          open,
@@ -177,7 +178,7 @@ func main() {
 			desktop.RegisterLinks(opts.Relaunch)
 		}
 	}
-	backend, err := open(list.Path(list.Active))
+	backend, err := ui.OpenAccount(list, list.Active, open)
 	if err != nil {
 		log.Fatal(err)
 	}

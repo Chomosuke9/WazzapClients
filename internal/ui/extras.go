@@ -198,7 +198,7 @@ func (u *UI) extrasSettings() []settingsSection {
 			page(extraMessages, icBubble, "Mentions, buttons", count(u.extraMessageSettings())),
 			page(extraMedia, icPhotoLibrary, "Photos, GIFs, stickers", count(u.extraMediaSettings())),
 			page(extraScreen, icVisibilityOff, "Hide chats from others", count(u.privacyExtras())),
-			page(extraWatch, icDevices, "Chats on your watch", on(extraOn(u.backend, prefRemote))),
+			page(extraWatch, icDevices, "Your accounts on a watch or another computer", on(extraOn(u.backend, prefRemote))),
 		}},
 		{rows: []settingRow{
 			page("gray", icExtensionGray, "Edit history and more", count(u.graySettings())),

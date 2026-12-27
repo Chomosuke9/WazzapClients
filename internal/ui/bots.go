@@ -128,6 +128,10 @@ func (u *UI) setBots(on bool) {
 func (u *UI) botSettings() []settingsSection {
 	b := u.bots
 	if b == nil {
+		if at := u.elsewhere(); at != "" {
+			return []settingsSection{{rows: []settingRow{{key: "bots:elsewhere", ic: icDevices, title: "Bots run on " + at,
+				sub: "This account is linked there. Make and change its bots in " + appName + " on that computer"}}}}
+		}
 		return nil
 	}
 	on := b.Enabled()

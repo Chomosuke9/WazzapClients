@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"gioui.org/layout"
@@ -118,7 +119,7 @@ func (h *host) noteAccount(e *model.ConnEvent) {
 	}
 	if !cur.Linked() {
 		for _, o := range l.Accounts {
-			if o.Dir != cur.Dir && o.ID == a.ID {
+			if o.Dir != cur.Dir && o.ID == a.ID && o.Remote == nil {
 				// Linked an account that was here already: unlink this
 				// second device and go back to the first.
 				h.notice = "This account was already added"
@@ -138,6 +139,16 @@ func (h *host) logout() {
 	if h.o.Accounts != nil {
 		if others := h.o.Accounts.Others(); len(others) > 0 {
 			h.leave(others[0].Dir)
+			return
+		}
+		if l := h.o.Accounts; l.Current() != nil && l.Current().Remote != nil {
+			// It can't be linked here in its place: another account can.
+			dir, err := l.Add()
+			if err != nil {
+				h.toast("Couldn't disconnect: " + err.Error())
+				return
+			}
+			h.leave(dir)
 			return
 		}
 	}
@@ -273,7 +284,7 @@ func (h *host) openSwitch(s *acctSwitch) {
 	if s.bg != nil {
 		b = s.bg.b
 	}
-	path, open, out := l.Path(s.dir), h.o.Open, h.switched
+	open, out := accountOpener(l, s.dir, h.o.Open), h.switched
 	closing := h.closing[s.dir]
 	delete(h.closing, s.dir)
 	prefs := make(map[string]string, len(appPrefs))
@@ -292,7 +303,7 @@ func (h *host) openSwitch(s *acctSwitch) {
 				<-closing
 			}
 			var err error
-			if b, err = open(path); err != nil {
+			if b, err = open(); err != nil {
 				out <- switchOpened{err: err}
 				return
 			}
@@ -424,7 +435,10 @@ func (h *host) closeAccount(next model.Backend) {
 		h.u.stopOutgoingTyping()
 		h.u.shutdown()
 	}
-	linked := a.ID != "" && !h.leaving
+	linked := (a.ID != "" || cur.Remote != nil) && !h.leaving
+	if h.inUse[cur.Dir] {
+		cur.Background = accounts.Always // by another computer, for now
+	}
 	if linked && cur.Background == accounts.Always {
 		h.toBackground(cur.Dir)
 		return
@@ -464,9 +478,7 @@ func (h *host) closeAccount(next model.Backend) {
 func (h *host) toBackground(dir string) {
 	bg := &bgAccount{dir: dir, b: h.b, notes: h.notes, conn: h.conn, sync: h.sync, catchUp: h.catchUp, sending: map[string]bool{}}
 	h.bg[dir] = bg
-	if x, ok := bg.b.(model.Backgrounder); ok {
-		x.SetBackground(true)
-	}
+	h.setHidden(bg)
 	h.backgroundNotes(bg.notes, dir)
 	h.armBg()
 }
@@ -517,9 +529,13 @@ func (h *host) useBackend(b model.Backend, bg *bgAccount, seed *uiSeed) {
 	if !running {
 		b.Start(h.poke)
 	}
-	// The watch reloads the other account's chats.
+	// The watch reloads the other account's chats, and other computers
+	// theirs if it was closed.
 	if h.remote != nil {
 		h.remote.Reset()
+		if !running {
+			h.remote.AccountOpened(h.o.Accounts.Active)
+		}
 	}
 	h.applyRemote()
 	h.updateTooltip()
@@ -557,8 +573,19 @@ func (u *UI) logout() {
 // confirmLogout asks before logging out: the ⋮ menu's "Log out" sits right
 // under "Switch account", and a misclick would unlink the account.
 func (u *UI) confirmLogout() {
+	if at := u.elsewhere(); at != "" {
+		u.confirmDisconnect(u.meName(), at, u.logout)
+		return
+	}
 	u.confirm("Log out?", "You'll need to link this device again with your phone to use WhatsApp here.",
 		dialogButton{label: "Log out", primary: true, danger: true, run: u.logout})
+}
+
+// confirmDisconnect asks before letting go of an account of the computer
+// at.
+func (u *UI) confirmDisconnect(name, at string, run func()) {
+	u.confirm("Disconnect "+name+"?", "It stays linked on "+at+". This computer deletes its copy of the messages and files, and what it still had to send.",
+		dialogButton{label: "Disconnect", primary: true, danger: true, run: run})
 }
 
 // leaving reports whether the open account is logging out for another
@@ -590,6 +617,8 @@ type acctMenuState struct {
 	rows   []widget.Clickable
 	modes  []widget.Clickable // each row's background mode button
 	add    widget.Clickable
+	// connect uses another computer's account (elsewhere.go).
+	connect widget.Clickable
 }
 
 // acctMenuWidth is the switcher's width, and acctMenuWide its width with
@@ -619,6 +648,9 @@ func (u *UI) updateAccountMenu(gtx C) {
 			// Over the switcher, which stays open to show the change.
 			u.ctx = ctxMenu{kind: ctxAcctMode, chatID: u.accounts[i].Dir, at: u.mouse}
 		}
+	}
+	if m.connect.Clicked(gtx) {
+		u.openConnect()
 	}
 	if m.add.Clicked(gtx) {
 		m.open, u.menu.open = false, false
@@ -691,6 +723,15 @@ func (u *UI) layoutAccountMenu(gtx C) {
 						return u.label(15, "Add account", p.Text).Layout(gtx)
 					}, nil)
 				}),
+				layout.Rigid(func(gtx C) D {
+					return u.acctMenuItem(gtx, &m.connect, func(gtx C) D {
+						px := gtx.Dp(40)
+						fillCircle(gtx, image.Pt(px/2, px/2), px/2, p.Divider)
+						return centerIn(gtx, px, iconW(icDevices, 22, p.Icon))
+					}, func(gtx C) D {
+						return u.label(15, "Connect to another computer", p.Text).Layout(gtx)
+					}, nil)
+				}),
 			)
 		}
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
@@ -728,6 +769,14 @@ func (u *UI) accountItem(gtx C, c, mode *widget.Clickable, a *accountRow) D {
 	}
 	if s := a.status(u.now()); s != "" {
 		sub = s
+	}
+	if a.Remote != nil {
+		// Where it is, and what it does in the background.
+		if sub == a.Phone {
+			sub = "On " + a.Remote.Computer
+		} else {
+			sub = a.Remote.Computer + " · " + strings.Replace(sub, " in the background", "", 1)
+		}
 	}
 	switch {
 	case name == "" && sub != "":
@@ -819,17 +868,31 @@ func (u *UI) acctModeItems(dir string) []menuItem {
 			run: func() { u.setAccountMode(dir, m) }}
 	}
 	items := []menuItem{item("off", accounts.Off)}
-	for _, m := range accounts.Checks {
+	for _, m := range a.checks() {
 		items = append(items, item(strconv.Itoa(int(m)), m))
 	}
 	return append(items, item("always", accounts.Always),
 		menuItem{divider: true},
-		menuItem{note: true, label: modeNote(u.accountName(a))},
+		menuItem{note: true, label: a.modeNote(u.accountName(a))},
 	)
 }
 
+// checks are the intervals the account can check for messages at. One of
+// another computer can't: that computer keeps no list of what came since
+// the last time, and staying connected to it costs little.
+func (r *accountRow) checks() []accounts.Mode {
+	if r.Remote != nil {
+		return nil
+	}
+	return accounts.Checks
+}
+
 // modeNote explains the background modes of the account named name.
-func modeNote(name string) string {
+func (r *accountRow) modeNote(name string) string {
+	if r.Remote != nil {
+		return "How " + name + " runs here while another account is open. Always connected notifies at once. " +
+			"On " + r.Remote.Computer + " it goes on either way."
+	}
 	return "How " + name + " runs while another account is open. Always connected notifies at once; " +
 		"checking connects for a few seconds now and then, and uses less memory."
 }
@@ -1004,13 +1067,13 @@ func (u *UI) accountPage(dir string) []settingsSection {
 		secs = append(secs, settingsSection{title: "Status", rows: []settingRow{
 			{key: "acctstatus", ic: modeIcon(a.Background), title: s}}})
 	}
-	modes := settingsSection{title: "While another account is open", note: modeNote(name)}
+	modes := settingsSection{title: "While another account is open", note: a.modeNote(name)}
 	add := func(m accounts.Mode, sub string) {
 		modes.rows = append(modes.rows, settingRow{key: "acctmode:" + strconv.Itoa(int(m)), kind: setRadio,
 			title: m.String(), sub: sub, on: a.Background == m, run: func() { u.setAccountMode(dir, m) }})
 	}
 	add(accounts.Off, "No notifications from it")
-	for _, m := range accounts.Checks {
+	for _, m := range a.checks() {
 		add(m, "")
 	}
 	add(accounts.Always, "Notifies at once")
@@ -1018,13 +1081,25 @@ func (u *UI) accountPage(dir string) []settingsSection {
 	if a.active {
 		return secs // logged out from the Settings list
 	}
-	return append(secs, settingsSection{rows: []settingRow{{key: "acctlogout", ic: icLogout, title: "Log out",
+	out := "Log out"
+	if a.Remote != nil {
+		out = "Disconnect"
+	}
+	return append(secs, settingsSection{rows: []settingRow{{key: "acctlogout", ic: icLogout, title: out,
 		danger: true, run: func() { u.confirmLogoutAccount(dir, name) }}}})
 }
 
 // confirmLogoutAccount asks before logging out an account that isn't
 // open.
 func (u *UI) confirmLogoutAccount(dir, name string) {
+	if a := u.accountByDir(dir); a != nil && a.Remote != nil {
+		u.confirmDisconnect(name, a.Remote.Computer, func() {
+			if u.host != nil {
+				u.host.logoutAccount(dir)
+			}
+		})
+		return
+	}
 	u.confirm("Log out of "+name+"?", "You'll need to link this device again with your phone to use "+name+" here.",
 		dialogButton{label: "Log out", primary: true, danger: true, run: func() {
 			if u.host != nil {
