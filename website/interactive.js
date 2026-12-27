@@ -495,7 +495,8 @@ const Interactive = (() => {
     const m = wayOf(p), [key, kind] = pixKey(m.key)
     if (p.kind === REQUEST && m.kind === W_PIX && !vars && kind && trim(m.name) && !pixCode(m.name, key, s.none ? -1 : s.total)) bad("The Pix key's name or total doesn't fit in a Pix code.")
   }
-  const payReach = (kind) => {
+  const payReach = (p) => {
+    const kind = p.kind, status = wordOf(statuses, p.status ?? '')
     const r = reach(), unchecked = 'Nobody has checked the other apps.'
     if (kind === REQUEST) {
       limit(r, PARTLY, 'Android shows only the text, without the button, until WhatsApp turns payment requests on for the person who gets it. Put the link or number in the text too, or use a Link or Copy code button, which everyone sees.', ANDROID)
@@ -504,7 +505,15 @@ const Interactive = (() => {
     }
     if (kind === PIX) limit(r, SHOWS, "Android shows the Pix key without the message's text.")
     if (kind === PIX || kind === ORDER) limit(r, SHOWS, "WhatsApp may refuse it from an account that can't use payments; it then says it wasn't sent. Buttons with a link or a code always go.")
-    if (kind === UPDATE) limit(r, SHOWS, "It shows as a reply to the order with the same ID in this chat. Say in the text too that it was paid: WhatsApp Web doesn't mark the order.")
+    if (kind === UPDATE) {
+      limit(r, SHOWS, "It shows as a reply to the order with the same ID in this chat. Say in the text too that it was paid: WhatsApp Web doesn't mark the order.")
+      if (['confirmed', 'out_for_delivery', 'delayed', 'failed', 'refunded'].includes(p.status)) {
+        limit(r, HIDDEN, `Android doesn't show an update that says ${status}, nor its text. Choose another status, or send it as a plain message.`, ANDROID)
+        limit(r, UNSURE, 'Nobody has checked this status on the other apps.', WEB, BUSINESS, IPHONE, MAC)
+        return r
+      }
+      if (['shipped', 'delivered', 'completed'].includes(p.status)) limit(r, SHOWS, `Android marks the order as paid when an update says ${status}, even one that says nothing of its payment.`)
+    }
     if (kind === REMIND) limit(r, SHOWS, 'Most people see only the text and the button. Write the amount and the date in the text too.')
     limit(r, UNSURE, `This kind showed on Android and WhatsApp Web. ${unchecked}`, BUSINESS, IPHONE, MAC)
     return r
@@ -582,7 +591,7 @@ const Interactive = (() => {
 
   const reachOf = (d, group = false) => {
     const r = typeReach(d.type)
-    if (d.type === PAYMENT) return payReach(d.payment.kind)
+    if (d.type === PAYMENT) return payReach(d.payment)
     if (d.type === FORM && group) limit(r, SHOWS, "In a group, answers from phones come to you in private. Those from WhatsApp Web go to the group, where everyone sees them.")
     if (d.type === LIST || d.type === FORM || !offered.includes(d.type)) return r
     if (d.type === CAROUSEL) {

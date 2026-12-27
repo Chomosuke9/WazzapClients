@@ -2,6 +2,7 @@ package model
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -45,6 +46,24 @@ func TestReach(t *testing.T) {
 		}
 		if !r.Full() && len(r.Notes) == 0 {
 			t.Errorf("%s: limited without saying why", tc.name)
+		}
+	}
+}
+
+// TestReachStatuses keeps an order update's reach to what an Android phone
+// showed of each status, sent about an order of its own.
+func TestReachStatuses(t *testing.T) {
+	hidden := []string{"confirmed", "out_for_delivery", "delayed", "failed", "refunded"}
+	paid := []string{"shipped", "delivered", "completed"}
+	for _, st := range IxStatuses {
+		d := InteractiveDraft{Type: IxTypePayment, Payment: IxPayment{Kind: IxPayUpdate, Status: st.Name}}
+		r := d.Reach(true)
+		if got, want := r.Apps[IxAndroid] == IxHidden, slices.Contains(hidden, st.Name); got != want {
+			t.Errorf("%s: hidden on Android is %v, was %v", st.Name, got, want)
+		}
+		marks := slices.ContainsFunc(r.Notes, func(n string) bool { return strings.Contains(n, "marks the order as paid") })
+		if want := slices.Contains(paid, st.Name); marks != want {
+			t.Errorf("%s: says it marks the order as paid: %v, want %v", st.Name, marks, want)
 		}
 	}
 }

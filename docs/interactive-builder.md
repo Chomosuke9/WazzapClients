@@ -93,7 +93,7 @@ says so.
 | Order | `review_and_pay` | items, or a total alone, and ways to pay |
 | Pay button | `payment_request` | Android shows only the text until WhatsApp turns these on for the person who gets it |
 | Pix key | `payment_info` | Android shows the key without the message's text |
-| Order update | `review_order` | names the order's ID; shows as a reply to it |
+| Order update | `review_order` | names the order's ID; shows as a reply to it, and on Android not at all for some statuses |
 | Reminder | `payment_reminder` | most people see only the text and the button |
 
 Ways to pay are a link, a bank account or wallet, a Pix key, a Pix code from a provider and a
@@ -102,6 +102,16 @@ button with a Pix key the app makes the Pix code itself, with the total in it (`
 
 The server refuses some of them (error 473) from an account that can't use payments: the
 message is then marked as not sent.
+
+Every kind went to a group in December 2026, none was refused, and one Android phone showed:
+
+- Orders, Pix keys and reminders with their buttons, and pay buttons as text alone.
+- An order's update as a reply to it when its status is pending, processing, preparing to ship,
+  partially shipped, shipped, delivered, completed, payment requested or canceled.
+- Nothing at all of an update whose status is confirmed, out for delivery, delayed, failed or
+  refunded, though it arrived (`payReach`).
+- The order marked as paid by shipped, delivered and completed, without a payment in the update.
+- After an order was canceled, no other update of it but another cancel.
 
 ## Buttons
 
@@ -145,10 +155,9 @@ an iPhone, an Android phone and WhatsApp Web, before there were forms and paymen
 
 ## Not verified
 
-- Payments: none was sent from this app yet. What's said of them is Baileys', whose pages
-  show them on Android and WhatsApp Web, and the tests compare what's sent with what Baileys
-  makes. A form was, to a group: it was answered on Android and WhatsApp Web. What the iPhone
-  makes of one isn't known.
+- Payments on other apps than Android: what's said of them is Baileys'. A form was sent to a
+  group too: it was answered on Android and WhatsApp Web. What the iPhone makes of one isn't
+  known.
 - Audio in the footer. `InteractiveMessage.Footer` has a field for an
   `AudioMessage`; a message with one showed on all three apps, but whether its
   audio did isn't known, so the builder doesn't offer it.

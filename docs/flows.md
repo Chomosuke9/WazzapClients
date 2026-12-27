@@ -383,7 +383,7 @@ the flow goes on at once, on port 0.
 | `0` an order | `Currency`, `Methods`, and `Items` (each a `Name`, a `Price` and maybe a `Count`) with maybe `Shipping`, `Tax` and `Discount`; or, without items, a `Total`. `Ref` is the order's ID, made up when it's left out |
 | `1` a button to pay | `Button`, one of `Methods`, and maybe `Total` and `Currency` |
 | `2` a Pix key | One of `Methods`: `{ "Kind": 2, "Name": "…", "Key": "…" }` |
-| `3` an order's update | `Ref`, the order's ID, `Status`: `pending`, `confirmed`, `processing`, `shipped`, `out_for_delivery`, `delivered`, `completed`, `canceled`…, and maybe `Paid`: `pending`, `captured` or `failed` |
+| `3` an order's update | `Ref`, the order's ID, `Status`: `pending`, `confirmed`, `processing`, `shipped`, `out_for_delivery`, `delivered`, `completed`, `canceled`…, and maybe `Paid`: `pending`, `captured` or `failed`. Android doesn't show an update that says `confirmed`, `out_for_delivery`, `delayed`, `failed` or `refunded` |
 | `4` a reminder | `Button`, `URL`, and maybe `Title`, `Total` (as it's shown) and `Due` |
 
 | `Kind` of one of `Methods` | Its fields |

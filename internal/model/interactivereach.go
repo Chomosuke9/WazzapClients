@@ -164,11 +164,12 @@ func TypeReach(t IxType) IxReach {
 	return r
 }
 
-// payReach is which apps show a payment message.
-func payReach(k IxPayKind) IxReach {
+// payReach is which apps show a payment message. What Android does with each
+// status of an order is what one phone showed (docs/interactive-builder.md).
+func payReach(p *IxPayment) IxReach {
 	var r IxReach
 	const unchecked = "Nobody has checked the other apps."
-	switch k {
+	switch p.Kind {
 	case IxPayRequest:
 		r.limit(IxDegraded, "Android shows only the text, without the button, until WhatsApp turns payment requests on for the person who gets it. "+
 			"Put the link or number in the text too, or use a Link or Copy code button, which everyone sees.", IxAndroid)
@@ -181,6 +182,14 @@ func payReach(k IxPayKind) IxReach {
 		r.limit(0, "WhatsApp may refuse it from an account that can't use payments; it then says it wasn't sent. Buttons with a link or a code always go.")
 	case IxPayUpdate:
 		r.limit(0, "It shows as a reply to the order with the same ID in this chat. Say in the text too that it was paid: WhatsApp Web doesn't mark the order.")
+		switch p.Status {
+		case "confirmed", "out_for_delivery", "delayed", "failed", "refunded":
+			r.limit(IxHidden, "Android doesn't show an update that says "+IxLabel(IxStatuses, p.Status)+", nor its text. Choose another status, or send it as a plain message.", IxAndroid)
+			r.limit(IxUnsure, "Nobody has checked this status on the other apps.", IxWeb, IxBusiness, IxIPhone, IxMac)
+			return r
+		case "shipped", "delivered", "completed":
+			r.limit(0, "Android marks the order as paid when an update says "+IxLabel(IxStatuses, p.Status)+", even one that says nothing of its payment.")
+		}
 	case IxPayReminder:
 		r.limit(0, "Most people see only the text and the button. Write the amount and the date in the text too.")
 	}
@@ -253,7 +262,7 @@ func (d *InteractiveDraft) Reach(group bool) IxReach {
 	case IxTypeList, ixTypeLocation, ixTypeTemplate:
 		return r
 	case IxTypePayment:
-		return payReach(d.Payment.Kind)
+		return payReach(&d.Payment)
 	case IxTypeCarousel:
 		for _, c := range d.Cards {
 			d.buttonsReach(&r, c.Buttons, group)
