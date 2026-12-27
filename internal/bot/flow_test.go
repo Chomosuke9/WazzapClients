@@ -202,6 +202,12 @@ func TestFlowDraftIDs(t *testing.T) {
 	if got := Names("{Preço} {größe} \\{não}"); !slices.Equal(got, []string{"preço", "größe"}) {
 		t.Errorf("names %q", got)
 	}
+	code := Block{Kind: DoCode, Text: `vars['数量'] = 1; vars.né = 2; vars.total = 3`}
+	for n, want := range map[string]bool{"数量": true, "né": true, "total": true, "数": false, "tot": false, "n": false} {
+		if code.SetsVar(n) != want {
+			t.Errorf("sets %s: %v", n, !want)
+		}
+	}
 }
 
 func TestFlowInteractive(t *testing.T) {
@@ -347,15 +353,13 @@ func TestFlowFormInGroup(t *testing.T) {
 	now := time.Now()
 	clock := func() time.Time { return now }
 	r.b.now = clock
-	for _, quoted := range []bool{true, false} { // some apps don't quote the form
+	for range 2 {
 		r.f.sent, r.f.to, r.f.liked = nil, nil, ""
 		r.says("g@g.us", "go")
-		to := ""
-		if quoted {
-			to = "sent" + string(rune('a'+r.f.n))
-		}
+		to := "sent" + string(rune('a'+r.f.n))
 		r.says("rina", "Rice") // what's only written there answers nothing
 		r.filled("Rina K", "another", `{"other":"x"}`, false)
+		r.filled("Rina K", "", `{"dish":"rice","address":"home"}`, false) // another form's, which says none
 		r.want("Hi")
 		r.filled("Rina K", to, `{"dish":"soup"}`, true)
 		r.want("Hi", "Rina: Soup")
@@ -397,6 +401,21 @@ func TestFlowFormShared(t *testing.T) {
 	if slices.ContainsFunc(r.f.to, func(c string) bool { return c != "g@g.us" }) {
 		t.Fatalf("sent to %q", r.f.to)
 	}
+}
+
+// TestFlowFormNotAsked: the answers to a group's form, in private, aren't
+// what an Ask and wait there takes, though it asked later.
+func TestFlowFormNotAsked(t *testing.T) {
+	form := Block{Kind: DoInteractive, Message: NewInteractive(&model.InteractiveDraft{Type: model.IxTypeForm, Body: "Hi",
+		Form: model.IxForm{Button: "Order", Steps: []model.IxStep{{Label: "Dish", Options: []model.IxOption{{Title: "Soup"}}}}}})}
+	r := startFlow(t, wired("1>2 2>3 4>5 5>6", on("go"), form, send("form {dish}"), on("ask"), Block{Kind: DoAsk, Text: "Name?", Save: "it"}, send("asked {it}")))
+	r.f.lids = map[string]string{"22@lid": "rina"}
+	r.says("g@g.us", "go")
+	to := "sent" + string(rune('a'+r.f.n))
+	r.says("rina", "ask")
+	r.filled("Rina K", to, `{"dish":"soup"}`, true)
+	r.says("rina", "Budi")
+	r.want("Hi", "Name?", "form Soup", "asked Budi")
 }
 
 // The names a form's answers don't take are those every flow has.

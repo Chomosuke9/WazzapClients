@@ -454,7 +454,7 @@ const FlowView = (() => {
     // write in.
     const ask = (b, lacks) => {
       const web = b.kind === 'web', keep = F.saves(b), out = web ? [] : [...new Set([...b.text.matchAll(/\breturn\s+(["'`])((?:\\.|(?!\1).)*)\1\s*;?\s*$/gm)].map((m) => m[2]).filter((s) => !s.includes('${')))]
-      const sets = [...new Set([...web ? [] : b.text.matchAll(/\bvars(?:\.(\w+)|\[["'`](\w+)["'`]\])\s*[-+]?=(?!=)/g)].map((m) => (m[1] || m[2]).toLowerCase()))]
+      const sets = [...new Set([...web ? [] : b.text.matchAll(/\bvars(?:\.([\p{L}\p{M}\p{Nd}_]+)|\[["'`]([\p{L}\p{M}\p{Nd}_]+)["'`]\])\s*[-+]?=(?!=)/gu)].map((m) => (m[1] || m[2]).toLowerCase()))]
       const fields = [...keep ? [keep] : [], ...sets.filter((n) => n !== keep)].map((n) => el('label', {}, el('span', {}, `{${n}}`), el('textarea', { rows: 1, name: n, spellcheck: false, value: web && pages[b.text] || '' })))
       const go = (port, value) => {
         if (value !== undefined && fields[0]) fields[0].querySelector('textarea').value = value

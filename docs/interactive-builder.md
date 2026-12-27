@@ -81,7 +81,7 @@ December 2026):
 | WhatsApp Web | the group, where everyone sees it | no: only its body has the questions |
 
 A flow that sent the form takes both, from anyone, and goes on in the group. An answer that
-quotes nothing is known by the names its answers have.
+quotes nothing counts in the chat the form is in, and is known by the names its answers have.
 
 ## Payments
 

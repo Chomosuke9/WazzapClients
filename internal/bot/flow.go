@@ -491,7 +491,7 @@ func Known(name string) bool {
 
 // SetsVar reports whether a block's code looks like it sets a value.
 func (b *Block) SetsVar(name string) bool {
-	return b.Kind == DoCode && regexp.MustCompile(`(?i)\bvars(\.|\[["'`+"`"+`])`+regexp.QuoteMeta(name)+`\b`).MatchString(b.Text)
+	return b.Kind == DoCode && regexp.MustCompile(`(?i)\bvars(\.|\[["'`+"`"+`])`+regexp.QuoteMeta(name)+`(?:$|[^\p{L}\p{M}\p{Nd}_])`).MatchString(b.Text)
 }
 
 // Blanks empties the values b asks for that something in the flow gives, but

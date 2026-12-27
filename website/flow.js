@@ -273,7 +273,7 @@ const Flow = (() => {
   const names = (text) => [...new Set([...text.matchAll(/\\?\{([\p{L}\p{M}\p{Nd}_]+)\}/gu)].filter((m) => m[0][0] !== '\\').map((m) => m[1].toLowerCase()))]
   const always = ['name', 'first', 'chat', 'me', 'quote', 'greeting', 'date', 'time', 'day', 'text', 'args', 'match', 'sender', 'mention', ...Array.from({ length: 9 }, (_, i) => `arg${i + 1}`)]
   const sometimes = ['button', 'button_id', 'emoji', 'turn', 'lat', 'lng', 'place', 'map']
-  const setsVar = (b, name) => b.kind === 'code' && new RegExp(`\\bvars(\\.|\\[["'\`])${name}\\b`, 'i').test(b.text)
+  const setsVar = (b, name) => b.kind === 'code' && new RegExp(`\\bvars(\\.|\\[["'\`])${name}(?![\\p{L}\\p{M}\\p{Nd}_])`, 'iu').test(b.text)
   // map is a message with f done to each of its texts.
   const mapTexts = (v, f, key = '') => typeof v === 'string' ? ['file', 'status', 'paid', 'account', 'numberkind'].includes(key) ? v : f(v)
     : Array.isArray(v) ? v.map((x) => mapTexts(x, f)) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, mapTexts(x, f, k)])) : v

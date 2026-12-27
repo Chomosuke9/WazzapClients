@@ -599,6 +599,13 @@ func (b *Backend) answered(m *model.Message) bool {
 	id, read := "", false
 	var form map[string][]string // the answers to a form
 	var shared *flowRun          // waits for them too, from someone else in the group
+	var asked *flowRun           // an Ask and wait they'd answer, if no form waits for them
+	know := func() {
+		if !read {
+			id, form = b.pressed(m)
+			read = true
+		}
+	}
 	for i := len(b.flows.waits) - 1; i >= 0; i-- {
 		r := b.flows.waits[i]
 		x := b.Find(r.Flow)
@@ -612,18 +619,29 @@ func (b *Backend) answered(m *model.Message) bool {
 		}
 		switch r.For {
 		case forAnswer:
-			if theirs(r) {
-				r.answer(m, text)
-				return true
+			if !theirs(r) {
+				continue
 			}
+			if know(); form != nil {
+				if asked == nil {
+					asked = r
+				}
+				continue
+			}
+			r.answer(m, text)
+			return true
 		case forPress:
 			quoted := m.Quote != nil && m.Quote.ID == r.Sent
+			// In another chat only the quote says it's this form's: the answers
+			// to one in private aren't for the group.
+			if r.Chat != m.ChatID && !quoted {
+				continue
+			}
 			if m.FromMe && r.Who != "me" || asks < 0 && !quoted && (!theirs(r) || r.Pressed) {
 				continue
 			}
-			if (quoted || asks >= 0) && !read {
-				id, form = b.pressed(m)
-				read = true
+			if quoted || asks >= 0 {
+				know()
 			}
 			if asks >= 0 {
 				switch {
@@ -658,6 +676,10 @@ func (b *Backend) answered(m *model.Message) bool {
 	}
 	if shared != nil {
 		shared.press(m, slices.IndexFunc(shared.Answers, isForm), form)
+		return true
+	}
+	if asked != nil {
+		asked.answer(m, text)
 		return true
 	}
 	return false
