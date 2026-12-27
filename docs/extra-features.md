@@ -97,8 +97,9 @@ Replay view once.
 - **Premium stickers** adds a diamond to the sticker picker. While it's on, the stickers you
   send are marked premium, which people without premium can't save. They don't get a premium
   sticker's effect, which is part of its file.
-- **Smartwatch access** serves the API for [WazzapWatch](https://github.com/Chomosuke9/WazzapWatch).
-  See [the README](../README.md#smartwatch-access-and-headless-mode).
+- **Smartwatch access and remote control** serves the API for
+  [WazzapWatch](https://github.com/Chomosuke9/WazzapWatch), and lets WazzapClients on another computer
+  use the accounts of this one. See [the README](../README.md#use-it-from-another-computer).
 
 ## Ethically gray features
 
