@@ -2,6 +2,7 @@ package model
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -26,10 +27,12 @@ func TestReach(t *testing.T) {
 		{"mixed card", InteractiveDraft{Type: IxTypeCarousel, Cards: []IxCard{{Buttons: []IxButton{reply, link}}}}, false, [ixApps]IxShow{IxWeb: IxUnsure, IxMac: IxHidden}},
 		{"two codes", InteractiveDraft{Buttons: []IxButton{code, code}}, false, [ixApps]IxShow{IxAndroid: IxUnsure, IxBusiness: IxUnsure, IxIPhone: IxUnsure, IxMac: IxHidden}},
 		{"list", InteractiveDraft{Type: IxTypeList}, false, [ixApps]IxShow{}},
-		{"template", InteractiveDraft{Type: IxTypeTemplate}, false, [ixApps]IxShow{IxHidden, IxHidden, IxHidden, IxHidden, IxHidden}},
+		{"form", InteractiveDraft{Type: IxTypeForm}, false, [ixApps]IxShow{IxBusiness: IxUnsure, IxIPhone: IxUnsure, IxMac: IxUnsure}},
+		{"order", InteractiveDraft{Type: IxTypePayment}, false, [ixApps]IxShow{IxBusiness: IxUnsure, IxIPhone: IxUnsure, IxMac: IxUnsure}},
+		{"pay button", InteractiveDraft{Type: IxTypePayment, Payment: IxPayment{Kind: IxPayRequest}}, false,
+			[ixApps]IxShow{IxUnsure, IxDegraded, IxUnsure, IxUnsure, IxUnsure}},
 		{"single_select", InteractiveDraft{Buttons: []IxButton{{Kind: IxSingleSelect}}}, false,
 			[ixApps]IxShow{IxHidden, IxShows, IxUnsure, IxHidden, IxUnsure}},
-		{"ask location", InteractiveDraft{Type: IxTypeLocation}, true, [ixApps]IxShow{IxWeb: IxHidden, IxBusiness: IxUnsure, IxMac: IxUnsure}},
 		{"send_location", InteractiveDraft{Buttons: []IxButton{{Kind: IxSendLocation}, link}}, true,
 			[ixApps]IxShow{IxHidden, IxHidden, IxUnsure, IxHidden, IxUnsure}},
 		{"catalog", InteractiveDraft{Buttons: []IxButton{{Kind: IxNative, Flow: "cta_catalog"}}}, false,
@@ -43,6 +46,24 @@ func TestReach(t *testing.T) {
 		}
 		if !r.Full() && len(r.Notes) == 0 {
 			t.Errorf("%s: limited without saying why", tc.name)
+		}
+	}
+}
+
+// TestReachStatuses keeps an order update's reach to what an Android phone
+// showed of each status, sent about an order of its own.
+func TestReachStatuses(t *testing.T) {
+	hidden := []string{"confirmed", "out_for_delivery", "delayed", "failed", "refunded"}
+	paid := []string{"shipped", "delivered", "completed"}
+	for _, st := range IxStatuses {
+		d := InteractiveDraft{Type: IxTypePayment, Payment: IxPayment{Kind: IxPayUpdate, Status: st.Name}}
+		r := d.Reach(true)
+		if got, want := r.Apps[IxAndroid] == IxHidden, slices.Contains(hidden, st.Name); got != want {
+			t.Errorf("%s: hidden on Android is %v, was %v", st.Name, got, want)
+		}
+		marks := slices.ContainsFunc(r.Notes, func(n string) bool { return strings.Contains(n, "marks the order as paid") })
+		if want := slices.Contains(paid, st.Name); marks != want {
+			t.Errorf("%s: says it marks the order as paid: %v, want %v", st.Name, marks, want)
 		}
 	}
 }
@@ -87,8 +108,6 @@ func TestReachMatchesResults(t *testing.T) {
 		{"carousel of codes", cards(link, code), nil, false},
 		{"offer with a code", InteractiveDraft{Type: IxTypeOffer, Header: text, Offer: IxOffer{Code: "X"}, Buttons: []IxButton{link}}, nil, true},
 		{"offer with a link", InteractiveDraft{Type: IxTypeOffer, Offer: IxOffer{URL: link.URL}}, nil, true},
-		{"ask location", InteractiveDraft{Type: IxTypeLocation}, []IxApp{IxWeb}, false},
-		{"template", InteractiveDraft{Type: IxTypeTemplate}, all, false},
 	} {
 		group, private := tc.d.Reach(true).Apps, tc.d.Reach(false).Apps
 		for _, a := range all {

@@ -45,12 +45,10 @@ func TestInteractiveSends(t *testing.T) {
 			if ix.typ != typ {
 				t.Fatalf("%s: the builder makes a %s", typ.Label(), ix.typ.Label())
 			}
-			if typ != model.IxTypeLocation {
-				u.btn("ix:send").Click()
-				frame()
-				if !u.dialog.isOpen() {
-					t.Fatalf("%s: an empty one was sent", typ.Label())
-				}
+			u.btn("ix:send").Click()
+			frame()
+			if !u.dialog.isOpen() {
+				t.Fatalf("%s: an empty one was sent", typ.Label())
 			}
 			fill := func(bs []*ixButtonState, id string) {
 				bs[0].label.SetText("Yes")
@@ -60,6 +58,14 @@ func TestInteractiveSends(t *testing.T) {
 			fill(ix.buttons, "yes")
 			ix.offer.SetText("Sale")
 			ix.offerCode.SetText("HEMAT")
+			ix.ask.button.SetText("Open")
+			ix.ask.steps[0].label.SetText("Which one?")
+			for j, o := range ix.ask.steps[0].options {
+				o.title.SetText("Option " + itoa(j+1))
+			}
+			ix.pay.total.SetText("49.90")
+			ix.pay.currency.SetText("usd")
+			ix.pay.methods[0].url.SetText("https://example.com/pay")
 			ix.list.label.SetText("Menu")
 			ix.list.sections[0].rows[0].title.SetText("Rice")
 			ix.list.sections[0].rows[0].id.SetText("rice")
@@ -81,8 +87,10 @@ func TestInteractiveSends(t *testing.T) {
 			m := u.msgs[len(u.msgs)-1]
 			ok := m.Text == "Hello there" && (len(m.Buttons) > 0 || m.Offer != nil)
 			switch typ {
-			case model.IxTypeLocation:
-				ok = m.LocationRequest
+			case model.IxTypeForm:
+				ok = ok && m.Buttons[0].Label == "Open" && m.Buttons[0].Value == "form_message"
+			case model.IxTypePayment:
+				ok = ok && m.Payment != nil && m.Payment.Total == "$49.90"
 			case model.IxTypeOffer:
 				ok = ok && m.Offer.Code == "HEMAT"
 				u.btn("offer:" + m.ID).Click()
@@ -242,5 +250,68 @@ func TestInteractivePicked(t *testing.T) {
 	pick("ix:c:1:file", "c.jpg", func() { click("ix:c:1:del") })
 	if a.file != "" || b.file != "" || len(ix.cards) != 1 {
 		t.Fatalf("taken out: a has %q, b %q, %d cards", a.file, b.file, len(ix.cards))
+	}
+}
+
+// TestInteractiveParts clicks through what a form and a payment are made of:
+// steps, options and what they ask, items and ways to pay.
+func TestInteractiveParts(t *testing.T) {
+	u := New(mock.New())
+	u.Start(func() {})
+	u.SelectID("rina")
+	now := testNow()
+	var ops op.Ops
+	var r input.Router
+	frame := func() {
+		ops.Reset()
+		u.Layout(layout.Context{Ops: &ops, Now: now, Source: r.Source(), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1},
+			Constraints: layout.Exact(image.Pt(1300, 860))})
+		r.Frame(&ops)
+		now = now.Add(time.Second)
+	}
+	click := func(keys ...string) {
+		for _, k := range keys {
+			u.btn(k).Click()
+			frame()
+			frame()
+		}
+	}
+	frame()
+	u.openInteractive()
+	frame()
+	ix := &u.dialog.ix
+	click("ix:type:" + itoa(slices.Index(model.IxTypes, model.IxTypeForm)))
+	ix.ask.steps[0].label.SetText("Dish?")
+	ix.ask.steps[0].options[0].title.SetText("Noodles")
+	click("ix:addstep", "ix:f:1:k:2", "ix:f:1:addfield", "ix:f:1:l:1:need") // a step of texts
+	ix.ask.steps[1].label.SetText("Where to?")
+	ix.ask.steps[1].fields[1].label.SetText("Address")
+	click("ix:f:0:k:1", "ix:f:0:addopt", "ix:f:0:o:0:on", "ix:f:0:o:0:more", "ix:f:0:o:0:q:0:addopt") // pills, the first asking more
+	ix.ask.steps[0].options[0].follow[0].label.SetText("How hot?")
+	click("ix:f:0:own", "ix:f:1:up", "ix:f:0:l:0:del")
+	f := ix.draft().Form
+	if len(f.Steps) != 2 || f.Steps[0].Kind != model.IxStepText || len(f.Steps[0].Fields) != 1 || !f.Steps[0].Fields[0].Required || f.Steps[0].Fields[0].Label != "Address" {
+		t.Fatalf("the step of texts is %+v", f.Steps)
+	}
+	s := f.Steps[1]
+	if s.Kind != model.IxStepPills || len(s.Options) != 3 || !s.Options[0].Default || !s.Custom || len(s.Options[0].Follow) != 1 || s.Options[0].Follow[0].Label != "How hot?" || len(s.Options[0].Follow[0].Options) != 3 {
+		t.Fatalf("the pills are %+v", s)
+	}
+	click("ix:f:1:o:0:q:0:del", "ix:f:1:o:0:del", "ix:f:0:del")
+	if f = ix.draft().Form; len(f.Steps) != 1 || len(f.Steps[0].Options) != 2 {
+		t.Fatalf("after deleting: %+v", f.Steps)
+	}
+
+	click("ix:type:"+itoa(slices.Index(model.IxTypes, model.IxTypePayment)), "ix:additem", "ix:additem", "ix:it:0:del", "ix:addway", "ix:w:1:k:1", "ix:w:1:a:1", "ix:w:1:n:2")
+	p := ix.draft().Payment
+	if len(p.Methods) != 2 || p.Methods[1].Kind != model.IxMethodKinds[1] || p.Methods[1].Account != model.IxAccounts[1].Name || p.Methods[1].NumberKind != model.IxNumbers[2].Name {
+		t.Fatalf("the ways to pay are %+v", p.Methods)
+	}
+	if n := len(ix.pay.items); n != 1 {
+		t.Fatalf("%d items", n)
+	}
+	click("ix:w:0:del", "ix:pk:3", "ix:st:2")
+	if p = ix.draft().Payment; p.Kind != model.IxPayKinds[3] || p.Status != model.IxStatuses[2].Name {
+		t.Fatalf("the update is %+v", p)
 	}
 }

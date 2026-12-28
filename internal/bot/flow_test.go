@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -171,6 +172,44 @@ func TestFlowManyWait(t *testing.T) {
 	}
 }
 
+// TestFlowPressedQuoted: IDs are the same in every message, so a press goes
+// to the one it quotes, though a form that waits has it read.
+func TestFlowPressedQuoted(t *testing.T) {
+	form := Block{Kind: DoInteractive, Message: NewInteractive(&model.InteractiveDraft{Type: model.IxTypeForm, Body: "Form",
+		Form: model.IxForm{Button: "Open", Steps: []model.IxStep{{Label: "Dish", Options: []model.IxOption{{Title: "Rice"}}}}}})}
+	r := startFlow(t, wired("1>2 2>3 4>5 5>6 7>8", on("one"), Block{Kind: DoButtons, Text: "First?", Lines: []string{"Red"}}, send("red"),
+		on("two"), Block{Kind: DoButtons, Text: "Second?", Lines: []string{"Blue"}}, send("blue"), on("three"), form))
+	for _, s := range []string{"one", "two", "three"} {
+		r.says("rina", s)
+	}
+	if a, b := r.f.ix[0].Buttons[0].ID, r.f.ix[1].Buttons[0].ID; a != b {
+		t.Fatalf("the IDs are %q and %q", a, b)
+	}
+	r.pressed("rina", "22", "sentb", r.f.ix[0].Buttons[0].ID, "Red")
+	if got := r.texts(); got[len(got)-1] != "red" {
+		t.Errorf("it went on with %q", got)
+	}
+}
+
+// TestFlowDraftIDs: a button without an ID gets one that no {value} makes.
+func TestFlowDraftIDs(t *testing.T) {
+	b := Block{Kind: DoInteractive, Message: NewInteractive(&model.InteractiveDraft{Body: "Hi", Buttons: []model.IxButton{
+		{Kind: model.IxQuickReply, Label: "A"}, {Kind: model.IxQuickReply, Label: "B", ID: "{choice}"}}})}
+	d, _ := b.Draft(map[string]string{"choice": "wz1"})
+	if x, y := d.Buttons[0].ID, d.Buttons[1].ID; x == y || y != "wz1" {
+		t.Errorf("the IDs are %q and %q", x, y)
+	}
+	if got := Names("{Preço} {größe} \\{não}"); !slices.Equal(got, []string{"preço", "größe"}) {
+		t.Errorf("names %q", got)
+	}
+	code := Block{Kind: DoCode, Text: `vars['数量'] = 1; vars.né = 2; vars.total = 3`}
+	for n, want := range map[string]bool{"数量": true, "né": true, "total": true, "数": false, "tot": false, "n": false} {
+		if code.SetsVar(n) != want {
+			t.Errorf("sets %s: %v", n, !want)
+		}
+	}
+}
+
 func TestFlowInteractive(t *testing.T) {
 	d := &model.InteractiveDraft{Type: model.IxTypeButtons, Body: "Hi {first}", Buttons: []model.IxButton{
 		{Kind: model.IxQuickReply, Label: "Yes"}, {Kind: model.IxURL, Label: "Site", URL: "https://example.com/{text}"},
@@ -223,8 +262,8 @@ func TestFlowMessageTypes(t *testing.T) {
 		{model.InteractiveDraft{Type: model.IxTypeList, Body: "b", List: model.IxButton{Label: "Open", Sections: []model.ListSection{{Rows: []model.ListRow{{Title: "x"}, {Title: "y"}}}}}}, 3},
 		{model.InteractiveDraft{Type: model.IxTypeCarousel, Body: "b", Cards: []model.IxCard{card, card}}, 3},
 		{model.InteractiveDraft{Type: model.IxTypeOffer, Body: "b", Offer: model.IxOffer{Text: "o", Code: "c"}, Buttons: []model.IxButton{reply}}, 2},
-		{model.InteractiveDraft{Type: model.IxTypeLocation}, 2},
-		{model.InteractiveDraft{Type: model.IxTypeTemplate, Body: "b", Buttons: []model.IxButton{reply, link}}, 2},
+		{model.InteractiveDraft{Type: model.IxTypeForm, Body: "b", Form: model.IxForm{Button: "Open", Steps: []model.IxStep{{Label: "Which?", Options: []model.IxOption{{Title: "x"}}}}}}, 2},
+		{model.InteractiveDraft{Type: model.IxTypePayment, Body: "b", Payment: model.IxPayment{Currency: "USD", Total: "5", Methods: []model.IxMethod{{URL: "https://a.b"}}}}, 1},
 	} {
 		b := Block{ID: 2, Kind: DoInteractive, Message: NewInteractive(&c.d)}
 		if n := len(b.Paths()); n != c.paths || b.Missing() != "" {
@@ -241,6 +280,172 @@ func TestFlowMessageTypes(t *testing.T) {
 		if len(r.f.ix) != 1 || r.f.ix[0].Type != c.d.Type {
 			t.Errorf("%s: sent %+v", c.d.Type.Label(), r.f.ix)
 		}
+	}
+}
+
+// filled is the answer to a form, as WhatsApp brings it: phones wrap what was
+// answered, and some apps don't say which form it is.
+func (r *rig) filled(who, to, answers string, wrapped bool) {
+	r.t.Helper()
+	r.filledIn("rina", who, "22@lid", to, answers, wrapped)
+}
+
+func (r *rig) filledIn(chat, who, id, to, answers string, wrapped bool) {
+	r.t.Helper()
+	r.n++
+	if wrapped {
+		b, _ := json.Marshal(map[string]string{"response": answers})
+		answers = string(b)
+	}
+	p, _ := json.Marshal(answers)
+	m := &model.Message{ID: "form" + strconv.Itoa(r.n), ChatID: chat, Sender: who, SenderID: id, Text: "Sent", Time: time.Now()}
+	if to != "" {
+		m.Quote = &model.Quote{ID: to}
+	}
+	r.f.payloads = map[string]string{m.ID: `{"interactiveResponseMessage":{"body":{"text":"Sent"},"nativeFlowResponseMessage":{"name":"form_message","paramsJson":` + string(p) + `,"version":3}}}`}
+	r.gets(m)
+}
+
+// A flow waits for its form, keeps each answer under its name, and goes on
+// along Answered.
+func TestFlowForm(t *testing.T) {
+	form := model.IxForm{Button: "Order", Steps: []model.IxStep{
+		{Kind: model.IxStepPills, Label: "What would you like?", Options: []model.IxOption{{Title: "{dish}", Follow: []model.IxStep{{ID: "hot", Label: "How hot, {first}?",
+			Options: []model.IxOption{{Title: "Mild"}, {Title: "Very hot"}}}}}, {Title: "Rice"}}},
+		{Label: "Extras", Multiple: true, Custom: true, Options: []model.IxOption{{Title: "Egg"}, {Title: "Fried onion"}}},
+		{Kind: model.IxStepText, Label: "You", Fields: []model.IxField{{Label: "Name", Required: true}}}}}
+	ask := Block{Kind: DoInteractive, Unit: 2, Message: NewInteractive(&model.InteractiveDraft{Type: model.IxTypeForm, Body: "Hi", Form: form})}
+	if got := ask.Keeps(); !slices.Equal(got, []string{"what_would_you_like", "hot", "extras", "form_name"}) {
+		t.Fatalf("keeps %q", got)
+	}
+	r := startFlow(t, wired("1>2 2>3 3>4 3.1>5", on("go"), Block{Kind: DoSet, Save: "dish", Text: "Soup"}, ask,
+		send("{form_name}: {what_would_you_like}, {hot}, {extras}. {name}"), send("Nothing")))
+	r.says("rina", "go")
+	msg := "sent" + string(rune('a'+r.f.n))
+	if o := r.f.ix[0].Form.Steps[0].Options[0]; o.Title != "Soup" || r.f.ix[0].Form.Steps[0].ID != "what_would_you_like" {
+		t.Fatalf("sent %+v", r.f.ix[0].Form)
+	}
+	r.says("rina", "Answered") // what its way on is called is no answer
+	r.filled("Rina K", "another", `{"other":"x"}`, false)
+	r.want("Hi")
+	r.filled("Rina K", "", `{"what_would_you_like":"soup","hot":"very_hot","extras":["egg","fried_onion","more salt"],"form_name":"Rina"}`, false)
+	r.want("Hi", "Rina: Soup, Very hot, Egg, Fried onion, more salt. Rina K")
+	r.filled("Rina K", msg, `{"what_would_you_like":"rice","form_name":"R"}`, true)
+	r.want("Hi", "Rina: Soup, Very hot, Egg, Fried onion, more salt. Rina K", "R: Rice, , . Rina K")
+
+	// An answer by a name the flow has already would be lost.
+	form.Steps[2].Fields[0].ID = "name"
+	b := Block{Kind: DoInteractive, Message: NewInteractive(&model.InteractiveDraft{Type: model.IxTypeForm, Body: "Hi", Form: form})}
+	if s := b.Missing(); !strings.Contains(s, "can't be called name") {
+		t.Errorf("an answer called name: %q", s)
+	}
+}
+
+// A form in a group is answered to its sender, in private: the flow goes on
+// in the group, and never quotes the answers there.
+func TestFlowFormInGroup(t *testing.T) {
+	ask := Block{Kind: DoInteractive, Message: NewInteractive(&model.InteractiveDraft{Type: model.IxTypeForm, Body: "Hi",
+		Form: model.IxForm{Button: "Order", Steps: []model.IxStep{{Label: "Dish", Options: []model.IxOption{{Title: "Rice"}, {Title: "Soup"}}}}}})}
+	thanks, alone := send("{first}: {dish}"), send("Coming, {first}")
+	thanks.Quote, alone.Quote, alone.To = true, true, ToSender
+	r := startFlow(t, wired("1>2 2>3 3>4 4>5 5>6", on("go"), ask, thanks, Block{Kind: DoWait, Num: 60}, alone, Block{Kind: DoReact, Text: "👍"}))
+	r.f.lids = map[string]string{"22@lid": "rina"}
+	now := time.Now()
+	clock := func() time.Time { return now }
+	r.b.now = clock
+	for range 2 {
+		r.f.sent, r.f.to, r.f.liked = nil, nil, ""
+		r.says("g@g.us", "go")
+		to := "sent" + string(rune('a'+r.f.n))
+		r.says("rina", "Rice") // what's only written there answers nothing
+		r.filled("Rina K", "another", `{"other":"x"}`, false)
+		r.filled("Rina K", "", `{"dish":"rice","address":"home"}`, false) // another form's, which says none
+		r.want("Hi")
+		r.filled("Rina K", to, `{"dish":"soup"}`, true)
+		r.want("Hi", "Rina: Soup")
+		r.restart()
+		r.b.now = clock
+		now = now.Add(2 * time.Minute)
+		r.b.due()
+		r.want("Hi", "Rina: Soup", "Coming, Rina")
+		if want := []string{"g@g.us", "g@g.us", "rina"}; !slices.Equal(r.f.to, want) || r.f.liked != "rina" {
+			t.Fatalf("sent to %q, reacted in %q", r.f.to, r.f.liked)
+		}
+		if a, b := r.f.sent[1].Reply, r.f.sent[2].Reply; a != nil || b == nil || b.ChatID != "rina" {
+			t.Fatalf("quotes %+v in the group, %+v in private", a, b)
+		}
+	}
+}
+
+// Everyone in a group may fill in the same form: phones answer in private,
+// quoting it, and WhatsApp Web in the group, quoting nothing.
+func TestFlowFormShared(t *testing.T) {
+	ask := Block{Kind: DoInteractive, Message: NewInteractive(&model.InteractiveDraft{Type: model.IxTypeForm, Body: "Hi",
+		Form: model.IxForm{Button: "Order", Steps: []model.IxStep{{Label: "Dish", Options: []model.IxOption{{Title: "Fried rice"}, {Title: "Soup"}}}}}})}
+	r := startFlow(t, wired("1>2 2>3", on("go"), ask, send("{first}: {text}")))
+	sent := func() string { return "sent" + string(rune('a'+r.f.n)) }
+	r.says("g@g.us", "go")
+	first := sent()
+	r.filledIn("budi", "Budi", "1@lid", first, `{"dish":"soup"}`, false)
+	r.filledIn("g@g.us", "Sari", "2@lid", "", `{"dish":"fried_rice"}`, false)
+	r.filledIn("g@g.us", "Tono", "3@lid", "", `{"dish":"soup"}`, false)
+	r.filled("Rina K", first, `{"dish":"soup"}`, true)
+	// Not the form's: another message's, another form's, another group's, and
+	// one in private that doesn't say what it answers.
+	r.filledIn("g@g.us", "Sari", "2@lid", "else", `{"dish":"soup"}`, false)
+	r.filledIn("g@g.us", "Sari", "2@lid", "", `{"size":"m"}`, false)
+	r.filledIn("h@g.us", "Sari", "2@lid", "", `{"dish":"soup"}`, false)
+	r.filledIn("sari", "Sari", "2@lid", "", `{"dish":"soup"}`, false)
+	want := []string{"Hi", "Budi: *Dish*\nSoup", "Sari: *Dish*\nFried rice", "Tono: *Dish*\nSoup", "Rina: *Dish*\nSoup"}
+	r.want(want...)
+	if slices.ContainsFunc(r.f.to, func(c string) bool { return c != "g@g.us" }) {
+		t.Fatalf("sent to %q", r.f.to)
+	}
+}
+
+// TestFlowFormNotAsked: the answers to a group's form, in private, aren't
+// what an Ask and wait there takes, though it asked later.
+func TestFlowFormNotAsked(t *testing.T) {
+	form := Block{Kind: DoInteractive, Message: NewInteractive(&model.InteractiveDraft{Type: model.IxTypeForm, Body: "Hi",
+		Form: model.IxForm{Button: "Order", Steps: []model.IxStep{{Label: "Dish", Options: []model.IxOption{{Title: "Soup"}}}}}})}
+	r := startFlow(t, wired("1>2 2>3 4>5 5>6", on("go"), form, send("form {dish}"), on("ask"), Block{Kind: DoAsk, Text: "Name?", Save: "it"}, send("asked {it}")))
+	r.f.lids = map[string]string{"22@lid": "rina"}
+	r.says("g@g.us", "go")
+	to := "sent" + string(rune('a'+r.f.n))
+	r.says("rina", "ask")
+	r.filled("Rina K", to, `{"dish":"soup"}`, true)
+	r.says("rina", "Budi")
+	r.want("Hi", "Name?", "form Soup", "asked Budi")
+}
+
+// The names a form's answers don't take are those every flow has.
+func TestFormNames(t *testing.T) {
+	names := slices.Clone(eventNames)
+	for n := range (&Hit{}).Values(Sample{}) {
+		names = append(names, n)
+	}
+	for _, n := range names {
+		f := model.IxForm{Steps: []model.IxStep{{Label: n}}}
+		if f.Name(); f.Steps[0].ID != "form_"+n {
+			t.Errorf("%s is given to an answer: %s", n, f.Steps[0].ID)
+		}
+	}
+}
+
+// What {values} make of a payment is checked as it's sent, and said.
+func TestFlowPayment(t *testing.T) {
+	pay := Block{Kind: DoInteractive, Message: NewInteractive(&model.InteractiveDraft{Type: model.IxTypePayment, Body: "Pay",
+		Payment: model.IxPayment{Currency: "USD", Items: []model.IxItem{{Name: "Tea", Price: "{price}"}}, Methods: []model.IxMethod{{URL: "https://a.b"}}}})}
+	if s := pay.Missing(); s != "" {
+		t.Fatalf("missing %q", s)
+	}
+	d, _ := pay.Draft(map[string]string{"price": "2.50"})
+	if s, err := d.Payment.Sum(); err != nil || s.Total != 250 || !d.Ready() {
+		t.Errorf("%+v, %v", s, err)
+	}
+	d, _ = pay.Draft(map[string]string{"price": "free"})
+	if ps := d.Problems(); d.Ready() || ps[0].Text != "Write item 1's price as an amount, like 49.90." {
+		t.Errorf("%+v", ps)
 	}
 }
 

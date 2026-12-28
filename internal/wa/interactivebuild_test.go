@@ -1,6 +1,7 @@
 package wa
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -103,6 +104,12 @@ func TestBuildCarousel(t *testing.T) {
 	}
 }
 
+func testOrder() model.IxPayment {
+	return model.IxPayment{Ref: "ORDER-1042", Currency: "BRL",
+		Items:    []model.IxItem{{Name: "Blue mug", Price: "20", Count: "2"}, {Name: "Gift box", Price: "5"}},
+		Shipping: "10", Discount: "5.10", Methods: []model.IxMethod{{Kind: model.IxPayPixKey, Name: "Loja Azul", Key: "pix@example.com"}}}
+}
+
 // Every other type reads back as its preview, and in the shape Baileys
 // documents.
 func TestBuildInteractiveTypes(t *testing.T) {
@@ -112,9 +119,22 @@ func TestBuildInteractiveTypes(t *testing.T) {
 		"list": {Type: model.IxTypeList, Header: title, Body: "Pick", Footer: "f", List: list},
 		"offer": {Type: model.IxTypeOffer, Header: title, Body: "Sale", Offer: model.IxOffer{Text: "20% off", Code: "HEMAT", For: time.Hour},
 			Buttons: []model.IxButton{{Kind: model.IxURL, Label: "Shop", URL: "https://example.com"}}},
-		"template": {Type: model.IxTypeTemplate, Header: title, Body: "Hello", Buttons: []model.IxButton{
-			{Kind: model.IxQuickReply, Label: "Yes", ID: "y"}, {Kind: model.IxCall, Label: "Call", Phone: "+62812345678"}}},
-		"location": {Type: model.IxTypeLocation},
+		"form": {Type: model.IxTypeForm, Header: title, Body: "How was it?", Footer: "f", Form: model.IxForm{Button: "Tell us", Steps: []model.IxStep{
+			{Label: "Good?", Options: []model.IxOption{{Title: "Yes"}, {Title: "No"}}}}}},
+		"order": {Type: model.IxTypePayment, Header: title, Body: "Your order", Footer: "f", Payment: testOrder()},
+		"total": {Type: model.IxTypePayment, Body: "Pay", Payment: model.IxPayment{Ref: "A", Currency: "IDR", Total: "50.000",
+			Methods: []model.IxMethod{{Kind: model.IxPayAccount, Number: "123", Name: "Toko Rey", Bank: "BCA"}}}},
+		"request": {Type: model.IxTypePayment, Body: "Pay", Payment: model.IxPayment{Kind: model.IxPayRequest, Button: "Copy Pix code", Total: "49.90",
+			Methods: []model.IxMethod{{Kind: model.IxPayPixKey, Name: "Loja", Key: "pix@example.com"}}}},
+		"request with a link": {Type: model.IxTypePayment, Body: "Pay", Payment: model.IxPayment{Kind: model.IxPayRequest, Button: "Pay now",
+			Methods: []model.IxMethod{{URL: "https://example.com/pay"}}}},
+		"boleto": {Type: model.IxTypePayment, Body: "Pay", Payment: model.IxPayment{Kind: model.IxPayRequest, Button: "Copy", Total: "150",
+			Methods: []model.IxMethod{{Kind: model.IxPayBoleto, Code: "34191.79001"}}}},
+		"Pix key": {Type: model.IxTypePayment, Body: "Pay with Pix", Payment: model.IxPayment{Kind: model.IxPayPix,
+			Methods: []model.IxMethod{{Name: "Loja", Key: "+55 11 99999-9999"}}}},
+		"update": {Type: model.IxTypePayment, Body: "It's on its way", Payment: model.IxPayment{Kind: model.IxPayUpdate, Ref: "A", Status: "shipped", Paid: "captured"}},
+		"reminder": {Type: model.IxTypePayment, Body: "Due soon", Payment: model.IxPayment{Kind: model.IxPayReminder, Button: "Pay now",
+			URL: "https://example.com/pay", Title: "Invoice 1042", Total: "R$ 49,90", Due: "15/01/2027"}},
 		"flows": {Body: "x", Header: model.IxHeader{Kind: model.IxHeaderLocation, Title: "Monas", Lat: "-6.17", Lng: "106.8"},
 			Buttons: []model.IxButton{{Kind: model.IxSendLocation}, {Kind: model.IxNative, Flow: "cta_catalog", Params: `{"business_phone_number":"62812"}`}}},
 	} {
@@ -136,6 +156,9 @@ func TestBuildInteractiveTypes(t *testing.T) {
 		if (got.Offer == nil) != (want.Offer == nil) || got.Offer != nil && (!got.Offer.Ends.Equal(want.Offer.Ends) ||
 			got.Offer.Header != "Hi" || got.Offer.Text != want.Offer.Text || got.Offer.Code != want.Offer.Code) {
 			t.Errorf("%s: offer %+v, want %+v", name, got.Offer, want.Offer)
+		}
+		if !reflect.DeepEqual(got.Payment, want.Payment) {
+			t.Errorf("%s: card %+v, want %+v", name, got.Payment, want.Payment)
 		}
 		for i, b := range got.Buttons {
 			if w := want.Buttons[i]; b.Kind != w.Kind || b.Label != w.Label || b.Value != w.Value {

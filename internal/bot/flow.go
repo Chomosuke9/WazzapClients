@@ -218,7 +218,7 @@ func (m *Interactive) look() {
 	m.read = true
 	d := m.Draft.Clone()
 	m.answers = d.Answers()
-	if ps := d.Problems(); len(ps) > 0 && ps[0].Blocking {
+	if ps := d.FlowProblems(); len(ps) > 0 && ps[0].Blocking {
 		m.problem = strings.TrimSuffix(ps[0].Text, ".")
 	}
 }
@@ -313,6 +313,23 @@ func (b *Block) Saves() string {
 		return "turn"
 	}
 	return ""
+}
+
+// Keeps are all the variables b keeps something in: a form's answers have
+// one each.
+func (b *Block) Keeps() []string {
+	var out []string
+	if s := b.Saves(); s != "" {
+		out = append(out, s)
+	}
+	if b.Kind == DoInteractive {
+		for _, a := range b.Message.Answers() {
+			for _, q := range a.Form {
+				out = append(out, q.ID)
+			}
+		}
+	}
+	return out
 }
 
 // Missing is what b still needs, "" when nothing.
@@ -441,13 +458,15 @@ func (b *Block) Missing() string {
 	return ""
 }
 
-var varRe = regexp.MustCompile(`\{\w+\}`)
+// A {variable}'s letters are any language's: a form's answers go by their
+// questions' words.
+var varRe = regexp.MustCompile(`\{[\p{L}\p{M}\p{Nd}_]+\}`)
 
 // plainVars is an address with its {variables} as letters, which it's
 // checked with.
 func plainVars(s string) string { return varRe.ReplaceAllString(s, "x") }
 
-var nameRe = regexp.MustCompile(`\\?\{(\w+)\}`)
+var nameRe = regexp.MustCompile(`\\?\{([\p{L}\p{M}\p{Nd}_]+)\}`)
 
 // Names are the {values} a text asks for, in lower case.
 func Names(text string) []string {
@@ -472,7 +491,7 @@ func Known(name string) bool {
 
 // SetsVar reports whether a block's code looks like it sets a value.
 func (b *Block) SetsVar(name string) bool {
-	return b.Kind == DoCode && regexp.MustCompile(`(?i)\bvars(\.|\[["'`+"`"+`])`+regexp.QuoteMeta(name)+`\b`).MatchString(b.Text)
+	return b.Kind == DoCode && regexp.MustCompile(`(?i)\bvars(\.|\[["'`+"`"+`])`+regexp.QuoteMeta(name)+`(?:$|[^\p{L}\p{M}\p{Nd}_])`).MatchString(b.Text)
 }
 
 // Blanks empties the values b asks for that something in the flow gives, but
@@ -485,7 +504,7 @@ func (f *Flow) Blanks(b *Block, vars map[string]string) []string {
 			if _, ok := vars[n]; ok || n == b.Saves() {
 				continue
 			}
-			if slices.Contains(eventNames, n) || slices.ContainsFunc(f.Blocks, func(o Block) bool { return o.Saves() == n || o.SetsVar(n) }) {
+			if slices.Contains(eventNames, n) || slices.ContainsFunc(f.Blocks, func(o Block) bool { return slices.Contains(o.Keeps(), n) || o.SetsVar(n) }) {
 				vars[n] = ""
 				out = append(out, n)
 			}
@@ -791,7 +810,11 @@ func (b *Block) Draft(vars map[string]string) (*model.InteractiveDraft, []model.
 		}
 		return d, d.Answers()
 	}
-	d := b.Message.Draft.Map(fill)
+	c := b.Message.Draft.Clone()
+	if c.Type == model.IxTypeForm {
+		c.Form.Name() // its answers go by the names they have here, whatever {values} are in its questions
+	}
+	d := c.Map(fill)
 	return &d, d.Answers()
 }
 

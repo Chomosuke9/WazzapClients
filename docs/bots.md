@@ -101,10 +101,16 @@ sends the city asked for to wttr.in.
 ### Interactive messages in a flow
 
 An **Interactive message** block opens the [Interactive message builder](interactive-builder.md):
-buttons, lists, carousels, offers, location requests and templates, with its preview and which
-WhatsApp apps show them. Each quick reply, each row of a list and each location request gets a way
+buttons, lists, carousels, offers, forms and payments, with its preview and which
+WhatsApp apps show them. Each quick reply and each row of a list gets a way
 on of its own, and one more is for no answer. Links, codes and calls answer nothing, so a message
 that has only those goes on at once. Renaming or taking out a button leaves the other wires alone.
+
+A **form** asks up to three steps of questions in one message. The flow waits until it's sent back,
+and keeps each answer under a name of its own, which the builder shows beside the question: write
+`{address}` in a later block. `{text}` has all the answers at once. In a group, phones send the answers
+to you in private and WhatsApp Web to the group. The flow takes both, and goes on in the group: to answer someone alone, send to **Them, in private**. A **payment** can't be answered:
+WhatsApp doesn't say whether anyone paid, so the flow goes on at once.
 
 Buttons lead on for 24 hours, and each may be pressed again. In a group anyone may press them.
 
@@ -112,7 +118,7 @@ Buttons lead on for 24 hours, and each may be pressed again. In a group anyone m
 
 Besides a rule's variables, a flow's texts take what its blocks kept: `{answer}` of an Ask and wait,
 `{result}` of a page, whatever a Set a value names, `{button}` (what was pressed), `{emoji}` (a
-reaction), `{turn}` (of a Repeat), and `{lat}`, `{lng}`, `{place}` and `{map}` of a location sent.
+reaction), `{turn}` (of a Repeat), each answer to a form by its name, and `{lat}`, `{lng}`, `{place}` and `{map}` of a location sent.
 A Set a value can also **pick at random** from a list, one choice a line, or make a **random
 number**, like `1 to 100`. JavaScript has them all in `ctx.vars`, and may change them:
 

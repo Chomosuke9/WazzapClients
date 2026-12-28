@@ -320,6 +320,9 @@ func describe(m *waE2E.Message) content {
 		return content{text: first(e.GetTitle(), e.GetSingleSelectReply().GetSelectedRowID()), ctx: e.GetContextInfo()}
 	case m.GetInteractiveResponseMessage() != nil:
 		e := m.GetInteractiveResponseMessage()
+		if text, ok := formReply(e); ok {
+			return content{text: text, ctx: e.GetContextInfo()}
+		}
 		return content{text: e.GetBody().GetText(), ctx: e.GetContextInfo()}
 	case m.GetButtonsMessage() != nil:
 		return describeButtons(m.GetButtonsMessage())

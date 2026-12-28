@@ -20,6 +20,8 @@ type fake struct {
 	prefs map[string]string
 	evs   []model.Event
 	sent  []model.Draft
+	to    []string // the chats sent went to
+	liked string   // the chat of the last message reacted to
 	files []model.Attachment
 	did   []string
 	n     int
@@ -43,11 +45,13 @@ func (f *fake) Chats() []*model.Chat                                   { return 
 func (f *fake) ScriptCall(context.Context, string, []any) (any, error) { return nil, nil }
 func (f *fake) AltID(string) string                                    { return "" }
 func (f *fake) ChatID(id string) string                                { return cmp.Or(f.lids[id], id) }
-func (f *fake) React(m *model.Message, e string)                       { f.did = append(f.did, "react "+e) }
-func (f *fake) MarkRead(c []string)                                    { f.did = append(f.did, "read "+c[0]) }
-func (f *fake) ReportTyping(c string)                                  { f.did = append(f.did, "typing "+c) }
-func (f *fake) MessagesFrom(string, string, int) []*model.Message      { return nil }
-func (f *fake) WhenSent(_, _ string, done func(error))                 { done(nil) }
+func (f *fake) React(m *model.Message, e string) {
+	f.did, f.liked = append(f.did, "react "+e), m.ChatID
+}
+func (f *fake) MarkRead(c []string)                               { f.did = append(f.did, "read "+c[0]) }
+func (f *fake) ReportTyping(c string)                             { f.did = append(f.did, "typing "+c) }
+func (f *fake) MessagesFrom(string, string, int) []*model.Message { return nil }
+func (f *fake) WhenSent(_, _ string, done func(error))            { done(nil) }
 func (f *fake) MessagePayload(_, id string) (string, error) {
 	return cmp.Or(f.payloads[id], f.payload, "{}"), nil
 }
@@ -55,7 +59,7 @@ func (f *fake) Messages(chat string, _ int) []*model.Message {
 	return []*model.Message{{ID: "old", ChatID: chat}}
 }
 func (f *fake) Send(chat string, d model.Draft) *model.Message {
-	f.sent = append(f.sent, d)
+	f.sent, f.to = append(f.sent, d), append(f.to, chat)
 	f.n++
 	return &model.Message{ID: "sent" + string(rune('a'+f.n)), ChatID: chat, FromMe: true, Text: d.Text, Time: time.Now()}
 }

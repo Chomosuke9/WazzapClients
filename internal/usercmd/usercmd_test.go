@@ -509,6 +509,21 @@ func TestStop(t *testing.T) {
 	}
 }
 
+// A command's name may have a hyphen, as Discord's; an option's, which a
+// template has in braces, may not.
+func TestHyphen(t *testing.T) {
+	c, err := Load([]byte(`command({ name: "test-it", description: "d", text: "x" })`))
+	if err != nil || c.Cmd.Name != "test-it" {
+		t.Fatal(c, err)
+	}
+	for _, src := range []string{`command({ name: "-it", description: "d", text: "x" })`,
+		`command({ name: "x", description: "d", text: "x", options: [{ type: "text", name: "a-b" }] })`} {
+		if _, err := Load([]byte(src)); err == nil || !strings.Contains(err.Error(), "name") {
+			t.Errorf("%s: %v", src, err)
+		}
+	}
+}
+
 func TestLoadErrors(t *testing.T) {
 	was := loadTime
 	loadTime = time.Second

@@ -239,6 +239,10 @@ What `hypermeow.patch` does (marked `WazzapClients patch`):
   that a business hosted by Meta sent it. A list goes as `product_list`: the
   server doesn't deliver a `single_select` one. `messaging_test.go`,
   `business_test.go` and `business_carousel_test.go` expect that now.
+- `bizflow_patch.go`, `send.go`: a form's or a payment's `<biz>` node names the
+  flow of its first button (`form_message`, `payment_info`, `payment_reminder`,
+  and `order_details` for `review_and_pay`), without a version: Android drops
+  one that goes as `mixed`. `bizflow_patch_test.go` checks it.
 - `device_patch.go`, `send.go`, `retry.go`, `client.go`:
   `Client.PatchMessageForDevice` gives each device of a private chat a form of
   the message of its own, under one stanza, resends included. Phones and

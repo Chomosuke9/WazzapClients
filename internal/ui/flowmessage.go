@@ -2,6 +2,7 @@ package ui
 
 import (
 	"image"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -38,7 +39,7 @@ func (u *UI) flowMessageRows(gtx C, f *flowForm, b *flowBlock, add func(top, bot
 			}
 			add(0, 0, func(gtx C) D { return u.ixLink(gtx, key, t.Label()) })
 		}
-		note("It opens the Interactive message builder. Each button and each row of a list gets a way on of its own.")
+		note("It opens the Interactive message builder. Each button and each row of a list gets a way on of its own, and a form's answers are kept for the blocks after it.")
 		return
 	}
 	title("Message")
@@ -56,8 +57,21 @@ func (u *UI) flowMessageRows(gtx C, f *flowForm, b *flowBlock, add func(top, bot
 			})
 		})
 	})
-	if !b.forks() {
-		note("Nothing in it can be answered, so the flow goes on at once. Quick replies, lists and location requests can.")
+	switch t := b.msg.Draft.Type; {
+	case t == model.IxTypePayment:
+		note("The flow goes on at once: WhatsApp doesn't say whether anyone paid.")
+	case !b.forks():
+		note("Nothing in it can be answered, so the flow goes on at once. Quick replies, lists and forms can.")
+	case t == model.IxTypeForm:
+		var names []string
+		for _, k := range b.keeps() {
+			names = append(names, "{"+k+"}")
+		}
+		note("It waits for the form. The blocks after it have the answers as " + strings.Join(names, ", ") + ", and all of them as {text}.")
+		note("In a group, answers from phones come to you in private, and those from WhatsApp Web go to the group. The flow takes both, and goes on in the group: to answer someone alone, send to “Them, in private”.")
+	}
+	if !b.msg.Draft.Type.Offered() {
+		return
 	}
 	r, g := b.msg.Draft.Reach(false), b.msg.Draft.Reach(true)
 	ic, col, s := icTick, p.Green, "Shows in every WhatsApp app"
@@ -119,7 +133,7 @@ func (u *UI) flowWrite(f *flowForm, b *flowBlock, t model.IxType) {
 		ix.setType(t)
 	}
 	u.requestFocus(&ix.body)
-	if ix.typ == model.IxTypeLocation {
+	if !ix.typ.Offered() {
 		u.requestFocus(nil)
 	}
 	// The pictures' previews aren't kept.
@@ -169,7 +183,7 @@ func (u *UI) flowWritten(f *flowForm) {
 	}
 	// Only what its type sends is kept.
 	switch d.Type {
-	case model.IxTypeList, model.IxTypeLocation:
+	case model.IxTypeList, model.IxTypeForm, model.IxTypePayment:
 		d.Buttons = nil
 	}
 	if d.Type != model.IxTypeList {
@@ -228,9 +242,11 @@ func (f *flowForm) rewire(b *flowBlock, msg *bot.Interactive) {
 			}
 		}
 	}
-	match(func(a, n model.IxAnswer) bool { return a == n })
-	match(func(a, n model.IxAnswer) bool { return a.ID == n.ID && a.Row == n.Row && a.Place == n.Place }) // renamed
-	match(func(a, n model.IxAnswer) bool { return a.Label == n.Label })                                   // of another type now
+	match(func(a, n model.IxAnswer) bool { return reflect.DeepEqual(a, n) })
+	match(func(a, n model.IxAnswer) bool { // renamed
+		return a.ID == n.ID && a.Row == n.Row && a.Place == n.Place && (a.Form == nil) == (n.Form == nil)
+	})
+	match(func(a, n model.IxAnswer) bool { return a.Label == n.Label }) // of another type now
 	switch {
 	case len(was) > 0 && len(now) > 0:
 		to[len(was)] = len(now) // No answer

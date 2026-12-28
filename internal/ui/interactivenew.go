@@ -27,8 +27,8 @@ import (
 
 // The attach menu's Interactive message: a builder for the messages bots
 // and businesses send: buttons of any native flow, a list, a carousel, an
-// offer, a location request or a template (model.IxTypes). The form is on
-// the left and, on the right, the message as the chat's own bubble draws
+// offer, a form (ixform.go) or a payment (ixpay.go): model.IxTypes. What's
+// written is on the left and, on the right, the message as the chat's own bubble draws
 // it (model.InteractiveDraft.Preview), with what is still wrong under it.
 // Few of them show on every WhatsApp app: what doesn't says so where it's
 // chosen (ixLimits), and Who can see it sums the message up (ixReach).
@@ -54,7 +54,9 @@ type ixState struct {
 	// An offer's title, code and link, and how long it lasts (ixOfferFor).
 	offer, offerCode, offerURL widget.Editor
 	offerFor                   int
-	forMac                     bool // InteractiveDraft.CopyForMac
+	forMac                     bool       // InteractiveDraft.CopyForMac
+	ask                        ixAskState // a form's
+	pay                        ixPayState // a payment's
 }
 
 // ixOfferFor are how long an offer can last.
@@ -69,14 +71,6 @@ func ixHeaders(t model.IxType) []model.IxHeaderKind {
 		return model.IxHeaderKinds
 	}
 	return []model.IxHeaderKind{model.IxHeaderNone, model.IxHeaderText}
-}
-
-// ixKinds are the buttons a type of message can have.
-func ixKinds(t model.IxType) []model.IxButtonKind {
-	if t == model.IxTypeTemplate {
-		return []model.IxButtonKind{model.IxQuickReply, model.IxURL, model.IxCall}
-	}
-	return model.IxButtonKinds
 }
 
 // ixCardState is one of a carousel's cards.
@@ -184,6 +178,9 @@ func (u *UI) ixInit(ix *ixState) {
 	oneLine(&ix.title, &ix.subtitle, &ix.footer, &ix.lat, &ix.lng, &ix.offer, &ix.offerCode, &ix.offerURL)
 	ix.list = newIxButton(model.IxSingleSelect)
 	ix.buttons = []*ixButtonState{newIxButton(model.IxQuickReply)}
+	oneLine(&ix.ask.button)
+	ix.ask.steps = []*ixStepState{newIxStep(model.IxStepChoice)}
+	ix.pay.init()
 }
 
 // setType makes it another type of message.
@@ -191,13 +188,6 @@ func (ix *ixState) setType(t model.IxType) {
 	ix.typ = t
 	if t == model.IxTypeCarousel && len(ix.cards) == 0 {
 		ix.cards = []*ixCardState{newIxCard(), newIxCard()}
-	}
-	if kinds := ixKinds(t); t == model.IxTypeTemplate {
-		for _, b := range ix.buttons {
-			if !slices.Contains(kinds, b.kind) {
-				b.kind = kinds[0]
-			}
-		}
 	}
 }
 
@@ -245,6 +235,8 @@ func (ix *ixState) load(d *model.InteractiveDraft) {
 			ix.offerFor = i
 		}
 	}
+	ix.ask.load(&d.Form)
+	ix.pay.load(&d.Payment)
 	list := d.List
 	list.Kind = model.IxSingleSelect
 	ix.list, ix.buttons, ix.cards = button(list), buttons(d.Buttons), nil
@@ -274,6 +266,12 @@ func (ix *ixState) draft() *model.InteractiveDraft {
 		d.List = ixButtons([]*ixButtonState{ix.list})[0]
 	}
 	d.CopyForMac = ix.forMac && ixCopies(d)
+	switch ix.typ {
+	case model.IxTypeForm:
+		d.Form = ix.ask.draft()
+	case model.IxTypePayment:
+		d.Payment = ix.pay.draft()
+	}
 	if !slices.Contains(ixHeaders(ix.typ), ix.header) {
 		d.Header = model.IxHeader{}
 	}
@@ -447,15 +445,18 @@ func (u *UI) interactivePanel(gtx C) D {
 		ix.buttons = append(ix.buttons, newIxButton(model.IxQuickReply))
 		u.requestFocus(&ix.buttons[len(ix.buttons)-1].label)
 	}
-	u.ixButtonClicks(gtx, "ix:b:", &ix.buttons, ixKinds(ix.typ))
+	u.ixButtonClicks(gtx, "ix:b:", &ix.buttons, model.IxButtonKinds)
 	list := []*ixButtonState{ix.list}
 	u.ixButtonClicks(gtx, "ix:l:", &list, nil)
 	u.ixCardClicks(gtx, ix)
+	u.ixAskClicks(gtx, ix)
+	u.ixPayClicks(gtx, ix)
 	draft := ix.draft()
+	problems := draft.Problems()
 	if flow != nil {
 		draft.Answers() // gives those without an ID theirs
+		problems = draft.FlowProblems()
 	}
-	problems := draft.Problems()
 	ready := draft.Ready()
 	if u.btn("ix:send").Clicked(gtx) && open {
 		if flow != nil {
@@ -501,12 +502,32 @@ func (u *UI) interactivePanel(gtx C) D {
 			gtx.Constraints.Min.X = gtx.Constraints.Max.X
 			return layout.Inset{Top: 12, Bottom: 16, Left: 24, Right: 20}.Layout(gtx, func(gtx C) D {
 				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-					layout.Flexed(1, u.label(13, "Each quick reply, list row and location request gets a way on in the flow.", p.TextSecondary, labelOpts{maxLines: 2}).Layout),
+					layout.Flexed(1, u.label(13, ixFlowNote(draft), p.TextSecondary, labelOpts{maxLines: 2}).Layout),
 					layout.Rigid(layout.Spacer{Width: 16}.Layout),
 					layout.Rigid(func(gtx C) D { return u.dialogButton(gtx, "ix:send", dialogButton{label: "Done", primary: true}) }))
 			})
 		}),
 	)
+}
+
+// ixFlowNote says what a flow does with a message's answers.
+func ixFlowNote(d *model.InteractiveDraft) string {
+	switch d.Type {
+	case model.IxTypeForm:
+		return "The flow waits for the form, and keeps each answer under its name: {" + ixFirstAnswer(d) + "} in the blocks after it."
+	case model.IxTypePayment:
+		return "The flow goes on at once: WhatsApp doesn't say whether anyone paid."
+	}
+	return "Each quick reply, list row and location button gets a way on in the flow."
+}
+
+// ixFirstAnswer is what a form's first answer is called.
+func ixFirstAnswer(d *model.InteractiveDraft) string {
+	form := d.Clone().Form
+	if qs := form.Questions(); len(qs) > 0 {
+		return qs[0].ID
+	}
+	return "answer"
 }
 
 // ixVars are the variables a flow's message can have, which go into ed.
@@ -616,14 +637,30 @@ func (u *UI) ixFormRows(ix *ixState, d *model.InteractiveDraft, problems []model
 	for i, t := range model.IxTypes {
 		types[i] = t.Label()
 	}
-	rows := []layout.Widget{layout.Spacer{Height: 14}.Layout, pills("ix:type:", types, int(ix.typ)), limits(model.TypeReach(ix.typ))}
-	switch ix.typ {
-	case model.IxTypeCarousel:
+	rows := []layout.Widget{layout.Spacer{Height: 14}.Layout, pills("ix:type:", types, slices.Index(model.IxTypes[:], ix.typ))}
+	if ix.typ == model.IxTypePayment {
+		kinds := make([]string, len(model.IxPayKinds))
+		for i, k := range model.IxPayKinds {
+			kinds[i] = k.Label()
+		}
+		rows = append(rows, heading("Payment", ""), pills("ix:pk:", kinds, slices.Index(model.IxPayKinds, ix.pay.kind)), func(gtx C) D {
+			return layout.Inset{Left: 24, Right: 24, Top: 4}.Layout(gtx, u.label(13, ixPayAbout(ix.pay.kind), p.TextSecondary, labelOpts{maxLines: 2}).Layout)
+		})
+	} else {
+		reach := model.TypeReach(ix.typ)
+		if ix.typ == model.IxTypeForm {
+			reach = (&model.InteractiveDraft{Type: ix.typ}).Reach(u.ixGroup())
+		}
+		rows = append(rows, limits(reach))
+	}
+	switch {
+	case ix.typ == model.IxTypeCarousel:
 		return append(rows, u.ixCarouselRows(ix, problems, heading)...)
-	case model.IxTypeLocation:
+	case !ix.typ.Offered():
+		// A flow saved before may still have one.
 		return append(rows, func(gtx C) D {
 			return layout.Inset{Left: 24, Right: 24, Top: 14, Bottom: 16}.Layout(gtx,
-				u.label(14.5, "Asks the chat for a location, with a button to send it. WhatsApp words the message itself, so there is nothing to write.", p.TextSecondary, labelOpts{maxLines: 4}).Layout)
+				u.label(14.5, "Messages like this one aren't made any more. Choose another type: what it says stays.", p.TextSecondary, labelOpts{maxLines: 4}).Layout)
 		})
 	}
 	rows = append(rows, heading("Header", "optional"), func(gtx C) D {
@@ -674,7 +711,12 @@ func (u *UI) ixFormRows(ix *ixState, d *model.InteractiveDraft, problems []model
 		heading("Footer", "optional"),
 		field(&ix.footer, "Small grey text under the message"),
 	)
-	if ix.typ == model.IxTypeList {
+	switch ix.typ {
+	case model.IxTypeForm:
+		return append(rows, u.ixAskRows(ix, d, problems, heading)...)
+	case model.IxTypePayment:
+		return append(rows, u.ixPayRows(ix, problems, heading)...)
+	case model.IxTypeList:
 		return append(rows, heading("List", ""), func(gtx C) D {
 			return u.ixButtonCard(gtx, d, []*ixButtonState{ix.list}, 0, "ix:l:", nil, "button:", problems)
 		}, layout.Spacer{Height: 16}.Layout)
@@ -705,7 +747,7 @@ func (u *UI) ixFormRows(ix *ixState, d *model.InteractiveDraft, problems []model
 	rows = append(rows, heading("Buttons", aside+itoa(len(ix.buttons))+" / "+itoa(model.IxMaxButtons)))
 	for i := range ix.buttons {
 		rows = append(rows, func(gtx C) D {
-			return u.ixButtonCard(gtx, d, ix.buttons, i, "ix:b:", ixKinds(ix.typ), "button:", problems)
+			return u.ixButtonCard(gtx, d, ix.buttons, i, "ix:b:", model.IxButtonKinds, "button:", problems)
 		})
 	}
 	if len(ix.buttons) < model.IxMaxButtons {
@@ -758,13 +800,7 @@ func (u *UI) ixButtonCard(gtx C, d *model.InteractiveDraft, buttons []*ixButtonS
 				layout.Rigid(u.label(13, itoa(i+1), p.TextSecondary, labelOpts{weight: font.Medium}).Layout),
 				layout.Rigid(layout.Spacer{Width: 10}.Layout),
 				layout.Flexed(1, func(gtx C) D { return u.ixPills(gtx, key+"k:", labels, on) }),
-				layout.Rigid(func(gtx C) D {
-					// The chevron turned over points up.
-					sz := gtx.Dp(30)
-					c := f32.Pt(float32(sz)/2, float32(sz)/2)
-					defer op.Affine(f32.Affine2D{}.Rotate(c, math.Pi)).Push(gtx.Ops).Pop()
-					return u.iconButton(gtx, u.btn(key+"up"), icChevron, 30, 20, p.TextSecondary)
-				}),
+				layout.Rigid(func(gtx C) D { return u.ixUp(gtx, key+"up") }),
 				layout.Rigid(func(gtx C) D {
 					return u.iconButton(gtx, u.btn(key+"down"), icChevron, 30, 20, p.TextSecondary)
 				}),
@@ -856,30 +892,10 @@ func (u *UI) ixButtonCard(gtx C, d *model.InteractiveDraft, buttons []*ixButtonS
 		if pr.Field != field+itoa(i) {
 			continue
 		}
-		col := p.Danger
-		if !pr.Blocking {
-			col = p.TextSecondary
-		}
-		parts = append(parts, func(gtx C) D {
-			return layout.Inset{Top: 4}.Layout(gtx, u.label(13, pr.Text, col, labelOpts{maxLines: 2}).Layout)
-		})
+		parts = append(parts, u.ixProblem(pr))
 		break
 	}
-	return layout.Inset{Left: 16, Right: 16, Top: 6, Bottom: 6}.Layout(gtx, func(gtx C) D {
-		gtx.Constraints.Min.X = gtx.Constraints.Max.X
-		m := op.Record(gtx.Ops)
-		dims := layout.UniformInset(12).Layout(gtx, func(gtx C) D {
-			children := make([]layout.FlexChild, len(parts))
-			for j, w := range parts {
-				children[j] = layout.Rigid(w)
-			}
-			return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
-		})
-		call := m.Stop()
-		fillRRect(gtx, image.Rectangle{Max: dims.Size}, gtx.Dp(10), mix(p.Dialog, p.Hover, 0.55))
-		call.Add(gtx.Ops)
-		return dims
-	})
+	return u.ixCard(gtx, parts)
 }
 
 // ixPills are choices, labels[on] picked, as many to a row as fit; a click
@@ -1033,6 +1049,9 @@ func (u *UI) ixPreview(gtx C, ix *ixState, d *model.InteractiveDraft, problems [
 	// Who can see it stays in sight at the bottom, the preview scrolling
 	// over it.
 	who := d.Reach(u.ixGroup())
+	if d.Type == model.IxTypeForm {
+		who.Notes = nil // they're under the types, and the form wants the room
+	}
 	var notes []string // why, scrolling with the preview when there's no room
 	reach := record(gtx, func(gtx C) D { return u.ixReach(gtx, who) })
 	if reach.size.Y > size.Y*3/5 {
@@ -1066,7 +1085,7 @@ func (u *UI) ixPreviewBody(gtx C, ix *ixState, c *model.Chat, d *model.Interacti
 	m.ChatID = c.ID
 	m.Time = u.now()
 	m.Receipt = model.Read
-	if trimSpace(d.Body) == "" && !m.LocationRequest && m.Media == model.MediaNone && !strings.Contains(m.Text, "*") {
+	if trimSpace(d.Body) == "" && m.Media == model.MediaNone && !strings.Contains(m.Text, "*") {
 		m.Text = "Your message's text shows here."
 	}
 	pad := gtx.Dp(20)
@@ -1084,6 +1103,21 @@ func (u *UI) ixPreviewBody(gtx C, ix *ixState, c *model.Chat, d *model.Interacti
 	y += bub.size.Y + gtx.Dp(16)
 	if len(cards) > 0 {
 		y = u.carouselRow(gtx, "ix:", &ix.at, c, cards, gtx.Dp(20), y, w, false) + gtx.Dp(16)
+	}
+	if d.Type == model.IxTypeForm {
+		// The form as its button opens it, which can be clicked through.
+		f := &ix.ask.fill
+		f.set(&d.Form)
+		sheet := record(gtx, func(gtx C) D {
+			gtx.Constraints.Max.X = min(w-2*pad, gtx.Dp(360))
+			sz, sent, closed := u.formSheet(gtx, "ix:form:", f)
+			if sent || closed {
+				f.step = 0
+			}
+			return sz
+		})
+		sheet.at(gtx, (w-sheet.size.X)/2, y)
+		y += sheet.size.Y + gtx.Dp(16)
 	}
 	var listRows []model.ListRow
 	for _, b := range m.Buttons {
@@ -1210,12 +1244,39 @@ func (u *UI) ixDemoType(name string) {
 		ix.offer.SetText("Diskon 20%")
 		ix.offerCode.SetText("HEMAT20")
 		ix.offerFor = 2
-	case "interactivelocation":
-		ix.typ = model.IxTypeLocation
-	case "interactivetemplate":
-		ix.typ = model.IxTypeTemplate
-		ix.buttons[0].label.SetText("Pesan")
-		ix.buttons[0].id.SetText("order")
+	case "interactiveform", "interactivesteps":
+		if name == "interactivesteps" {
+			ix.form.Position = layout.Position{First: 9, BeforeEnd: true}
+		}
+		ix.typ = model.IxTypeForm
+		ix.body.SetText("Mau pesan apa hari ini? Isi formulirnya ya 🍜")
+		ix.ask.load(&model.IxForm{Button: "Pesan sekarang", Steps: []model.IxStep{
+			{Kind: model.IxStepPills, Label: "Mau makan apa?", Options: []model.IxOption{
+				{Title: "Nasi goreng", Default: true, Follow: []model.IxStep{{Label: "Seberapa pedas?", Options: []model.IxOption{{Title: "Tidak pedas"}, {Title: "Sedang", Default: true}, {Title: "Pedas"}}}}},
+				{Title: "Mi ayam"}, {Title: "Soto"}}},
+			{Label: "Tambahan", Multiple: true, Custom: true, Options: []model.IxOption{{Title: "Kerupuk"}, {Title: "Telur"}}},
+			{Kind: model.IxStepText, Label: "Data kamu", Button: "Kirim pesanan", Fields: []model.IxField{{Label: "Nama", Required: true}, {Label: "Alamat", Required: true}}},
+		}})
+	case "interactivepayment", "interactiveways", "interactivepix", "interactiverequest", "interactiveupdate", "interactivereminder":
+		ix.typ = model.IxTypePayment
+		ix.body.SetText("Terima kasih sudah pesan! Ini rinciannya.")
+		switch name {
+		case "interactivepayment", "interactiveways":
+			if name == "interactiveways" {
+				ix.form.Position = layout.Position{First: 12, BeforeEnd: true}
+			}
+			ix.pay.load(&model.IxPayment{Ref: "REY-1042", Currency: "IDR", Items: []model.IxItem{{Name: "Nasi goreng", Price: "25.000", Count: "2"}, {Name: "Es teh", Price: "5.000"}},
+				Shipping: "10.000", Methods: []model.IxMethod{{Kind: model.IxPayAccount, Bank: "BCA", Name: "Toko Rey", Number: "0123456789", Account: "bank_account", NumberKind: "account_number"},
+					{URL: "https://example.com/pay/1042"}}})
+		case "interactivepix":
+			ix.pay.load(&model.IxPayment{Kind: model.IxPayPix, Methods: []model.IxMethod{{Kind: model.IxPayPixKey, Name: "Loja Azul", Key: "pix@example.com"}}})
+		case "interactiverequest":
+			ix.pay.load(&model.IxPayment{Kind: model.IxPayRequest, Button: "Bayar sekarang", Total: "65.000", Currency: "IDR", Methods: []model.IxMethod{{URL: "https://example.com/pay/1042"}}})
+		case "interactiveupdate":
+			ix.pay.load(&model.IxPayment{Kind: model.IxPayUpdate, Ref: "REY-1042", Status: "out_for_delivery", Paid: "captured"})
+		default:
+			ix.pay.load(&model.IxPayment{Kind: model.IxPayReminder, Button: "Bayar", URL: "https://example.com/pay/1042", Title: "Pesanan 1042", Total: "Rp 65.000", Due: "15 Januari"})
+		}
 	case "interactiveflow":
 		b := newIxButton(model.IxNative)
 		b.flow.SetText("cta_catalog")

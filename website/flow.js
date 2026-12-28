@@ -43,9 +43,13 @@ const Flow = (() => {
   const button = { Kind: 'int', Label: 'str', ID: 'str', URL: 'str', Code: 'str', Phone: 'str', Flow: 'str', Params: 'str',
     Sections: [{ Title: 'str', Rows: [{ ID: 'str', Title: 'str', Description: 'str' }] }] }
   const header = { Kind: 'int', Title: 'str', Subtitle: 'str', File: 'str', Thumb: 'str', Lat: 'str', Lng: 'str' }
+  const step = { Kind: 'int', ID: 'str', Label: 'str', Options: [{ Title: 'str', Default: 'bool' }], Multiple: 'bool', Custom: 'bool', Fields: [{ ID: 'str', Label: 'str', Required: 'bool', Default: 'str' }], Button: 'str' }
+  step.Options[0].Follow = [step] // what a pill asks once it's chosen
   const message = { Type: 'int', Header: header, Body: 'str', Footer: 'str', Buttons: [button],
     Cards: [{ Header: header, Body: 'str', Footer: 'str', Buttons: [button] }], List: button,
-    Offer: { Text: 'str', Code: 'str', URL: 'str', For: 'int' }, CopyForMac: 'bool' }
+    Offer: { Text: 'str', Code: 'str', URL: 'str', For: 'int' }, Form: { Button: 'str', Steps: [step] },
+    Payment: { Kind: 'int', Button: 'str', Ref: 'str', Currency: 'str', Items: [{ Name: 'str', Price: 'str', Count: 'str' }], Tax: 'str', Shipping: 'str', Discount: 'str', Total: 'str',
+      Methods: [{ Kind: 'int', URL: 'str', Code: 'str', Key: 'str', Name: 'str', Account: 'str', Number: 'str', NumberKind: 'str', Bank: 'str' }], Status: 'str', Paid: 'str', Title: 'str', Due: 'str', URL: 'str' }, CopyForMac: 'bool' }
   const block = { id: 'int', kind: 'str', x: 'int', y: 'int', text: 'str', lines: ['str'], match: 'str', where: 'str', chats: ['str'], from: 'str',
     forMe: 'bool', cooldown: 'int', admin: 'bool', what: 'str', save: 'str', part: 'str', path: 'str', clock: 'str', until: 'str', every: 'int',
     day: 'int', days: 'int', chat: 'str', num: 'int', unit: 'int', quote: 'bool', multi: 'bool', to: 'int', how: 'int', keep: 'int', want: 'int',
@@ -187,6 +191,9 @@ const Flow = (() => {
     return ['ask', 'web', 'set', 'code'].includes(b.kind) ? b.save.replace(/^[{} \t\n]+|[{} \t\n]+$/g, '').toLowerCase().replaceAll(' ', '_') : ''
   }
 
+  // All a block keeps something in: a form's answers have a value each.
+  const keeps = (b) => [...saves(b) ? [saves(b)] : [], ...b.kind === 'interactive' ? answers(b.message).flatMap((a) => (a.form || []).map((q) => q.id)) : []]
+
   // A pattern of Go's as JavaScript's, or null for one Go doesn't take.
   const pattern = (s) => {
     if (/\(\?<?[=!]|(?<!\\)(\\\\)*\\[1-9k]/.test(s)) return null
@@ -200,7 +207,7 @@ const Flow = (() => {
     return h >= 0 && h < 24 && min >= 0 && min < 60 ? h * 60 + min : null
   }
   // An address is checked with letters where its {values} go.
-  const plainVars = (s) => s.replace(/\{\w+\}/g, 'x')
+  const plainVars = (s) => s.replace(/\{[\p{L}\p{M}\p{Nd}_]+\}/gu, 'x')
   // The host of a web address, "" for one that isn't. any takes ftp:// too.
   const hostOf = (s, any) => {
     s = trim(s)
@@ -263,12 +270,12 @@ const Flow = (() => {
   const next = (f, id, port) => { const l = link(f, id, port); return l && blockOf(f, l.to) }
 
   // Values.
-  const names = (text) => [...new Set([...text.matchAll(/\\?\{(\w+)\}/g)].filter((m) => m[0][0] !== '\\').map((m) => m[1].toLowerCase()))]
+  const names = (text) => [...new Set([...text.matchAll(/\\?\{([\p{L}\p{M}\p{Nd}_]+)\}/gu)].filter((m) => m[0][0] !== '\\').map((m) => m[1].toLowerCase()))]
   const always = ['name', 'first', 'chat', 'me', 'quote', 'greeting', 'date', 'time', 'day', 'text', 'args', 'match', 'sender', 'mention', ...Array.from({ length: 9 }, (_, i) => `arg${i + 1}`)]
   const sometimes = ['button', 'button_id', 'emoji', 'turn', 'lat', 'lng', 'place', 'map']
-  const setsVar = (b, name) => b.kind === 'code' && new RegExp(`\\bvars(\\.|\\[["'\`])${name}\\b`, 'i').test(b.text)
+  const setsVar = (b, name) => b.kind === 'code' && new RegExp(`\\bvars(\\.|\\[["'\`])${name}(?![\\p{L}\\p{M}\\p{Nd}_])`, 'iu').test(b.text)
   // map is a message with f done to each of its texts.
-  const mapTexts = (v, f, key = '') => typeof v === 'string' ? key === 'file' ? v : f(v)
+  const mapTexts = (v, f, key = '') => typeof v === 'string' ? ['file', 'status', 'paid', 'account', 'numberkind'].includes(key) ? v : f(v)
     : Array.isArray(v) ? v.map((x) => mapTexts(x, f)) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, mapTexts(x, f, k)])) : v
   const texts = (b) => {
     const out = [...b.kind === 'code' ? [] : [b.text], b.body, b.else, ...b.lines]
@@ -290,7 +297,7 @@ const Flow = (() => {
     const out = []
     for (const n of texts(b).flatMap(names)) {
       if (Object.hasOwn(vars, n) || n === saves(b)) continue
-      if (sometimes.includes(n) || f.blocks.some((o) => saves(o) === n || setsVar(o, n))) { vars[n] = ''; out.push(n) }
+      if (sometimes.includes(n) || f.blocks.some((o) => keeps(o).includes(n) || setsVar(o, n))) { vars[n] = ''; out.push(n) }
     }
     return out
   }
@@ -415,7 +422,9 @@ const Flow = (() => {
   const draft = (b, vars) => {
     const fill = (s) => expand(s, vars)
     if (b.kind !== 'buttons') {
-      const d = mapTexts(b.message, fill)
+      const c = structuredClone(b.message)
+      if (I.types[c.type] === 'Form') I.nameForm(c.form) // its answers go by the names they have here
+      const d = mapTexts(c, fill)
       return { d, ways: I.answers(d) }
     }
     const d = decode(message, null)
@@ -577,7 +586,7 @@ const Flow = (() => {
       if (b.kind === 'random' && b.num > 6) say('note', b.id, 'The editor makes at most 6 ways.')
       const past = before(f, b.id)
       const have = f.blocks.filter((o) => past.has(o.id) || !past.size && !starts(b))
-      const gives = (o, n) => saves(o) === n || setsVar(o, n) || o.kind === 'set' && o.keep && saves(o) === n
+      const gives = (o, n) => keeps(o).includes(n) || setsVar(o, n) || o.kind === 'set' && o.keep && saves(o) === n
       // \u{fe0f} is a character, and {2} in a pattern a number of times.
       const inText = (s) => names(s.replace(/\\[upPx]\{\w+\}/g, '').replace(b.match === 'regex' ? /\{\d+\}/g : /$^/, ''))
       const asks = [...new Set([...texts(b).flatMap(inText), ...['if', 'choose'].includes(b.kind) && b.what ? [b.what] : []])]
@@ -587,7 +596,7 @@ const Flow = (() => {
         if (f.blocks.some((o) => gives(o, n) && o.kind === 'set' && o.keep)) continue
         if (f.blocks.some((o) => gives(o, n))) say('warn', b.id, `No block before it gives {${n}}, so it's empty here.`)
         else if (n === b.what && n !== n.toLowerCase()) say('warn', b.id, `Values are in lowercase: write "${n.toLowerCase()}".`)
-        else say('warn', b.id, n === b.what && /[{}]/.test(n) ? '“what” is a name without braces.' : `Nothing gives {${n}}${near(n, [...always.slice(0, 14), ...f.blocks.map(saves).filter(Boolean)]) ? `. Did you mean {${near(n, [...always.slice(0, 14), ...f.blocks.map(saves).filter(Boolean)])}}?` : `: ${n === b.what ? "it's always empty." : 'it is sent as it is.'}`}`)
+        else say('warn', b.id, n === b.what && /[{}]/.test(n) ? '“what” is a name without braces.' : `Nothing gives {${n}}${near(n, [...always.slice(0, 14), ...f.blocks.flatMap(keeps)]) ? `. Did you mean {${near(n, [...always.slice(0, 14), ...f.blocks.flatMap(keeps)])}}?` : `: ${n === b.what ? "it's always empty." : 'it is sent as it is.'}`}`)
       }
       const open = forks(b) && live.has(b.id) ? paths(b).filter((_, i) => !link(f, b.id, i)) : []
       if (open.length) say('note', b.id, `The flow ends at ${list(open.map((p) => `“${p}”`))}.`)
@@ -613,7 +622,7 @@ const Flow = (() => {
   // The name of the file a flow goes in.
   const fileName = (name) => ((name.toLowerCase().match(/[a-z0-9]+/g) || []).join('-').slice(0, 60).replace(/^-+|-+$/g, '') || 'flow') + '.flow.json'
 
-  return { kinds, size, patience, manage, read, paths, forks, starts, words, saves, missing, later, link, blockOf, next, names, expand, blanks, values, matches, fits, decide, accepts, wrong, draft,
+  return { kinds, size, patience, manage, read, paths, forks, starts, words, saves, keeps, missing, later, link, blockOf, next, names, expand, blanks, values, matches, fits, decide, accepts, wrong, draft,
     nameOf, about, height, pathsTop, outY, stacked, tidy, review, powers, fileName, list }
 })()
 if (typeof module !== 'undefined') module.exports = Flow

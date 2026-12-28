@@ -47,6 +47,7 @@ A block that still needs something has a mark. With no block selected, the right
 | Greet who joins a group | **Someone joins** |
 | Let people choose | **Send buttons**, for a few choices. **Interactive message**, for lists, cards and more |
 | Ask something and use the answer | **Ask and wait**: name the answer, then write `{its_name}` in a later block |
+| Ask several things at once | **Interactive message**, a **Form**: each answer has a name, shown beside its question |
 | Take only a number, or an email | **Ask and wait** too: it asks again when the answer doesn't fit |
 | Do one thing or another | **If / Otherwise**, or **Choose a way** when there are more than two |
 | Answer otherwise at night | **Check the time** |

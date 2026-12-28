@@ -831,8 +831,10 @@ Gotchas already found in the pinned version (v0.10.x):
   kept out of screenshots there (`BlockCapture`), so that setting stays Windows'.
 - The attach menu's Interactive message (an extra feature, off until turned on:
   `prefInteractive`) sends every kind Baileys documents
-  (https://baileys.wiki/messaging/interactive-messages): native flow buttons, a list, a
-  carousel, an offer, a location request, a template. WhatsApp's apps each show other ones,
+  (https://baileys.wiki/messaging/interactive-messages, `/forms` and `/payment-buttons`):
+  native flow buttons, a list, a carousel, an offer, a form, a payment. (Types 4 and 5, a
+  location request and a template, aren't made any more: a flow saved with one says so.)
+  WhatsApp's apps each show other ones,
   and say nothing about those they don't, so `InteractiveDraft.Reach`
   (`internal/model/interactivereach.go`) holds that page's table and the builder shows it:
   a new kind needs its entry. WhatsApp Web refuses a message that mixes quick replies with
@@ -846,6 +848,18 @@ Gotchas already found in the pinned version (v0.10.x):
   row (`carousel.go`) has WhatsApp Web's sizes: every picture is cropped to one height and every
   card is as tall as the tallest (`recordBubble` lays out once and draws at any height). What the
   viewer does to a card goes to its message (`actedOn`): a card's ID isn't one WhatsApp knows. How it's built: `docs/interactive-builder.md`.
+- A form (`IxForm`, `internal/model/interactiveform.go`) is a `form_message` button, its
+  steps written as components in the message's `messageParamsJson` (`internal/wa/interactiveform.go`).
+  Its answers come back as one `nativeFlowResponseMessage` whose JSON WhatsApp Web sends as
+  it is, and phones as it is or inside a `response`. In a group a phone sends them to the
+  form's sender in private, quoting the group's message, and WhatsApp Web to the group,
+  quoting nothing (`Backend.answered`, `internal/bot/flowrun.go`; `formBody`). Each goes by a
+  name made from its question (`form_<name>` where a flow has that value already), and a
+  flow keeps it as `{name}` (`Block.Keeps`). A payment (`IxPayment`, `interactivepay.go`)
+  is an order, a button that opens or copies something, a Pix key, an order's update or a
+  reminder; hypermeow's patch names its flow in the `<biz>` node. The server may refuse one
+  from an account without payments (error 473), and nothing says whether anyone paid, so a
+  flow goes straight on. Amounts are read by `ParseAmount`, in hundredths.
 - The server refuses native flow button answers (`InteractiveResponseMessage`) in groups
   with error 479. `PressButton` falls back to the older answer (`TemplateButtonReplyMessage`
   or `ListResponseMessage`), which still carries the button's or row's ID that bots read,
@@ -1074,7 +1088,9 @@ internal/ui/       Gio UI: login/QR, nav rail, pages (chats, status, channels, c
                    menu (Camera through internal/camera, New sticker as /sticker), file tray (its photo
                    quality, Standard, HD or Raw, is the one picked last: `prefPhotoQuality`) and poll
                    dialog in attach.go, its Create event dialog in eventnew.go, and its Interactive message builder (each
-                   type's form, the preview, and which WhatsApp apps show it) in interactivenew.go; slash commands (their
+                   type's form, the preview, and which WhatsApp apps show it) in interactivenew.go, with a form's
+                   questions and the form as it opens on a phone (`formSheet`, the flow editor's Try it's too) in ixform.go,
+                   and a payment's rows in ixpay.go, its card in the bubble in paycard.go; slash commands (their
                    picker over the composer and the notes only you see) in slash.go; emoji
                    shortcodes (":mo" offers matching emojis over the composer, a typed
                    ":moai:" becomes 🗿, Discord style) in shortcode.go; scheduled
@@ -1642,7 +1658,7 @@ go run ./cmd/screenshot -compare shot.webp -crop 0,0,2000,1250 -scale 1.22 -view
 # A crop of the right edge of a 2560x1600 window, with the info panel scrolled:
 go run ./cmd/screenshot -compare info.png -crop 0,0,795,1597 -win 2560,1600 -right \
     -scale 1.5616 -view info -infoscroll 7 -infooffset 40
-# Render one overlay with demo data (menu, albummenu (-ochat family), accounts, loginaccounts, acctmode (an account's background modes, over the switcher: -at 1170,455), slash, slashkick, slashcalc, slashrun, scheduled (scheduled messages' notes and the AFK bar), schedpanel (the Scheduled messages panel), formatting (the composer drawing formatting), catchup (missed messages being counted), syncbar (the history sync's banner), syncing, syncwaiting, syncdone and syncstopped (its dialog), sendmenu (the send button's menu: -at 1858,1078 with -ochat work), schedule (Schedule message), interactive and interactivedemo, interactivelist, interactiveoffer, interactiveflow, interactivelocation, interactivetemplate, interactivecarousel (the Interactive message builder, for each type), bots, botnew, botrule, botsteps and botcode (the Bot builder: its page, a new rule, a rule, its steps, a script), flow, flowempty, flowtodo, flowtry, flowimport (what importing a zip asks), flowmany, flowmenu, flowmessage, flowbuilder and flow-<kind> (the flow editor: its example, an empty canvas, blocks that need something, its chat, 100 blocks, the menu of blocks, an Interactive message block, its message in the builder, and the form of a kind of block, such as flow-choose), interactivesent (a carousel in the chat), interactiveemoji (the emoji picker over it), ghost (/ghost; open a
+# Render one overlay with demo data (menu, albummenu (-ochat family), accounts, loginaccounts, acctmode (an account's background modes, over the switcher: -at 1170,455), slash, slashkick, slashcalc, slashrun, scheduled (scheduled messages' notes and the AFK bar), schedpanel (the Scheduled messages panel), formatting (the composer drawing formatting), catchup (missed messages being counted), syncbar (the history sync's banner), syncing, syncwaiting, syncdone and syncstopped (its dialog), sendmenu (the send button's menu: -at 1858,1078 with -ochat work), schedule (Schedule message), interactive and interactivedemo, interactivelist, interactiveoffer, interactiveflow, interactiveform, interactivesteps, interactivepayment, interactiveways, interactivepix, interactiverequest, interactiveupdate, interactivereminder, interactivecarousel (the Interactive message builder, for each type), bots, botnew, botrule, botsteps and botcode (the Bot builder: its page, a new rule, a rule, its steps, a script), flow, flowempty, flowtodo, flowtry, flowimport (what importing a zip asks), flowmany, flowmenu, flowmessage, flowform, flowbuilder and flow-<kind> (the flow editor: its example, an empty canvas, blocks that need something, its chat, 100 blocks, the menu of blocks, an Interactive message block, a form being filled in its chat, its message in the builder, and the form of a kind of block, such as flow-choose), interactivesent (a carousel in the chat), interactiveemoji (the emoji picker over it), ghost (/ghost; open a
 # group: -ochat work), membertag, membertagtyped and membertaginfo (your member tag's dialog, empty
 # and with one typed, and the member list with tags: -ochat work), statusviews (your status's Viewed by sheet), statusshared and statussharedphoto (a channel's post shared to your status: its card), statusmention and statusmentioned (a status mention's card, and the status it opens: -ochat work), chatmenu, mute, lists, msgmenu, stickermenu, emoji, sticker, gifs (the GIF tab with demo results), viewer, forward, forwardpick (two chats picked), reply, replyphoto, linkpreview, linkloading (its card while it loads), invite,
 # delete, select, edit, edits, recording, recordingpaused (a voice message being recorded, paused), reactions (who reacted: -ochat work), replies (an announcement's: -ochat work-ann), stickerreact (sticker reactions on the chat's last messages), stickerring (20 of them around a bubble), stickerreactors (who gave them), stickersound (stickers with a sound, and reactions: -ochat work), soundpicker (the picker with some), reactpicker (the reaction picker under the reaction bar, with its Sticker tab), reactstickers (its Sticker tab), transfers (files uploading and downloading: -ochat mom -h 2400), mention, mentioned, shortcode (the :emoji: picker), votes (a poll's or event's votes: -ochat design or family), search (WAZZAP_DEMO_SEARCH=<query>), membersearch, listsearch (the chat list's search, the same variable), listchip, newlist, selectchats, applock, applockon, lockscreen, linkbar (the bar asking to open WhatsApp links here), pack and packtab (a sticker pack's dialog, and the picker with the chat's packs added: -ochat clara), mypacks and mypacksdrag (Your stickers with them, and its first pack dragged), channellink (a channel's link, to follow), sharelink (a share link's chat picker), zoombubble, zoommenu, privacy (also

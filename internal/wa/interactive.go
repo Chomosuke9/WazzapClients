@@ -30,6 +30,7 @@ type buttonsInfo struct {
 	Footer  string
 	Buttons []storedButton
 	Offer   *model.Offer
+	Payment *model.Payment
 }
 
 // storedButton is a button and where it came from, to answer it.
@@ -40,7 +41,7 @@ type storedButton struct {
 }
 
 func (bi *buttonsInfo) empty() bool {
-	return bi == nil || bi.Footer == "" && len(bi.Buttons) == 0 && bi.Offer == nil
+	return bi == nil || bi.Footer == "" && len(bi.Buttons) == 0 && bi.Offer == nil && bi.Payment == nil
 }
 
 func (bi *buttonsInfo) add(src string, i int, b model.Button) {
@@ -65,7 +66,7 @@ func (bi *buttonsInfo) apply(m *model.Message) {
 	if bi == nil {
 		return
 	}
-	m.Footer, m.Offer = bi.Footer, bi.Offer
+	m.Footer, m.Offer, m.Payment = bi.Footer, bi.Offer, bi.Payment
 	m.Buttons = nil
 	for _, b := range bi.Buttons {
 		m.Buttons = append(m.Buttons, b.Button)
@@ -172,6 +173,16 @@ func describeInteractive(e *waE2E.InteractiveMessage) content {
 	}
 	bi := &buttonsInfo{Footer: e.GetFooter().GetText()}
 	for i, nb := range e.GetNativeFlowMessage().GetButtons() {
+		if p, ok := readPayment(nb.GetName(), nb.GetButtonParamsJSON()); ok {
+			if bi.Payment == nil {
+				bi.Payment = p.card
+			}
+			if p.status != "" {
+				c.text = model.UpdateText(p.status, c.text)
+			}
+			bi.add(srcNative, i, p.button)
+			continue
+		}
 		if b, ok := nativeButton(nb.GetName(), nb.GetButtonParamsJSON()); ok {
 			bi.add(srcNative, i, b)
 		}

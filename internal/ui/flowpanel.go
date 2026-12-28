@@ -776,6 +776,7 @@ const (
 type flowTry struct {
 	say   widget.Editor
 	list  widget.List
+	sheet widget.List // the form, when it's taller than there's room
 	items []flowTryItem
 	n     int       // the messages so far, for their IDs
 	at    int       // the block running, or waiting for an answer; 0 for none
@@ -788,6 +789,7 @@ type flowTry struct {
 	tries int               // wrong answers to the question waiting
 	trial *bot.Trial        // runs the code and opens the pages
 	busy  bool              // it's running them
+	fill  *formFill         // a form being filled in
 	chat  model.Chat
 }
 
@@ -796,6 +798,7 @@ type flowTryItem struct {
 	msg   *model.Message
 	block int              // whose buttons msg has
 	ways  []model.IxAnswer // the answers it can get
+	form  *model.IxForm    // the one msg's button opens
 	ic    *icon.Icon
 	text  string
 	warn  bool
@@ -803,7 +806,7 @@ type flowTryItem struct {
 
 func (t *flowTry) reset() {
 	t.end()
-	t.items, t.at, t.next, t.vars, t.path, t.kept = nil, 0, time.Time{}, nil, nil, nil
+	t.items, t.at, t.next, t.vars, t.path, t.kept, t.fill = nil, 0, time.Time{}, nil, nil, nil, nil
 }
 
 func (t *flowTry) note(ic *icon.Icon, text string) {
@@ -833,6 +836,7 @@ func (t *flowTry) begin(u *UI, f *flowForm, b *flowBlock, vars map[string]string
 
 // follow goes on along a path of the block that just ran.
 func (t *flowTry) follow(f *flowForm, b *flowBlock, port int) {
+	t.fill = nil // the form of the message it leaves
 	l, ok := f.link(b.id, port)
 	if !ok {
 		t.at, t.next = 0, time.Time{}
@@ -930,10 +934,19 @@ func (u *UI) flowRun(f *flowForm, b *flowBlock) {
 		}
 	case flowButtons, flowInteractive:
 		draft, ways := d.Draft(t.vars)
+		if ps := draft.Problems(); b.kind == flowInteractive && len(ps) > 0 && ps[0].Blocking {
+			// What its values made of it: the flow ends there for real too.
+			t.warn(flowSpecs[b.kind].name + ": the message wasn't sent. " + ps[0].Text)
+			t.at = 0
+			return
+		}
 		show := func(m *model.Message) {
 			it := t.message(u, true, "")
 			m.ID, m.ChatID, m.FromMe, m.Time, m.Receipt = it.msg.ID, it.msg.ChatID, true, it.msg.Time, it.msg.Receipt
 			it.msg, it.block, it.ways = m, b.id, ways
+			if draft.Type == model.IxTypeForm {
+				it.form = &draft.Form
+			}
 		}
 		if draft.Type == model.IxTypeCarousel {
 			top, cards := draft.CarouselPreview(flowTryID)
@@ -1068,9 +1081,15 @@ func (u *UI) flowTrial(f *flowForm, b *flowBlock) {
 }
 
 // answered goes on along the path of the i-th answer to a block's message.
-func (t *flowTry) answered(f *flowForm, b *flowBlock, ways []model.IxAnswer, i int) {
+// form has what was filled in, when that's a form's.
+func (t *flowTry) answered(f *flowForm, b *flowBlock, ways []model.IxAnswer, i int, form map[string][]string) {
 	a := ways[i]
-	t.vars["button"], t.vars["button_id"] = a.Label, a.ID
+	if a.Form == nil {
+		t.vars["button"], t.vars["button_id"] = a.Label, a.ID
+	}
+	for _, q := range a.Form {
+		t.vars[q.ID] = q.Says(form[q.ID])
+	}
 	if a.Place {
 		t.vars["lat"], t.vars["lng"], t.vars["place"] = "-6.1754", "106.8272", "Monas"
 		t.vars["map"] = (&model.Location{Lat: -6.1754, Lng: 106.8272}).MapURL()
@@ -1087,6 +1106,35 @@ func (t *flowTry) waiting() []model.IxAnswer {
 		}
 	}
 	return nil
+}
+
+// openForm opens the form the flow waits at.
+func (t *flowTry) openForm() {
+	for _, it := range slices.Backward(t.items) {
+		if it.form != nil && it.block == t.at {
+			t.fill = &formFill{}
+			t.fill.set(it.form)
+			return
+		}
+	}
+}
+
+// flowFormSent is someone sending the form they filled in.
+func (u *UI) flowFormSent(f *flowForm) {
+	t := &f.try
+	answers, b, ways := t.fill.answers(), f.block(t.at), t.waiting()
+	t.fill = nil
+	i := slices.IndexFunc(ways, func(a model.IxAnswer) bool { return a.Form != nil })
+	if b == nil || i < 0 || !t.next.IsZero() || t.busy {
+		return
+	}
+	text := model.FormText(ways[i].Form, answers)
+	t.vars["text"] = text
+	if text == "" {
+		text = "Sent the form without any answers"
+	}
+	t.message(u, false, text)
+	t.answered(f, b, ways, i, answers)
 }
 
 // flowSay is someone writing in the chat.
@@ -1120,7 +1168,7 @@ func (u *UI) flowSay(f *flowForm, text string) {
 		}
 		ways := t.waiting()
 		if i := bot.Pressed(ways, "", text, false); i >= 0 {
-			t.answered(f, b, ways, i)
+			t.answered(f, b, ways, i, nil)
 			return
 		}
 	}
@@ -1146,6 +1194,11 @@ func (u *UI) flowPressed(m *model.Message, i int) bool {
 	t, bt := &f.try, m.Buttons[i]
 	place := bt.Kind == model.ButtonPhone && bt.Value == model.IxSendLocation.NativeName()
 	switch {
+	case bt.Kind == model.ButtonPhone && bt.Value == "form_message":
+		if slices.ContainsFunc(t.items, func(it flowTryItem) bool { return it.msg == m && it.block == t.at }) {
+			t.openForm()
+		}
+		return true
 	case bt.Kind == model.ButtonList:
 		u.toast("Pick one of its rows below the chat.")
 		return true
@@ -1175,7 +1228,7 @@ func (u *UI) flowAnswer(f *flowForm, b *flowBlock, ways []model.IxAnswer, i int)
 	} else {
 		t.message(u, false, ways[i].Label)
 	}
-	t.answered(f, b, ways, i)
+	t.answered(f, b, ways, i, nil)
 }
 
 // flowTry is the chat, over the line that writes in it.
@@ -1245,6 +1298,10 @@ func (u *UI) flowTry(gtx C, f *flowForm) D {
 		// What the bubble's own buttons can't answer here.
 		ways := t.waiting()
 		for i, a := range ways {
+			if a.Form != nil {
+				pills = append(pills, "Fill in the form")
+				runs = append(runs, t.openForm)
+			}
 			if a.Row || a.Place {
 				pills = append(pills, cmp.Or(a.Label, "Choice "+itoa(i+1)))
 				runs = append(runs, func() { u.flowAnswer(f, waits, ways, i) })
@@ -1287,6 +1344,7 @@ func (u *UI) flowTry(gtx C, f *flowForm) D {
 	}
 
 	size := gtx.Constraints.Max
+	whole := size
 	wgtx := gtx
 	wgtx.Constraints = layout.Exact(size)
 	u.layoutWallpaper(wgtx)
@@ -1313,7 +1371,17 @@ func (u *UI) flowTry(gtx C, f *flowForm) D {
 		})
 	})
 	bar.at(gtx, 0, size.Y-bar.size.Y)
-	gtx.Constraints = layout.Exact(image.Pt(size.X, max(0, size.Y-bar.size.Y)))
+	size.Y = max(0, size.Y-bar.size.Y)
+	if waits == nil {
+		t.fill = nil
+	}
+	if t.fill != nil {
+		// The form, over the chat's bottom.
+		sheet := record(gtx, func(gtx C) D { return u.flowFillForm(gtx, f, size.Y*3/4) })
+		sheet.at(gtx, 0, size.Y-sheet.size.Y)
+		size.Y -= sheet.size.Y
+	}
+	gtx.Constraints = layout.Exact(size)
 	defer clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops).Pop()
 	if len(t.items) == 0 {
 		return layout.Inset{Left: 14, Right: 14, Top: 14}.Layout(gtx, func(gtx C) D {
@@ -1332,8 +1400,35 @@ func (u *UI) flowTry(gtx C, f *flowForm) D {
 		}
 		return u.flowTryRow(gtx, &t.chat, &t.items[i], i == 0)
 	})
-	d.Size = size
+	d.Size = whole
 	return d
+}
+
+// flowFillForm is the form of the message the flow waits at, at most h tall.
+func (u *UI) flowFillForm(gtx C, f *flowForm, h int) D {
+	t := &f.try
+	t.sheet.Axis = layout.Vertical
+	pad := gtx.Dp(10)
+	in := gtx
+	in.Constraints = layout.Constraints{Max: image.Pt(max(0, gtx.Constraints.Max.X-2*pad), max(0, h-pad))}
+	var sent, closed bool
+	var tall int
+	d := record(in, func(gtx C) D {
+		return u.scrollList(gtx, &t.sheet, 1, func(gtx C, _ int) D {
+			d, s, c := u.formSheet(gtx, "flow:form:", t.fill)
+			sent, closed, tall = s, c, d.Size.Y
+			return d
+		})
+	})
+	d.size.Y = min(tall, in.Constraints.Max.Y)
+	d.at(gtx, pad, 0)
+	switch {
+	case sent:
+		u.flowFormSent(f)
+	case closed:
+		t.fill = nil
+	}
+	return D{Size: image.Pt(gtx.Constraints.Max.X, d.size.Y+pad)}
 }
 
 // flowTryEnd is what's under the chat's last line: starting over.
@@ -1425,6 +1520,22 @@ func (u *UI) showFlowPreview(name string) {
 		u.flowPressed(f.try.items[1].msg, 0)
 		u.flowRun(f, f.block(f.try.at))
 		f.sel = 0
+	case "flowform": // a form being filled in where the flow is tried
+		f.flowState = flowState{}
+		start, ask, thanks := f.add(flowMessage, image.Point{}), f.add(flowInteractive, image.Pt(260, 0)), f.add(flowSend, image.Pt(520, 0))
+		start.lines = []string{"order"}
+		ask.msg = bot.NewInteractive(&model.InteractiveDraft{Type: model.IxTypeForm, Body: "What can we get you, {first}?", Form: model.IxForm{Button: "Order", Steps: []model.IxStep{
+			{Kind: model.IxStepPills, ID: "dish", Label: "What would you like?", Options: []model.IxOption{{Title: "Noodles", Default: true, Follow: []model.IxStep{
+				{ID: "heat", Label: "How hot?", Options: []model.IxOption{{Title: "Mild"}, {Title: "Hot"}}}}}, {Title: "Rice"}, {Title: "Soup"}}},
+			{Kind: model.IxStepText, Label: "Where to?", Fields: []model.IxField{{Label: "Address", Required: true}}}}}})
+		thanks.text = "{dish} it is! We'll bring it to {address}."
+		f.connect(start.id, 0, ask.id)
+		f.connect(ask.id, 0, thanks.id)
+		f.choose(ask.id)
+		f.whole, f.trying, f.now = true, true, u.now()
+		u.flowSay(f, "order")
+		u.flowRun(f, f.block(f.try.at))
+		f.try.openForm()
 	case "flowimport": // what importing a zip asks
 		u.offerFlows([]bot.Shared{{Name: "Rock paper scissors", Flow: f.flow()}, {Name: "Guess the number", Flow: &bot.Flow{Blocks: []bot.Block{{Kind: bot.DoCode},
 			{Kind: bot.DoWeb, Text: "https://example.com/{text}"}, {Kind: bot.DoDelete}}}}, {Name: "Weather", Flow: &bot.Flow{}}})

@@ -190,17 +190,41 @@ const (
 	IxTypeList                   // a listMessage
 	IxTypeCarousel               // an interactiveMessage of cards
 	IxTypeOffer                  // an interactiveMessage with a limited_time_offer
-	IxTypeLocation               // a requestLocationMessage
-	IxTypeTemplate               // a templateMessage
+	ixTypeLocation               // a requestLocationMessage, which isn't offered any more
+	ixTypeTemplate               // a templateMessage, neither
+	IxTypeForm                   // an interactiveMessage with a form_message
+	IxTypePayment                // an interactiveMessage with a payment's button
 )
 
 // IxTypes are the types in the order the builder offers them.
-var IxTypes = []IxType{IxTypeButtons, IxTypeList, IxTypeCarousel, IxTypeOffer, IxTypeLocation, IxTypeTemplate}
+var IxTypes = []IxType{IxTypeButtons, IxTypeList, IxTypeCarousel, IxTypeOffer, IxTypeForm, IxTypePayment}
 
 // Label is the type's name in the builder.
 func (t IxType) Label() string {
-	return [...]string{"Buttons", "List", "Carousel", "Offer", "Ask location", "Template"}[t]
+	switch t {
+	case IxTypeButtons:
+		return "Buttons"
+	case IxTypeList:
+		return "List"
+	case IxTypeCarousel:
+		return "Carousel"
+	case IxTypeOffer:
+		return "Offer"
+	case ixTypeLocation:
+		return "Ask location"
+	case ixTypeTemplate:
+		return "Template"
+	case IxTypeForm:
+		return "Form"
+	case IxTypePayment:
+		return "Payment"
+	}
+	return "Message"
 }
+
+// Offered reports whether the builder still makes messages of the type:
+// flows saved before may hold one it doesn't.
+func (t IxType) Offered() bool { return slices.Contains(IxTypes, t) }
 
 // IxOffer is an offer card's: a title, and a code it copies or a link it
 // opens. With both, WhatsApp copies the code.
@@ -222,6 +246,8 @@ type InteractiveDraft struct {
 	Cards   []IxCard // a carousel's
 	List    IxButton // a list message's button, sections and rows (IxSingleSelect)
 	Offer   IxOffer
+	Form    IxForm    `json:",omitzero"`
+	Payment IxPayment `json:",omitzero"`
 	// CopyForMac sends a copy-code button in the form WhatsApp for Mac
 	// shows, which WhatsApp Web doesn't.
 	CopyForMac bool
@@ -271,7 +297,10 @@ func tooLong(s string, n int) bool { return utf8.RuneCountInString(s) > n }
 func trimmed(s string) string { return strings.TrimSpace(s) }
 
 // problemList collects problems, blocking ones apart.
-type problemList struct{ hard, soft []IxProblem }
+type problemList struct {
+	hard, soft []IxProblem
+	vars       bool // the draft's {values} are still to be filled in
+}
 
 func (pl *problemList) add(field, text string, blocking bool) {
 	p := IxProblem{Field: field, Text: text, Blocking: blocking}
@@ -283,12 +312,19 @@ func (pl *problemList) add(field, text string, blocking bool) {
 }
 
 // Problems lists what is wrong with d, blocking problems first.
-func (d *InteractiveDraft) Problems() []IxProblem {
-	pl := &problemList{}
-	switch d.Type {
-	case IxTypeCarousel:
+func (d *InteractiveDraft) Problems() []IxProblem { return d.problems(false) }
+
+// FlowProblems is Problems for a flow's message, whose {values} are filled in
+// as it's sent: an amount or a page may be one.
+func (d *InteractiveDraft) FlowProblems() []IxProblem { return d.problems(true) }
+
+func (d *InteractiveDraft) problems(vars bool) []IxProblem {
+	pl := &problemList{vars: vars}
+	switch {
+	case !d.Type.Offered():
+		pl.add("type", "“"+d.Type.Label()+"” messages aren't made any more. Choose another type.", true)
+	case d.Type == IxTypeCarousel:
 		d.carouselProblems(pl)
-	case IxTypeLocation: // it holds nothing: apps word it themselves
 	default:
 		d.messageProblems(pl)
 	}
@@ -322,16 +358,27 @@ func (d *InteractiveDraft) messageProblems(pl *problemList) {
 			add("header", "Give the place's latitude and longitude, like -6.2 and 106.8.", true)
 		}
 	}
-	if (d.Type == IxTypeList || d.Type == IxTypeTemplate) && d.Header.Kind != IxHeaderNone && d.Header.Kind != IxHeaderText {
+	if d.Type == IxTypeList && d.Header.Kind != IxHeaderNone && d.Header.Kind != IxHeaderText {
 		add("header", "This type can only have a text header.", true)
 	}
 	if tooLong(d.Footer, IxMaxFooter) {
 		add("footer", "The footer is longer than 60 characters.", false)
 	}
-	if d.Type == IxTypeList {
+	switch d.Type {
+	case IxTypeList:
 		list := d.List
 		list.Kind = IxSingleSelect
 		buttonProblems(pl, "button:", []IxButton{list}, map[string]bool{})
+		return
+	case IxTypeForm, IxTypePayment:
+		if d.Header.Kind != IxHeaderNone && d.Header.Kind != IxHeaderText {
+			add("header", "This type can only have a text header.", true)
+		}
+		if d.Type == IxTypeForm {
+			d.Form.problems(pl)
+		} else {
+			d.Payment.problems(pl)
+		}
 		return
 	}
 	if d.Type == IxTypeOffer {
@@ -350,13 +397,6 @@ func (d *InteractiveDraft) messageProblems(pl *problemList) {
 		}
 	} else if len(d.Buttons) == 0 {
 		add("buttons", "Add at least one button.", true)
-	}
-	if d.Type == IxTypeTemplate {
-		for i, b := range d.Buttons {
-			if b.Kind != IxQuickReply && b.Kind != IxURL && b.Kind != IxCall {
-				add("button:"+itoaModel(i), "A template has quick replies, links and calls only.", true)
-			}
-		}
 	}
 	if len(d.Buttons) > IxMaxButtons {
 		add("buttons", "A message can have up to 10 buttons.", true)
@@ -540,12 +580,14 @@ type IxAnswer struct {
 	Label string // what it says
 	// Row is set for a list's row, and Place when the answer is a location.
 	Row, Place bool
+	// Form is what a form asks: its answer has one for each.
+	Form []IxQuestion `json:",omitempty"`
 }
 
 // Answers are the ways to answer d, in the order it shows them: its quick
-// replies, its lists' rows and a location it asks for. Links, codes and
-// calls answer nothing. One without an ID of its own gets one, in d too, so
-// that the answer says which it was.
+// replies, its lists' rows, a location it asks for, or all of a form at
+// once. Links, codes, calls and payments answer nothing. One without an ID of
+// its own gets one, in d too, so that the answer says which it was.
 func (d *InteractiveDraft) Answers() []IxAnswer { return d.AnswersAfter(0) }
 
 // AnswersAfter is Answers with the IDs it gives numbered from past n, for
@@ -578,8 +620,12 @@ func (d *InteractiveDraft) AnswersAfter(n int) []IxAnswer {
 		}
 	}
 	switch d.Type {
-	case IxTypeLocation:
-		return []IxAnswer{{Label: "Send location", Place: true}}
+	case IxTypeForm:
+		if len(d.Form.Steps) == 0 {
+			return nil
+		}
+		return []IxAnswer{{Label: "Answered", Form: d.Form.Questions()}}
+	case IxTypePayment, ixTypeLocation, ixTypeTemplate:
 	case IxTypeList:
 		list := d.List
 		list.Kind = IxSingleSelect
@@ -640,6 +686,7 @@ func (d *InteractiveDraft) Map(f func(string) string) InteractiveDraft {
 	c.Header, c.Body, c.Footer = header(d.Header), f(d.Body), f(d.Footer)
 	c.Buttons, c.List = buttons(d.Buttons), button(d.List)
 	c.Offer.Text, c.Offer.Code, c.Offer.URL = f(d.Offer.Text), f(d.Offer.Code), f(d.Offer.URL)
+	c.Form, c.Payment = d.Form.mapText(f), d.Payment.mapText(f)
 	c.Cards = slices.Clone(d.Cards)
 	for i, k := range c.Cards {
 		c.Cards[i] = IxCard{Header: header(k.Header), Body: f(k.Body), Footer: f(k.Footer), Buttons: buttons(k.Buttons)}
@@ -676,8 +723,11 @@ func (d *InteractiveDraft) Preview(id string, now time.Time) *Message {
 		m.Text = body
 	}
 	switch d.Type {
-	case IxTypeLocation:
-		m.LocationRequest, m.Text, m.Footer = true, "", ""
+	case IxTypeForm:
+		m.Buttons = []Button{{Kind: ButtonPhone, Label: first(trimmed(d.Form.Button), "Open form"), Value: "form_message"}}
+		return m
+	case IxTypePayment:
+		d.Payment.preview(m)
 		return m
 	case IxTypeList:
 		list := d.List

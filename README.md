@@ -87,7 +87,7 @@ The **[Bot builder](docs/bots.md)** answers messages for you, in one of three wa
     <td><img src="docs/screenshots/privacy.png" alt="Privacy mode"></td>
   </tr>
   <tr>
-    <td><b><a href="docs/interactive-builder.md">Interactive messages</a></b>: buttons, lists, carousels and offers, as businesses send them. The builder says which WhatsApp apps show each.</td>
+    <td><b><a href="docs/interactive-builder.md">Interactive messages</a></b>: buttons, lists, carousels, offers, forms and payments, as businesses send them. The builder says which WhatsApp apps show each.</td>
     <td><b>Privacy mode</b> turns names and messages into bars and blurs pictures until you point at them. Toggle it with Ctrl+Shift+P.</td>
   </tr>
   <tr>

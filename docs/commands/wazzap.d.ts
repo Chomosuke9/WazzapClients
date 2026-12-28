@@ -21,7 +21,7 @@ interface Console {
 }
 
 interface CommandSpec {
-  /** Lowercase letters, digits and _, at most 24. */
+  /** Lowercase letters, digits, _ and -, at most 24. */
   name: string;
   description: string;
   /** The required ones first; a text option last. */

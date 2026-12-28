@@ -4,10 +4,13 @@
 // it, and which WhatsApp apps show it. interactive.js does the thinking.
 {
   const I = Interactive, box = document.getElementById('ix')
-  const [BUTTONS, LIST, CAROUSEL, OFFER, LOCATION, TEMPLATE] = I.types.keys()
+  const [BUTTONS, LIST, CAROUSEL, OFFER, , , FORM, PAYMENT] = I.types.keys()
+  const [CHOICE, PILLS, WRITE] = I.stepKinds.keys()
+  const [ORDER, REQUEST, PIX, UPDATE, REMIND] = I.payKinds.keys()
+  const [W_LINK, W_ACCOUNT, W_PIX, W_CODE, W_BOLETO] = I.wayKinds.keys()
   const [REPLY, LINK, COPY, CALL, SELECT, PLACE, NATIVE] = I.kinds.keys()
   const [H_NONE, H_TEXT, H_IMAGE, H_VIDEO, H_DOC, H_PLACE] = I.headers.keys()
-  const { el, icon, hm, bubble } = Chat
+  const { el, icon, hm, bubble, rich, sheet } = Chat
 
   // The message being written.
   const row = (title = '', desc = '') => ({ id: '', title, desc })
@@ -15,6 +18,11 @@
   const button = (kind, label = '', more) => ({ kind, label, id: '', url: '', code: '', phone: '', flow: '', params: '', sections: kind === SELECT ? [section()] : [], ...more })
   const header = (kind, file = '', pic = null) => ({ kind, title: '', file, pic, lat: '', lng: '' })
   const card = (buttons = [button(REPLY)]) => ({ header: header(H_IMAGE), body: '', footer: '', buttons })
+  const option = (title = '', on = false, follow = []) => ({ title, default: on, follow })
+  const asks = (kind, label = '', options = [option(), option()], more) => ({ kind, id: '', label, options, multiple: false, custom: false, fields: [], button: '', ...more })
+  const field = (label = '', required = false) => ({ id: '', label, required, default: '' })
+  const item = (name = '', price = '', count = '') => ({ name, price, count })
+  const way = (kind = W_LINK, more) => ({ kind, url: '', code: '', key: '', name: '', account: 'bank_account', number: '', numberkind: 'account_number', bank: '', ...more })
   // The example cards' pictures.
   const cup = (back, side, drink) => 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 300"><path fill="${back}" d="M0 0h520v300H0z"/><path fill="none" stroke="${side}" stroke-width="16" d="M330 128h26a34 34 0 0 1 0 68h-34"/><path fill="${side}" d="M168 104h168v72a68 68 0 0 1-68 68h-32a68 68 0 0 1-68-68z"/><ellipse cx="252" cy="104" rx="84" ry="19" fill="${drink}"/><path fill="${side}" d="M146 254h212v10a12 12 0 0 1-12 12H158a12 12 0 0 1-12-12z"/></svg>`)
   const example = () => ({
@@ -29,10 +37,21 @@
       { header: header(H_IMAGE, 'tea.png', { url: cup('#a9c6a0', '#f7fbf3', '#b5651d') }), body: '*Tea*\nJasmine, hot or iced', footer: '$2', buttons: [button(REPLY, 'Order tea')] },
     ],
     offer: { text: '20% off any drink', code: 'RAINY20', url: '', for: 864e5 },
+    form: { button: 'Order now', steps: [
+      asks(PILLS, 'What would you like?', [option('Coffee', true, [asks(CHOICE, 'Which size?', [option('Small'), option('Large')])]), option('Tea'), option('Juice')]),
+      asks(CHOICE, 'Anything with it?', [option('Croissant'), option('Banana bread')], { multiple: true, custom: true }),
+      asks(WRITE, 'Your details', [], { fields: [field('Address', true), field('Phone')] }),
+    ] },
+    payment: { kind: ORDER, button: 'Pay now', ref: 'COFFEE-1042', currency: 'USD', items: [item('Coffee', '3.00', '2'), item('Tea', '2.00')], tax: '', shipping: '1.50', discount: '', total: '9.50',
+      methods: [way(W_LINK, { url: 'https://example.com/pay' })], status: 'shipped', paid: '', title: 'Order COFFEE-1042', due: '', url: 'https://example.com/pay' },
     mac: false,
   })
   let it = example()
 
+  // A step with only what its kind asks: what another kind had stays in the
+  // builder, for switching back.
+  const asked = (s) => s.kind === WRITE ? { ...s, id: '', multiple: false, custom: false, options: [] }
+    : { ...s, fields: [], options: s.options.map((o) => ({ ...o, follow: I.asksMore(s) ? o.follow.map(asked) : [] })) }
   // What the form holds, as the message it makes (ixState.draft).
   const draft = () => {
     const bare = (h) => ({ kind: h.kind, title: h.title, file: h.file, lat: h.lat, lng: h.lng })
@@ -41,6 +60,7 @@
       type: it.type, header: bare(it.type === BUTTONS || it.header.kind <= H_TEXT ? it.header : header(H_NONE)), body: it.body, footer: it.footer,
       buttons: copy(it.buttons), list: copy(it.list), offer: { ...it.offer }, mac: false,
       cards: it.type === CAROUSEL ? it.cards.map((c) => ({ header: bare(c.header), body: c.body, footer: c.footer, buttons: copy(c.buttons) })) : [],
+      form: copy({ ...it.form, steps: it.form.steps.map(asked) }), payment: copy(it.payment),
     }
     if (it.type === CAROUSEL) Object.assign(d, { header: header(H_NONE), footer: '', buttons: [] })
     d.mac = it.mac && I.copies(d)
@@ -178,12 +198,97 @@
       c.buttons.length < I.max.cardButtons && more('Add button', `${key}b:add`, () => { c.buttons.push(button(LINK)); draw(`${key}b:${c.buttons.length - 1}:label`) }), says)
   }
 
+  // What's wrong with a part, under it.
+  const wrong = (field) => {
+    const says = el('div')
+    watch.push((d, problems) => {
+      const p = problems.find((x) => x.field === field)
+      says.replaceChildren(...p ? [el('p', { className: p.hard ? 'bad' : 'hint' }, p.text)] : [])
+    })
+    return says
+  }
+  const tick = (o, key, label, k) => el('label', { className: 'tick' }, el('input', { type: 'checkbox', checked: o[key], 'data-k': k, onchange: (e) => { o[key] = e.target.checked; draw() } }), label)
+  // An answer's name: the value the flow keeps it in, made from the question
+  // until one is typed.
+  const nameLine = (o, k, named) => {
+    const input = line(o, 'id', "Answer's name", k)
+    watch.push((d) => { input.placeholder = I.trim(o.label) ? `{${named(I.nameForm(structuredClone(d.form)))}}` : "Answer's name" })
+    return input
+  }
+  // A question's rows: its options, what they ask, and what may be answered.
+  const question = (s, k, named, out) => {
+    const pair = el('div', { className: 'trio named' }, line(s, 'label', out ? 'Question, like Which size?' : 'Question, like What would you like?', `${k}label`), nameLine(s, `${k}id`, (f) => named(f).id),
+      out && small('close', 'Delete this question', `${k}del`, out))
+    return [pair, s.options.map((o, j) => {
+      const ok = `${k}o:${j}:`
+      return [el('div', { className: 'choice' }, el('input', { type: s.multiple ? 'checkbox' : 'radio', checked: o.default, 'aria-label': `Option ${j + 1} is chosen from the start`, 'data-k': `${ok}on`, onclick: () => {
+        const on = !o.default
+        if (!s.multiple) for (const x of s.options) x.default = false
+        o.default = on
+        draw()
+      } }), line(o, 'title', `Option ${j + 1}`, `${ok}title`), s.options.length > 1 && small('close', `Delete option ${j + 1}`, `${ok}del`, () => { s.options.splice(j, 1); draw(`${k}addopt`) })),
+      I.asksMore(s) && el('div', { className: 'then' }, o.follow.map((q, n) => question(q, `${ok}q:${n}:`, (f) => named(f).options[j].follow[n], () => { o.follow.splice(n, 1); draw(`${ok}more`) })),
+        o.follow.length < I.max.follow && more(o.follow.length ? 'Ask something else too' : "Ask something once it's chosen", `${ok}more`, () => { o.follow.push(asks(CHOICE)); draw(`${ok}q:${o.follow.length - 1}:label`) }))]
+    }), el('div', { className: 'ticks' }, more('Add option', `${k}addopt`, () => { s.options.push(option()); draw(`${k}o:${s.options.length - 1}:title`) }), tick(s, 'multiple', 'Several answers', `${k}several`), tick(s, 'custom', 'Own answer', `${k}own`)),
+    s.options.some((o) => o.default) && el('p', { className: 'hint' }, 'The ticked option is chosen from the start.')]
+  }
+  const stepCard = (i) => {
+    const s = it.form.steps[i], n = i + 1, k = `f:${i}:`, all = it.form.steps
+    const parts = [el('div', { className: 'kind' }, el('b', {}, `Step ${n}`), pills(`What step ${n} asks for`, `${k}k`, I.stepKinds, s.kind, (j) => {
+      s.kind = j
+      if (j === WRITE && !s.fields.length) s.fields = [field()]
+      if (j !== WRITE && !s.options.length) s.options = [option(), option()]
+    }), all.length > 1 && el('div', { className: 'moves' },
+      small('up', `Move step ${n} up`, `${k}up`, () => { if (i) { move(all, i, -1); draw(`f:${i - 1}:up`) } }),
+      small('down', `Move step ${n} down`, `${k}down`, () => { if (all[i + 1]) { move(all, i, 1); draw(`f:${i + 1}:down`) } }),
+      small('delete', `Delete step ${n}`, `${k}del`, () => { all.splice(i, 1); draw(all[i] && all.length > 1 ? `${k}del` : 'addstep') })))]
+    if (s.kind === WRITE) {
+      parts.push(line(s, 'label', 'Title, like Your details', `${k}label`), s.fields.map((l, j) => [
+        el('div', { className: 'trio named' }, line(l, 'label', 'What to write, like Name', `${k}l:${j}:label`), nameLine(l, `${k}l:${j}:id`, (f) => f.steps[i].fields[j].id),
+          s.fields.length > 1 && small('close', `Delete field ${j + 1}`, `${k}l:${j}:del`, () => { s.fields.splice(j, 1); draw(`${k}addfield`) })),
+        el('div', { className: 'ticks' }, line(l, 'default', 'Filled in with (optional)', `${k}l:${j}:default`), tick(l, 'required', 'Required', `${k}l:${j}:need`))]),
+      s.fields.length < I.max.fields && more('Add field', `${k}addfield`, () => { s.fields.push(field()); draw(`${k}l:${s.fields.length - 1}:label`) }))
+    } else parts.push(question(s, k, (f) => f.steps[i]))
+    return el('div', { className: 'card', role: 'group', 'aria-label': `Step ${n}` }, parts, line(s, 'button', "Text of the step's own button (optional)", `${k}button`), wrong(`step:${i}`))
+  }
+  const formRows = () => [title('Form', `${it.form.steps.length} / ${I.max.steps} steps`), line(it.form, 'button', 'Text of the button that opens it, like Order now', 'f:button'), wrong('form'),
+    ...it.form.steps.map((_, i) => stepCard(i)), it.form.steps.length < I.max.steps && more('Add step', 'addstep', () => { it.form.steps.push(asks(CHOICE)); draw(`f:${it.form.steps.length - 1}:label`) })]
+
+  // The words of a list WhatsApp has: what one says, and one of its own.
+  const words = (label, k, all, o, key, cls) => {
+    const list = all.some((n) => n[0] === o[key]) || !o[key] ? all : [...all, [o[key], I.wordOf(all, o[key])]]
+    return pills(label, k, list.map((n) => n[1]), list.findIndex((n) => n[0] === o[key]), (j) => { o[key] = list[j][0] }, cls)
+  }
+  const wayCard = (i) => {
+    const p = it.payment, m = p.methods[i], n = i + 1, k = `w:${i}:`, order = p.kind === ORDER
+    const pair = (a, b) => el('div', { className: 'pair' }, a, b)
+    const parts = [el('div', { className: 'kind' }, order && el('span', {}, String(n)), pills(`Way to pay ${n}`, `${k}k`, I.wayKinds, m.kind, (j) => { m.kind = j }),
+      order && p.methods.length > 1 && el('div', { className: 'moves' }, small('delete', `Delete way to pay ${n}`, `${k}del`, () => { p.methods.splice(i, 1); draw(p.methods[i] && p.methods.length > 1 ? `${k}del` : 'addway') })))]
+    if (m.kind === W_LINK) parts.push(line(m, 'url', 'https://…', `${k}url`))
+    else if (m.kind === W_ACCOUNT) parts.push(pair(line(m, 'bank', 'Bank or wallet, like BCA', `${k}bank`), line(m, 'name', 'Whose account it is', `${k}name`)), line(m, 'number', 'Its number', `${k}number`),
+      words('Kind of account', `${k}a`, I.accounts, m, 'account', 'tiny'), words('Kind of number', `${k}n`, I.numbers, m, 'numberkind', 'tiny'))
+    else if (m.kind === W_BOLETO) parts.push(line(m, 'code', "Boleto's number (linha digitável)", `${k}code`))
+    else parts.push(pair(line(m, 'name', 'Whose key it is', `${k}name`), line(m, 'key', 'Pix key', `${k}key`)), m.kind === W_CODE && line(m, 'code', 'Pix code from your payment provider, 000201…', `${k}code`))
+    return el('div', { className: 'card', role: 'group', 'aria-label': `Way to pay ${n}` }, parts)
+  }
+  const payAbout = ['What someone ordered, its total, and the ways to pay.', 'A button that opens a page to pay at, or copies a number or a code.', 'A card with your Pix key, and a button that copies it. For Brazil.', 'How an order you sent before is doing.', 'A message with a button to the page to pay at.']
+  const payRows = () => {
+    const p = it.payment, pair = (a, b) => el('div', { className: 'pair' }, a, b), currency = () => line(p, 'currency', 'Currency, like USD or IDR', 'p:currency')
+    const total = (hint) => line(p, 'total', hint, 'p:total'), pay = (...more) => [...more, wrong('payment')]
+    if (p.kind === REQUEST) return pay(title('Button'), line(p, 'button', 'Button text, like Pay now', 'p:button'), pair(total('Total (optional)'), currency()), title('What it opens or copies'), wayCard(0))
+    if (p.kind === PIX) return pay(title('Pix key'), line(p.methods[0], 'name', 'Whose key it is', 'p:name'), line(p.methods[0], 'key', 'Email, CPF, CNPJ, random key, or +55 phone number', 'p:key'))
+    if (p.kind === UPDATE) return pay(title('Order'), line(p, 'ref', "The ID of the order it's about", 'p:ref'), title("How it's doing"), words("How it's doing", 'p:st', I.statuses, p, 'status'), title('Its payment', 'optional'), words('Its payment', 'p:pd', I.paids, p, 'paid'))
+    if (p.kind === REMIND) return pay(title('Button'), pair(line(p, 'button', 'Button text, like Pay now', 'p:button'), line(p, 'url', 'https://…', 'p:url')), title("What's due", 'optional'), line(p, 'title', "What it's for, like Invoice 1042", 'p:title'), pair(total('Amount, like $49.90'), line(p, 'due', 'Date, like 15 January', 'p:due')))
+    return pay(title('Order'), ...p.items.map((x, i) => el('div', { className: 'trio', role: 'group', 'aria-label': `Item ${i + 1}` }, line(x, 'name', `Item ${i + 1}`, `i:${i}:title`), line(x, 'price', 'Price, like 49.90', `i:${i}:price`), line(x, 'count', 'How many', `i:${i}:desc`),
+      small('close', `Delete item ${i + 1}`, `i:${i}:del`, () => { p.items.splice(i, 1); draw('additem') }))), !p.items.length && total('Total, like 49.90'),
+    more(p.items.length ? 'Add item' : "Add what it's for", 'additem', () => { p.items.push(item()); draw(`i:${p.items.length - 1}:title`) }),
+    p.items.length && el('div', { className: 'trio sums' }, [['shipping', 'Shipping'], ['tax', 'Tax'], ['discount', 'Discount']].map(([key, name]) => { const input = line(p, key, 'Optional', `p:${key}`); input.removeAttribute('aria-label'); return el('label', {}, name, input) })),
+    pair(currency(), line(p, 'ref', "Order's ID (optional)", 'p:ref')), title('Ways to pay'), ...p.methods.map((_, i) => wayCard(i)), more('Add way to pay', 'addway', () => { p.methods.push(way()); draw(`w:${p.methods.length - 1}:url`) }))
+  }
+
   const rows = (d) => {
-    const out = [pills('Type of message', 'type', I.types, it.type, (i) => {
-      it.type = i
-      if (i === TEMPLATE) for (const b of it.buttons) if (![REPLY, LINK, CALL].includes(b.kind)) b.kind = REPLY
-    }), limits(I.typeReach(it.type))]
-    if (it.type === LOCATION) return [...out, el('p', { className: 'about' }, 'Asks the chat for a location, with a button to send it. WhatsApp words the message itself, so there is nothing to write.')]
+    const out = [pills('Type of message', 'type', I.offered.map((t) => I.types[t]), I.offered.indexOf(it.type), (i) => { it.type = I.offered[i] }), limits(I.typeReach(it.type))]
+    if (it.type === PAYMENT) out.push(title('Payment'), pills('Kind of payment', 'pay', I.payKinds, it.payment.kind, (i) => { it.payment.kind = i }), el('p', { className: 'about' }, payAbout[it.payment.kind]))
     if (it.type === CAROUSEL) {
       out.push(title('Body'), ...bodyField('Text over the cards (*bold*, _italic_ work)'), title('Cards', `${it.cards.length} / ${I.max.cards}`), ...it.cards.map((_, i) => cardBlock(d, i)))
       // The same buttons as the first card's, as carousels have.
@@ -198,6 +303,8 @@
         limits(I.reachOf({ ...d, type: BUTTONS, buttons: [] })))
     } else if (d.header.kind) out.push(file(h, 'file'))
     out.push(title('Body'), ...bodyField('Message text (*bold*, _italic_ work)'), title('Footer', 'optional'), line(it, 'footer', 'Small grey text under the message', 'footer'))
+    if (it.type === FORM) return [...out, ...formRows()]
+    if (it.type === PAYMENT) return [...out, ...payRows()]
     if (it.type === LIST) return [...out, title('List'), buttonCard(d, [it.list], 0, 'l:', null, 'button:')]
     if (it.type === OFFER) {
       const ends = [['No end', 0], ['1 hour', 36e5], ['1 day', 864e5], ['3 days', 2592e5], ['7 days', 6048e5]]
@@ -206,7 +313,7 @@
     }
     if (I.copies(d)) out.push(title('Show the code on'), pills('Show the code on', 'mac', ['Phones & Web', 'Phones & Mac'], it.mac ? 1 : 0, (i) => { it.mac = !!i }))
     out.push(title('Buttons', `${it.type === OFFER ? 'optional · ' : ''}${it.buttons.length} / ${I.max.buttons}`),
-      ...it.buttons.map((_, i) => buttonCard(d, it.buttons, i, 'b:', it.type === TEMPLATE ? [REPLY, LINK, CALL] : [...I.kinds.keys()], 'button:')))
+      ...it.buttons.map((_, i) => buttonCard(d, it.buttons, i, 'b:', [...I.kinds.keys()], 'button:')))
     if (it.buttons.length < I.max.buttons) out.push(more('Add button', 'b:add', () => { it.buttons.push(button(REPLY)); draw(`b:${it.buttons.length - 1}:label`) }))
     return out
   }
@@ -217,10 +324,27 @@
   const note = (text) => { after = [el('p', { className: 'sys' }, text)]; tell(text); afterwards() }
   const answer = (label, place) => {
     const said = I.trim(draft().body).split('\n')[0]
-    after = [el('div', { className: 'bub' }, el('blockquote', {}, el('b', {}, 'You'), el('span', {}, place && it.type === LOCATION ? 'You requested a location' : said)), el('p', {}, place ? icon('place') : '', place ? 'Location' : label), el('time', {}, hm(new Date()))),
+    after = [el('div', { className: 'bub' }, el('blockquote', {}, el('b', {}, 'You'), el('span', {}, said)), el('p', {}, place ? icon('place') : '', place ? 'Location' : label), el('time', {}, hm(new Date()))),
       el('p', { className: 'sys' }, `A flow goes on from here along “${label}”.`)]
     tell(`They answer ${place ? 'with a location' : label}. A flow goes on from here along “${label}”.`)
     afterwards()
+  }
+  // The form as its button opens it, under the message: kept until it asks
+  // something else.
+  let open = null, openOf = ''
+  const formOf = (f) => {
+    const key = JSON.stringify({ ...f, button: '' })
+    if (key === openOf) return open
+    openOf = key
+    return open = sheet(f, (said) => {
+      const d = draft(), [a] = I.answers(d), text = I.formText(a.form, said)
+      after = [el('div', { className: 'bub' }, el('blockquote', {}, el('b', {}, 'You'), el('span', {}, I.trim(d.body).split('\n')[0])), rich(el('p'), text || 'Sent the form without any answers'), el('time', {}, hm(new Date()))),
+        el('p', { className: 'sys' }, 'A flow goes on from here along “Answered”.')]
+      tell('They send the form. A flow goes on from here along “Answered”.')
+      openOf = ''
+      show(true)
+      afterwards()
+    })
   }
   const copyCode = (code) => navigator.clipboard.writeText(code).then(() => note('Code copied'), () => note(`Couldn't copy ${code}`))
   const afterwards = () => {
@@ -255,6 +379,8 @@
     else if (b.kind === LINK) note(v ? `Opens ${v}` : 'There is no link yet.')
     else if (b.kind === CALL) note(v === 'tel:' ? 'There is no number yet.' : `Calls ${v.slice(4)}`)
     else if (v === 'send_location') answer(b.label, true)
+    else if (v === 'form_message' && it.type === FORM) seen.querySelector('.sheet input,.sheet .next')?.focus()
+    else if (v === 'review_and_pay' && it.type === PAYMENT) note('Opens the order, with its ways to pay.')
     else note(v ? `Starts WhatsApp's ${v}` : 'There is no flow yet.')
   }
 
@@ -281,8 +407,9 @@
       listed = c.cards.flatMap((x) => x.buttons)
     } else {
       m = I.preview(d, Date.now())
-      if (!I.trim(d.body) && !m.place && !m.media && !m.text.includes('*')) m.text = "Your message's text shows here."
+      if (!I.trim(d.body) && !m.media && !m.text.includes('*')) m.text = "Your message's text shows here."
       parts.push(bubble(m, it.header, 'p:', act))
+      if (d.type === FORM && d.form.steps.length) parts.push(formOf(d.form))
       listed = m.buttons
     }
     parts.push(el('div', { className: 'after' }, after))
@@ -296,7 +423,9 @@
     const r = I.reachOf(d), worst = Math.max(...r.apps)
     reach.replaceChildren(el('b', {}, worst > 1 ? "Doesn't show on every WhatsApp app" : worst ? 'May not show on every WhatsApp app' : 'Shows on every WhatsApp app'),
       el('ul', {}, r.apps.map((s, a) => el('li', { className: status[s][1] }, icon(status[s][0]), el('span', {}, I.apps[a]), el('em', {}, status[s][2])))), limits(r))
-    ways.replaceChildren(el('p', {}, answers.length ? 'In a flow, each answer gets a way on of its own:' : 'Nothing in it can be answered, so a flow goes on at once. Quick replies, lists and location requests can.'),
+    const kept = answers[0]?.form?.map((q) => `{${q.id}}`)
+    ways.replaceChildren(el('p', {}, kept ? `A flow waits for the form, and has the answers as ${kept.join(', ')}:` : answers.length ? 'In a flow, each answer gets a way on of its own:'
+      : d.type === PAYMENT ? "A flow goes on at once: WhatsApp doesn't say whether anyone paid." : 'Nothing in it can be answered, so a flow goes on at once. Quick replies, lists and forms can.'),
       answers.length ? el('ul', {}, [...answers.map((a) => a.label || 'No text yet'), 'No answer'].map((w) => el('li', {}, w))) : '')
   }
 
