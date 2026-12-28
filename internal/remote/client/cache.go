@@ -3,9 +3,9 @@ package client
 import (
 	"bytes"
 	"compress/gzip"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -48,6 +48,10 @@ type cache struct {
 	m    map[string]*entry
 	size int
 	slow bool // the last wait was in vain: the next ones are short
+	// toldChats is set once the window was told the chat list, and passed
+	// counts the lists since that were old as they came (tellChats).
+	toldChats bool
+	passed    int
 }
 
 // entry is the answer to a call.
@@ -55,7 +59,7 @@ type entry struct {
 	key    string
 	method string
 	chat   string         // that it's about, or ""
-	about  *model.Message // that it's about, or nil
+	about  *model.Message // that it's about, or nil: as it is now, and the cache's own
 	args   []byte
 	data   []byte
 	known  bool // there is an answer: data, or in its file
@@ -64,6 +68,7 @@ type entry struct {
 	gen    int           // counts what made it old
 	busy   chan struct{} // closed when the read under way ends
 	missed bool          // a read went without it: say once it's here
+	owed   bool          // the same, over a lost connection
 	used   time.Time
 }
 
@@ -214,7 +219,11 @@ func (c *cache) entry(method, chat string, about *model.Message, args []byte) *e
 		}
 		c.m[key] = e
 	}
-	e.args, e.about, e.used = args, about, time.Now()
+	e.args, e.used = args, time.Now()
+	if about != nil {
+		m := *about
+		e.about = &m
+	}
 	return e
 }
 
@@ -284,7 +293,7 @@ func (c *cache) read(e *entry) <-chan struct{} {
 	e.busy = done
 	gen, args := e.gen, e.args
 	if !c.b.goWork(func() {
-		ctx, cancel := context.WithTimeout(c.b.ctx, readMax)
+		ctx, cancel := c.b.living(readMax)
 		defer cancel()
 		// What was done before shows in what's read after.
 		c.b.queue.settled(ctx)
@@ -294,8 +303,10 @@ func (c *cache) read(e *entry) <-chan struct{} {
 		defer close(done)
 		e.busy = nil
 		if err != nil {
+			e.owed = true
 			return
 		}
+		e.owed = false
 		changed := !bytes.Equal(data, e.data) || len(data) > bigAnswer
 		c.hold(e, data)
 		e.known, e.at, e.fresh = true, time.Now(), e.gen == gen
@@ -344,7 +355,10 @@ func (b *Backend) ask(method, chat string, about *model.Message, args []any, out
 		case e.known:
 			wait = waitFresh
 		}
-		if c.slow {
+		switch {
+		case e.lateEvent() == nil && method != "Contacts":
+			wait = waitNew // one that comes late is never read
+		case c.slow:
 			wait /= 4
 		}
 		done := c.read(e)
@@ -362,6 +376,8 @@ func (b *Backend) ask(method, chat string, about *model.Message, args []any, out
 		if !in && e.busy != nil {
 			e.missed = true
 		}
+	} else if !up && !c.isFresh(e) {
+		e.owed = true
 	}
 	data = c.answer(e)
 	c.mu.Unlock()
@@ -454,6 +470,75 @@ func (c *cache) renew(es []*entry) {
 	}
 }
 
+// changed notes how a message is now, for the late answers about it.
+func (c *cache) changed(m model.Message) {
+	c.staleIf(func(e *entry) bool {
+		if e.about != nil && e.about.ID == m.ID && e.about.ChatID == m.ChatID {
+			x := m
+			e.about = &x
+			return true
+		}
+		return false
+	})
+}
+
+func (c *cache) receipts(r model.ReceiptEvent) {
+	c.staleIf(func(e *entry) bool {
+		if e.about == nil || e.about.ChatID != r.ChatID || !slices.Contains(r.IDs, e.about.ID) {
+			return false
+		}
+		if e.about.Receipt < r.Receipt {
+			e.about.Receipt = r.Receipt
+		}
+		return true
+	})
+}
+
+// owedMax is how many answers that didn't come are asked for again.
+const owedMax = 16
+
+// askOwed reads again what the window asked for while the connection was
+// lost, and tells it.
+func (b *Backend) askOwed() {
+	c := &b.cache
+	c.mu.Lock()
+	var es []*entry
+	for _, e := range c.m {
+		if e.owed {
+			e.owed = false
+			es = append(es, e)
+		}
+	}
+	slices.SortFunc(es, func(x, y *entry) int { return y.used.Compare(x.used) })
+	var evs []model.Event
+	chats, told := false, map[string]bool{}
+	for _, e := range es[:min(len(es), owedMax)] {
+		if e.method == "Chats" {
+			chats = true
+			continue
+		}
+		ev := e.lateEvent()
+		if ev == nil {
+			continue
+		}
+		k := fmt.Sprintf("%T|%s", ev, e.chat)
+		if e.about != nil {
+			k += "|" + e.about.ID
+		}
+		if !told[k] {
+			told[k] = true
+			evs = append(evs, ev)
+		}
+	}
+	c.mu.Unlock()
+	if chats {
+		b.tellChats()
+	}
+	for _, ev := range evs {
+		b.announce(ev)
+	}
+}
+
 // telling is an event being told (Backend.telling).
 type telling struct{ again bool }
 
@@ -526,13 +611,30 @@ func (b *Backend) tellChats() {
 		c.mu.Lock()
 		args, _ := wire.Args()
 		e := c.entry("Chats", "", nil, args)
-		e.fresh = false
-		done := c.read(e)
 		c.mu.Unlock()
-		<-done
-		if chats, ok := b.cachedChats(); ok {
-			b.emit(model.ChatsEvent{Chats: chats})
+		c.stale([]string{"Chats"})
+		// One that changed meanwhile was told of already: the list is older.
+		c.renew([]*entry{e})
+		chats, ok := b.cachedChats()
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if e.owed || !ok {
+			return // what shows is newer than what's kept here
 		}
+		if e.fresh {
+			c.passed = 0
+		} else {
+			// It tells an older state than the events did: once more, after a
+			// while. While chats keep changing it's told now and then.
+			b.goWork(b.tellChats)
+			if c.passed++; c.passed < 3 && c.toldChats {
+				return
+			}
+			c.passed = 0
+		}
+		c.toldChats = true
+		// With c.mu held: a chat that changes from here on is told after.
+		b.emit(model.ChatsEvent{Chats: chats})
 	})
 }
 

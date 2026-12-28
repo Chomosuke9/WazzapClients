@@ -1,6 +1,7 @@
 package remote
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
 	"encoding/json/jsontext"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -65,7 +67,7 @@ const (
 	// bodyMax is the largest call, without its files.
 	bodyMax = 64 << 20
 	// filesKept is how long a file put here stays.
-	filesKept = 6 * time.Hour
+	filesKept = 24 * time.Hour
 	// calledKept is how many answers are kept for calls sent again.
 	calledKept = 256
 )
@@ -91,6 +93,7 @@ func (s *Server) controlRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/accounts", s.auth(s.accounts))
 	mux.HandleFunc("POST /v1/rpc/{method}", s.auth(s.rpc))
 	mux.HandleFunc("GET /v1/stream", s.auth(s.stream))
+	mux.HandleFunc("GET /v1/here", s.auth(s.here))
 	mux.HandleFunc("PUT /v1/files", s.auth(s.putFile))
 	mux.HandleFunc("GET /v1/files", s.auth(s.getFile))
 }
@@ -267,6 +270,61 @@ func init() {
 	}
 }
 
+// sends are the calls that send or make something, which must neither be
+// done twice nor before the account is connected, when they'd fail.
+var sends = []string{"Send", "SendFile", "SendSticker", "SendNewSticker", "SendContacts", "SendInteractive", "SendPoll", "SendEvent",
+	"PressButton", "SendSnippet", "SendPayload", "SendWhisper", "Forward", "SendReply", "Schedule", "ScheduleFile", "PostStatus",
+	"ReshareStatus", "NewAlbum", "CreateGroup", "CreateChannel", "CreateList", "ManageGroup", "React", "ReactSticker", "AddPollOption", "VotePoll", "Edit", "Delete"}
+
+// holdMax is the longest those wait for an account that's connecting: this
+// computer may have no network.
+const holdMax = 30 * time.Second
+
+// keptCall is the answer of one of sends in the file that keeps the last
+// of them: a client asks again after the app here restarted too.
+type keptCall struct {
+	Key  string
+	Body jsontext.Value
+}
+
+func (s *Server) callsFile() string { return filepath.Join(filepath.Dir(s.files()), "remote-calls") }
+
+func (s *Server) keepCall(key string, body []byte) {
+	data, err := wire.Marshal(keptCall{key, body})
+	if err != nil {
+		return
+	}
+	s.ctl.mu.Lock()
+	defer s.ctl.mu.Unlock()
+	f, err := os.OpenFile(s.callsFile(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	_, _ = f.Write(append(data, '\n'))
+	_ = f.Close()
+}
+
+// loadCalls reads the calls kept, and writes the file anew without the
+// oldest.
+func (s *Server) loadCalls() {
+	data, err := os.ReadFile(s.callsFile())
+	if err != nil {
+		return
+	}
+	lines := bytes.Split(bytes.TrimSpace(data), []byte("\n"))
+	lines = lines[max(0, len(lines)-calledKept/2):]
+	done := make(chan struct{})
+	close(done)
+	for _, l := range lines {
+		var k keptCall
+		if wire.Unmarshal(l, &k) == nil && s.ctl.called[k.Key] == nil {
+			s.ctl.called[k.Key] = &called{done: done, code: http.StatusOK, body: k.Body}
+			s.ctl.order = append(s.ctl.order, k.Key)
+		}
+	}
+	_ = os.WriteFile(s.callsFile(), append(bytes.Join(lines, []byte("\n")), '\n'), 0o600)
+}
+
 // errNotRunning is of an account whose backend isn't open (yet).
 var errNotRunning = errors.New("the account is still opening there")
 
@@ -314,10 +372,16 @@ func (s *Server) rpc(w http.ResponseWriter, r *http.Request) {
 				}
 			}()
 			c.code, c.body = s.run(r, body)
+			if c.code == http.StatusOK && slices.Contains(sends, r.PathValue("method")) {
+				s.keepCall(key, c.body)
+			}
 			if c.code == http.StatusServiceUnavailable {
 				// It wasn't done: asking again does it.
 				ctl.mu.Lock()
 				delete(ctl.called, key)
+				if i := slices.Index(ctl.order, key); i >= 0 {
+					ctl.order = slices.Delete(ctl.order, i, i+1)
+				}
 				ctl.mu.Unlock()
 			}
 		}()
@@ -342,15 +406,32 @@ func (s *Server) run(r *http.Request, body []byte) (int, []byte) {
 	if err := wire.Unmarshal(body, &c.args); err != nil {
 		return failure(http.StatusBadRequest, err)
 	}
+	early := false
 	if err := s.do(func() {
-		if h := s.hub(c.dir); h != nil {
+		h := s.hub(c.dir)
+		if h != nil {
 			h.asked = time.Now()
 		}
-		c.b, _ = s.o.Control.Account(c.dir)
+		var at wire.Hello
+		c.b, at = s.o.Control.Account(c.dir)
+		if at.Conn.State != model.StateConnecting {
+			if h != nil {
+				h.held = time.Time{}
+			}
+		} else if h != nil && r.URL.Query().Get("id") != "" && slices.Contains(sends, name) {
+			if h.held.IsZero() {
+				h.held = time.Now()
+			}
+			early = time.Since(h.held) < holdMax
+		}
 	}); err != nil {
 		return undone(err)
 	}
 	if c.b == nil {
+		return failure(http.StatusServiceUnavailable, errNotRunning)
+	}
+	if early {
+		// WhatsApp would take nothing yet: the client's queue asks again.
 		return failure(http.StatusServiceUnavailable, errNotRunning)
 	}
 	if own := calls[name]; own != nil {
@@ -648,13 +729,16 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 	var h *hub
 	var hello wire.Hello
 	enter := func() {
-		if !slices.ContainsFunc(s.o.Control.Accounts(), func(a wire.Account) bool { return a.Dir == dir }) {
+		as := s.o.Control.Accounts()
+		at := slices.IndexFunc(as, func(a wire.Account) bool { return a.Dir == dir })
+		if at < 0 {
 			return
 		}
-		h = s.join(dir)
+		h = s.join(dir, client)
 		s.o.Control.Use(dir, true)
 		var b model.Backend
 		b, hello = s.o.Control.Account(dir)
+		hello.ID = as[at].ID
 		h.sharePrefs(b)
 		hello.Proto, hello.Prefs = wire.Proto, h.prefs
 		if _, _, ok := h.next(canceled, cursor, 0); ok {
@@ -682,10 +766,15 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 	defer s.leave(dir, h, client)
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
+	s.mu.Lock()
+	retoken := s.retoken
+	s.mu.Unlock()
 	go func() {
 		select {
 		case <-s.stop:
 			cancel()
+		case <-retoken:
+			cancel() // it comes back with the new one, or is told
 		case <-ctx.Done():
 		}
 	}()
@@ -702,7 +791,10 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 	}
 	cursor = hello.Cursor
 	for ctx.Err() == nil {
-		ls, next, ok := h.next(ctx, cursor, pulse)
+		if s.silent(client) {
+			return
+		}
+		ls, next, ok := h.next(ctx, cursor, min(pulse, silentMax))
 		if !ok {
 			return // it comes back, and is told to read everything again
 		}
@@ -732,6 +824,21 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// silentMax is how long a client with a stream may ask for nothing: it says
+// it's here more often than that (client's stay). What a stream writes goes
+// into the socket for minutes after the other end fell asleep, and the
+// account would show as online all that time. Tests shorten it.
+var silentMax = 45 * time.Second
+
+func (s *Server) silent(client string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return client != "" && time.Since(s.heard[client]) > silentMax
+}
+
+// here is a client with a stream saying it's still there, which auth notes.
+func (s *Server) here(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
+
 // canceled is a context that doesn't wait.
 var canceled = func() context.Context {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -740,7 +847,7 @@ var canceled = func() context.Context {
 }()
 
 // join adds a stream to an account's hub, making it for the first.
-func (s *Server) join(dir string) *hub {
+func (s *Server) join(dir, client string) *hub {
 	s.ctl.mu.Lock()
 	defer s.ctl.mu.Unlock()
 	h := s.ctl.hubs[dir]
@@ -749,6 +856,7 @@ func (s *Server) join(dir string) *hub {
 		s.ctl.hubs[dir] = h
 	}
 	h.streams++
+	h.clients[client]++
 	if h.idle != nil {
 		h.idle.Stop()
 		h.idle = nil
@@ -764,7 +872,23 @@ func (s *Server) leave(dir string, h *hub, client string) {
 		return // the app closes, or starts another server
 	default:
 	}
-	_ = s.do(func() { s.front(dir, h, client, false) })
+	s.ctl.mu.Lock()
+	h.clients[client]--
+	last := h.clients[client] <= 0
+	if last {
+		delete(h.clients, client)
+	}
+	s.ctl.mu.Unlock()
+	if last { // else it has another already, begun before this one's end showed
+		_ = s.do(func() {
+			s.ctl.mu.Lock()
+			back := h.clients[client] > 0
+			s.ctl.mu.Unlock()
+			if !back {
+				s.front(dir, h, client, false)
+			}
+		})
+	}
 	s.ctl.mu.Lock()
 	defer s.ctl.mu.Unlock()
 	if h.streams--; h.streams > 0 {
@@ -795,24 +919,46 @@ func (s *Server) files() string {
 	return filepath.Join(dir, "remote-files")
 }
 
-// sweep deletes the files put here a while ago, or all of them.
-func (s *Server) sweep(all bool) {
+// sweep deletes the files put here a while ago. The newer ones stay when
+// the server starts: a client's call that names one may be on its way.
+func (s *Server) sweep() {
 	ds, _ := os.ReadDir(s.files())
 	for _, d := range ds {
-		if i, err := d.Info(); all || err == nil && time.Since(i.ModTime()) > filesKept {
+		if i, err := d.Info(); err == nil && time.Since(i.ModTime()) > filesKept {
 			_ = os.RemoveAll(filepath.Join(s.files(), d.Name()))
 		}
 	}
 }
 
+// fileName makes the name a file had on the other computer one it can have
+// here: Windows allows fewer than Linux, and Linux fewer bytes.
+func fileName(name string, windows bool) string {
+	name = name[strings.LastIndexAny(name, `/\`)+1:]
+	if windows {
+		name = strings.TrimRight(strings.Map(func(r rune) rune {
+			if r < 32 || strings.ContainsRune(`<>:"|?*`, r) {
+				return '_'
+			}
+			return r
+		}, name), ". ")
+		if stem, _, _ := strings.Cut(name, "."); !filepath.IsLocal(stem) {
+			name = "_" + name // CON, NUL...
+		}
+	}
+	if ext := filepath.Ext(name); len(name) > 240 && len(ext) < 40 {
+		name = strings.ToValidUTF8(name[:240-len(ext)], "") + ext
+	}
+	if strings.Trim(name, "._") == "" {
+		return "file"
+	}
+	return name
+}
+
 func (s *Server) putFile(w http.ResponseWriter, r *http.Request) {
 	rc := http.NewResponseController(w)
 	_ = rc.SetWriteDeadline(time.Time{}) // answer sets it
-	s.sweep(false)
-	name := filepath.Base(filepath.Clean("/" + strings.ReplaceAll(r.URL.Query().Get("name"), `\`, "/")))
-	if name == "/" || name == "." || name == string(filepath.Separator) {
-		name = "file"
-	}
+	s.sweep()
+	name := fileName(r.URL.Query().Get("name"), runtime.GOOS == "windows")
 	path, err := func() (string, error) {
 		if err := os.MkdirAll(s.files(), 0o700); err != nil {
 			return "", err

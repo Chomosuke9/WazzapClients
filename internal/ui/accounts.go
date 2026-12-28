@@ -318,6 +318,11 @@ func (h *host) openSwitch(s *acctSwitch) {
 // savePicture keeps the picture of the account cur, whose IDs are ids,
 // at path, for the switcher.
 func savePicture(cur model.Backend, ids []string, path string) {
+	// The one that's here first: the others are asked of another computer,
+	// which may not answer.
+	if i := slices.IndexFunc(ids, cur.AvatarKnown); i > 0 {
+		ids = []string{ids[i]}
+	}
 	for _, id := range ids {
 		if id == "" {
 			continue
@@ -372,6 +377,20 @@ func (h *host) switchOpened(o switchOpened) {
 			h.armBg()
 		}
 		h.toast("Couldn't open the account: " + o.err.Error())
+		if h.inUse[s.dir] {
+			h.applyMode(s.dir) // it waited for the switch
+		}
+		h.afterSwitch(s, false)
+		return
+	}
+	if l.Find(s.dir) == nil {
+		// It left the list meanwhile (forgetElsewhere).
+		h.leaving = false
+		o.b.Close()
+		_ = os.RemoveAll(l.Path(s.dir))
+		if s.bg != nil && s.bg.notes != nil {
+			s.bg.notes.clear()
+		}
 		h.afterSwitch(s, false)
 		return
 	}
@@ -493,12 +512,8 @@ func (h *host) useBackend(b model.Backend, bg *bgAccount, seed *uiSeed) {
 	running := bg != nil && bg.b != nil
 	h.conn, h.queue, h.later = model.ConnEvent{}, nil, nil
 	h.sync, h.catchUp = model.SyncEvent{}, model.CatchUpEvent{}
-	if cur := h.o.Accounts.Current(); running {
+	if h.linkedConn(); running {
 		h.conn, h.sync, h.catchUp = bg.conn, bg.sync, bg.catchUp
-	} else if cur != nil && cur.Linked() {
-		// Show the chats right away; the backend reports the real state
-		// once it starts.
-		h.conn = model.ConnEvent{State: model.StateConnecting, Me: cur.Name, MeID: cur.ID}
 	}
 	h.leaving, h.leaveTo = false, ""
 	// Drafts belong to the account that was open.
@@ -568,6 +583,15 @@ func (u *UI) logout() {
 		return
 	}
 	u.backend.Logout()
+}
+
+// logoutLabel is what logging out of the open account is called: one of
+// another computer stays linked there.
+func (u *UI) logoutLabel() string {
+	if u.elsewhere() != "" {
+		return "Disconnect"
+	}
+	return "Log out"
 }
 
 // confirmLogout asks before logging out: the ⋮ menu's "Log out" sits right
@@ -1037,7 +1061,7 @@ func (u *UI) accountsSection() []settingsSection {
 	if len(u.accounts) < 2 {
 		return nil
 	}
-	sec := settingsSection{title: "Accounts on this computer",
+	sec := settingsSection{title: "Your accounts",
 		note: "Choose how each account notifies you while another one is open."}
 	now := u.now()
 	for i := range u.accounts {
@@ -1048,6 +1072,9 @@ func (u *UI) accountsSection() []settingsSection {
 			sub = "Open now"
 		case sub == "":
 			sub = a.Background.String()
+		}
+		if a.Remote != nil {
+			sub = "On " + a.Remote.Computer + " · " + sub
 		}
 		dir := a.Dir
 		sec.rows = append(sec.rows, settingRow{key: "acct:" + dir, kind: setAccount, acct: a, title: u.accountTitle(a),

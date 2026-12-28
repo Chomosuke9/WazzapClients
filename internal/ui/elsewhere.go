@@ -45,7 +45,7 @@ func OpenAccount(l *accounts.List, dir string, open func(path string) (model.Bac
 func accountOpener(l *accounts.List, dir string, open func(path string) (model.Backend, error)) func() (model.Backend, error) {
 	path := l.Path(dir)
 	if a := l.Find(dir); a != nil && a.Remote != nil {
-		c := clientConfig(*a.Remote)
+		c := clientConfig(*a.Remote, a.ID)
 		return func() (model.Backend, error) {
 			b, err := client.Open(path, c)
 			if err != nil {
@@ -57,8 +57,8 @@ func accountOpener(l *accounts.List, dir string, open func(path string) (model.B
 	return func() (model.Backend, error) { return open(path) }
 }
 
-func clientConfig(r accounts.Remote) client.Config {
-	return client.Config{URL: r.URL, Token: r.Token, Dir: r.Dir, Computer: r.Computer}
+func clientConfig(r accounts.Remote, id string) client.Config {
+	return client.Config{URL: r.URL, Token: r.Token, Dir: r.Dir, Computer: r.Computer, ID: id}
 }
 
 // clientOf is the client under a backend of withAuto's, or nil for an
@@ -103,7 +103,7 @@ func (h *host) useElsewhere(r accounts.Remote, a wire.Account) {
 			b = nil
 		}
 		if c := clientOf(b); c != nil {
-			c.Reconnect(clientConfig(r))
+			c.Reconnect(clientConfig(r, a.ID))
 		}
 		if x.Dir == l.Active {
 			h.toast("Connecting to " + r.Computer + " again…")
@@ -144,13 +144,16 @@ func connectCode(address, token string) string { return address + "/#" + token }
 
 // parseAddress reads what was typed as another computer's address: a
 // connection code too, whose token it returns, and an address without its
-// scheme or port.
+// scheme or port. Spaces and line breaks are what mail and chats wrap a long
+// one with.
 func parseAddress(s string) (address, token string, err error) {
 	bad := errors.New("That address isn't valid. It looks like http://100.64.0.1:8642.")
-	s = strings.TrimSpace(s)
-	s, token, _ = strings.Cut(s, "#")
+	s, token, _ = strings.Cut(strings.Join(strings.Fields(s), ""), "#")
 	if s == "" {
 		return "", token, errors.New("Enter the other computer's address.")
+	}
+	if ip := net.ParseIP(s); ip != nil && ip.To4() == nil {
+		s = "[" + s + "]"
 	}
 	if !strings.Contains(s, "://") {
 		s = "http://" + s
@@ -163,7 +166,9 @@ func parseAddress(s string) (address, token string, err error) {
 	if u.Port() == "" && u.Scheme == "http" {
 		host = net.JoinHostPort(u.Hostname(), strconv.Itoa(remote.DefaultPort))
 	}
-	return u.Scheme + "://" + host + strings.TrimRight(u.Path, "/"), token, nil
+	// The page a headless one links on is where its address was seen, maybe.
+	path := strings.TrimSuffix(strings.TrimRight(u.Path, "/"), "/login")
+	return u.Scheme + "://" + host + path, token, nil
 }
 
 // connectState is the Connect to another computer dialog's.
@@ -195,6 +200,7 @@ func (u *UI) openConnect() {
 	s.list.Axis = layout.Vertical
 	u.acctMenu.open, u.menu.open = false, false
 	u.dialog = dialogState{kind: dialogConnect}
+	u.requestFocus(&s.addr)
 }
 
 // typed is what the dialog's fields hold.
@@ -205,13 +211,16 @@ func (u *UI) startConnect() {
 	s := &u.connect
 	s.tried = s.typed()
 	address, token, err := parseAddress(s.addr.Text())
-	token = cmp.Or(trimSpace(s.token.Text()), token)
+	token = cmp.Or(strings.Join(strings.Fields(s.token.Text()), ""), token)
 	switch {
 	case err != nil:
 		s.err = err.Error()
 		return
 	case token == "":
 		s.err = "Enter the other computer's token."
+		return
+	case u.host != nil && u.host.remote != nil && token == u.backend.Pref(prefRemoteToken):
+		s.err = "That's this computer's own code. Paste it in " + appName + " on the other computer."
 		return
 	}
 	s.looking++
@@ -277,7 +286,7 @@ func (u *UI) connectPanel(gtx C) D {
 				// A connection code fills in both.
 				if at, token, found := strings.Cut(s.addr.Text(), "#"); found && ed == &s.addr {
 					s.addr.SetText(strings.TrimRight(at, "/"))
-					s.token.SetText(trimSpace(token))
+					s.token.SetText(strings.Join(strings.Fields(token), ""))
 				}
 			}
 		}
@@ -392,8 +401,8 @@ func (u *UI) connectAccounts(gtx C) D {
 }
 
 // layoutLoginConnect is the login screen's way to an account that is
-// linked on another computer.
-func (u *UI) layoutLoginConnect(gtx C) D {
+// linked on another computer. rest is its color while nothing points at it.
+func (u *UI) layoutLoginConnect(gtx C, rest color.NRGBA) D {
 	if len(u.accounts) == 0 {
 		return D{} // there is only this account (a preview)
 	}
@@ -404,7 +413,7 @@ func (u *UI) layoutLoginConnect(gtx C) D {
 	}
 	gtx.Constraints.Min = image.Point{}
 	return clickable(gtx, c, func(gtx C) D {
-		bg := mix(p.Frame, p.MenuHover, u.hover(gtx, c))
+		bg := mix(rest, p.MenuHover, u.hover(gtx, c))
 		return background(gtx, bg, 18, func(gtx C) D {
 			return vcenter(gtx, gtx.Dp(36), func(gtx C) D {
 				return layout.Inset{Left: 14, Right: 16}.Layout(gtx, func(gtx C) D {

@@ -1549,9 +1549,22 @@ The token gives full access, on purpose (the user's choice): no scopes, nothing 
   `watched` and `announced`. One that blocks goes in `control.go`'s `anywhere` or `whenAsync`.
 - A new `model.Event` needs its entry in `wire`'s `events`; `TestEveryEvent` and `TestEveryMethod` say so.
 - Paths mean nothing on the other computer: a method given a file uploads it first
-  (`withFiles`, `/v1/files`), and one that saves a file saves it on B.
+  (`post`, kept over a restart in `posts.json`; `withFiles` only where someone waits for
+  the answer; `/v1/files`), and one that saves a file saves it on B.
+- A connection dies without a word (sleep, another Wi-Fi): what waits for the network
+  takes its context from `living`, which ends with the stream, and is done again. A client
+  says it's there every 15 s (`/v1/here`), or A drops its stream after 45 (`silentMax`).
+- A repeated call isn't done twice, by its ID, over A's restart too (`remote-calls`); one
+  that sends must be in `control.go`'s `sends`, which also holds it while the account
+  connects.
+- An account is told by its `Hello.ID`, not its Dir alone: another may be linked in its place.
+- In `remote/client`, never take `b.mu` and then the media's `x.mu`: they're taken the other way
+  round, and the window hung for good.
+- Several windows can have one account: act on an event that answers a request (a joined
+  group) only if this window asked.
 - Preferences are B's own (theme, zoom, notifications...), except `wire.SharedPrefs`,
   which are the account's: a new one that changes what the account does goes there.
+  A `PrefsEvent` has the window read them again (`loadShared`).
 - Bots, /afk's replies and schedules of earlier versions run on A alone: on B `withAuto`
   gives `auto.Follow`, which only shows and sets them, and `u.bots` is nil.
 - An account in use from B stays connected on A whatever its mode (`host.inUse`), and is

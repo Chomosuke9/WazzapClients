@@ -282,7 +282,20 @@ func newHost(b model.Backend, o Options) *host {
 	}
 	h.notes = h.newNotifier(b, dir)
 	h.openNotes(h.notes)
+	h.linkedConn()
 	return h
+}
+
+// linkedConn is the open account's state until its backend tells it: its
+// chats show right away, not the login screen, which would stay for one of
+// another computer that is off.
+func (h *host) linkedConn() {
+	if h.o.Accounts == nil {
+		return
+	}
+	if cur := h.o.Accounts.Current(); cur != nil && cur.Linked() {
+		h.conn = model.ConnEvent{State: model.StateConnecting, Me: cur.Name, MeID: cur.ID}
+	}
 }
 
 // closeAll closes every account's backend as the app quits, together.
@@ -403,6 +416,8 @@ type host struct {
 	// inUse are the accounts, by Dir, that other computers use, and
 	// inFront those one of them has in its window (control.go).
 	inUse, inFront map[string]bool
+	// usedUp are those in use only until what they send went.
+	usedUp map[string]bool
 	// headless is set in the headless mode (headless.go).
 	headless *headlessHost
 }

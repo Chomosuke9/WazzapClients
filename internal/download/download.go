@@ -194,7 +194,7 @@ type Export struct {
 // ("dd/mm/yyyy, HH:MM - Name: text", with media left out), to a file in the
 // Downloads folder. page reads messages, as model.Backend's MessagesFrom.
 // It returns what to tell the user.
-func ExportChat(page func(chatID, id string, limit int) []*model.Message, x Export) (string, error) {
+func ExportChat(page func(chatID, id string, limit int) ([]*model.Message, error), x Export) (string, error) {
 	const failed = "Couldn't export the chat."
 	f, err := Create("WhatsApp Chat with " + x.Name + ".txt")
 	if err != nil {
@@ -208,7 +208,13 @@ func ExportChat(page func(chatID, id string, limit int) []*model.Message, x Expo
 	lines := 0
 pages:
 	for id := x.First; id != ""; {
-		msgs := page(x.ChatID, id, size+1)
+		msgs, err := page(x.ChatID, id, size+1)
+		if err != nil {
+			// Half a chat isn't kept as if it were all of it.
+			_ = f.Close()
+			_ = os.Remove(path)
+			return failed, err
+		}
 		id = ""
 		if len(msgs) > size {
 			id = msgs[size].ID

@@ -1566,6 +1566,12 @@ type MessagesEvent struct{ ChatID string }
 
 func (MessagesEvent) isEvent() {}
 
+// PrefsEvent says that preferences changed elsewhere: those of an account
+// of another computer that are the account's.
+type PrefsEvent struct{}
+
+func (PrefsEvent) isEvent() {}
+
 // MessageEvent inserts or updates a message (matched by ID).
 type MessageEvent struct {
 	Msg *Message

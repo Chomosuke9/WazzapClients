@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"log"
+	"maps"
 	"net"
 	"slices"
 	"strconv"
@@ -100,6 +101,15 @@ func (h *host) stopRemote() {
 	if h.remote != nil {
 		h.remote.Close()
 		h.remote = nil
+		// Nobody uses the accounts any more; a computer that comes back to
+		// the next server says so again.
+		c := remoteControl{h}
+		for dir := range maps.Clone(h.inFront) {
+			c.Front(dir, false)
+		}
+		for dir := range maps.Clone(h.inUse) {
+			c.Use(dir, false)
+		}
 	}
 }
 
@@ -170,6 +180,9 @@ func remoteURLs(st remote.Status, port int) (urls []string, local bool) {
 	}
 	if all {
 		for _, ip := range remote.TailscaleIPs() {
+			urls = append(urls, "http://"+net.JoinHostPort(ip.String(), p))
+		}
+		for _, ip := range remote.LocalIPs() {
 			urls = append(urls, "http://"+net.JoinHostPort(ip.String(), p))
 		}
 	}

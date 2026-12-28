@@ -148,17 +148,20 @@ func (u *UI) layoutSettingsList(gtx C) D {
 					})
 				}
 				k := i - 1
-				return u.layoutListItem(gtx, &s.items[k], settingsItem(k), settingsGeom)
+				return u.layoutListItem(gtx, &s.items[k], u.settingsItem(k), settingsGeom)
 			})
 		}),
 	)
 }
 
 // settingsItem is the list row of category k.
-func settingsItem(k int) listItem {
+func (u *UI) settingsItem(k int) listItem {
 	it := settingsItems[k]
 	if k == settingChats {
 		it.glyph = func(gtx C, col color.NRGBA) D { return chatsOutline(gtx, 26, col) }
+	}
+	if k == settingLogout {
+		it.title = u.logoutLabel()
 	}
 	return it
 }
@@ -233,9 +236,9 @@ func (u *UI) layoutSettingsHits(gtx C, q string) D {
 			return u.scrollList(gtx, &s.list, len(s.hits), func(gtx C, i int) D {
 				h := s.hits[i]
 				if h.key == "" {
-					return u.layoutListItem(gtx, &s.items[h.category], settingsItem(h.category), settingsGeom)
+					return u.layoutListItem(gtx, &s.items[h.category], u.settingsItem(h.category), settingsGeom)
 				}
-				it := settingsItem(h.category)
+				it := u.settingsItem(h.category)
 				it.title, it.sub, it.danger = h.title, it.title, false
 				if h.sub != "" {
 					it.sub += " › " + settingsSubTitle(h.sub)

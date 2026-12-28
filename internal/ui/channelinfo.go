@@ -499,6 +499,9 @@ func (u *UI) channelPhotoButton(gtx C) D {
 // channelCreated opens the channel CreateChannel made, or says why it
 // couldn't.
 func (u *UI) channelCreated(e model.ChannelCreatedEvent) {
+	if !u.channel.creating {
+		return // another computer's window asked (control.go)
+	}
 	u.channel.creating = false
 	if e.Err != "" {
 		u.toast(e.Err)

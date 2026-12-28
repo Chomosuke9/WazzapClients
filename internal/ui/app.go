@@ -49,6 +49,7 @@ var filterNames = [...]string{"All", "Unread", "Favourites", "Groups", "Communit
 // It is only touched from the window goroutine; backend updates arrive
 // through Backend.Poll.
 type UI struct {
+	joining string // the invite code Join was clicked for
 	// seed is what Start shows first, read already as the account opened
 	// (the host's openSwitch), or nil.
 	seed *uiSeed
@@ -930,6 +931,16 @@ func (u *UI) layoutWindow(gtx C) D {
 	// While an account logs out for another to open, it keeps its
 	// chats on screen instead of flashing the login screen.
 	if !u.conn.State.LoggedIn() && !u.leaving() {
+		u.applyFocus(gtx)
+		for {
+			ev, ok := gtx.Event(key.Filter{Name: key.NameEscape})
+			if !ok {
+				break
+			}
+			if e, ok := ev.(key.Event); ok && e.State == key.Press && (u.dialog.isOpen() || u.acctMenu.open) {
+				u.escape()
+			}
+		}
 		u.updateLogin(gtx)
 		u.layoutLogin(gtx)
 		u.layoutLoginSwitch(gtx)
@@ -1640,6 +1651,9 @@ func (u *UI) applyEvents() {
 			}
 		case model.ChatLockEvent:
 			u.chatLock.read = false
+		case model.PrefsEvent:
+			u.loadShared()
+			u.settings.stale = true
 		case model.StatusEvent:
 			u.statuses = u.backend.Statuses()
 			u.statusPrivacyEvent()

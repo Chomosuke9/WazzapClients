@@ -27,6 +27,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"io"
@@ -38,6 +39,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/chomosuke9/wazzapclients/internal/model"
@@ -49,12 +51,15 @@ type Config struct {
 	URL, Token string
 	// Dir is the account's there, and Computer that computer's name.
 	Dir, Computer string
+	// ID is the account's own JID, "" while it isn't known: another one
+	// may take its Dir.
+	ID string
 }
 
 // Timings; tests shorten them.
 var (
 	retryMin = time.Second
-	retryMax = 15 * time.Second
+	retryMax = 5 * time.Second
 	// quietMax is how long a stream may say nothing: it says it's alive
 	// every 10 seconds.
 	quietMax = 25 * time.Second
@@ -79,10 +84,17 @@ type Backend struct {
 	up     bool // the stream is open
 	// stop ends the stream under way, to open another, and nudge the wait
 	// for the next.
-	stop       context.CancelFunc
-	nudge      chan struct{}
+	stop context.CancelFunc
+	// live ends with the stream: what's asked again after a lost connection
+	// doesn't wait on the dead one.
+	live  context.Context
+	nudge chan struct{}
+	// mute is set while nothing comes from the other computer that was
+	// asked for: the connection may be dead without a word.
+	mute       atomic.Bool
 	background bool
-	missed     map[string]bool // chats a page of couldn't be read
+	missed     map[string]bool  // chats a page of couldn't be read
+	listens    []jsontext.Value // the script events listened to
 	transfers  map[string]model.Transfer
 	telling    map[string]*telling // see once
 	marks      marks
@@ -91,6 +103,7 @@ type Backend struct {
 	cache cache
 	queue queue
 	media media
+	posts posts
 }
 
 // Open opens the account c names, whose copy is kept in dir. It doesn't
@@ -109,11 +122,13 @@ func Open(dir string, c Config) (*Backend, error) {
 		transfers: map[string]model.Transfer{}, telling: map[string]*telling{}}
 	b.conn = model.ConnEvent{State: model.StateConnecting}
 	b.ctx, b.end = context.WithCancel(context.Background())
+	b.live = b.ctx
 	if b.id, err = clientID(dir); err != nil {
 		return nil, err
 	}
 	b.prefs.open(filepath.Join(dir, "prefs.json"))
 	b.cache.open(b)
+	b.posts.open(b)
 	b.media.open(b)
 	b.queue.open(b)
 	return b, nil
@@ -159,7 +174,11 @@ func (e *callError) Error() string { return e.msg }
 // is: the other computer wasn't reached, or was busy.
 func passing(err error) bool {
 	var e *callError
-	return err != nil && (!errors.As(err, &e) || e.code == http.StatusServiceUnavailable || e.code == http.StatusUnauthorized)
+	if errors.As(err, new(badFile)) {
+		return false
+	}
+	return err != nil && (!errors.As(err, &e) || e.code == http.StatusServiceUnavailable || e.code == http.StatusUnauthorized ||
+		e.code == http.StatusBadGateway || e.code == http.StatusGatewayTimeout) // of a proxy in between
 }
 
 func (c Config) request(ctx context.Context, method, path string, q url.Values, body io.Reader) (*http.Request, error) {
@@ -190,6 +209,18 @@ func (b *Backend) Reconnect(c Config) {
 
 // send sends a request and returns its answer, if it's a good one.
 func (b *Backend) send(ctx context.Context, method, path string, q url.Values, body io.Reader, size int64) (*http.Response, error) {
+	r, err := b.request(ctx, method, path, q, body)
+	if err != nil {
+		return nil, err
+	}
+	if size > 0 {
+		r.ContentLength = size
+	}
+	return checked(b.hc.Do(r))
+}
+
+// request makes a request about the account.
+func (b *Backend) request(ctx context.Context, method, path string, q url.Values, body io.Reader) (*http.Request, error) {
 	c := b.config()
 	q.Set("account", c.Dir)
 	r, err := c.request(ctx, method, path, q, body)
@@ -197,10 +228,7 @@ func (b *Backend) send(ctx context.Context, method, path string, q url.Values, b
 		return nil, err
 	}
 	r.Header.Set(wire.ClientHeader, b.id)
-	if size > 0 {
-		r.ContentLength = size
-	}
-	return checked(b.hc.Do(r))
+	return r, nil
 }
 
 func checked(res *http.Response, err error) (*http.Response, error) {
@@ -235,7 +263,11 @@ func (b *Backend) call(ctx context.Context, method, id string, args []byte) ([]b
 		return nil, err
 	}
 	defer res.Body.Close()
-	return io.ReadAll(res.Body)
+	data, err := io.ReadAll(res.Body)
+	if err == nil {
+		b.mute.Store(false)
+	}
+	return data, err
 }
 
 // now calls a method and reads its results into out, waiting for it.
@@ -255,6 +287,9 @@ func (b *Backend) now(ctx context.Context, method string, args []any, out ...any
 
 // errAway is of a call while the other computer isn't reached.
 var errAway = errors.New("The other computer isn't connected.")
+
+// Reached reports whether the other computer is there.
+func (b *Backend) Reached() bool { return b.connected() }
 
 func (b *Backend) connected() bool {
 	b.mu.Lock()
@@ -305,6 +340,9 @@ func Look(ctx context.Context, address, token string) (*wire.Computer, error) {
 
 var errOtherVersion = errors.New("The two computers' versions of WazzapClients don't fit each other. Update both.")
 
+// errOtherAccount is of another account linked in the place of this one.
+var errOtherAccount = errors.New("another account is there")
+
 // Start implements model.Backend.
 func (b *Backend) Start(notify func()) {
 	b.mu.Lock()
@@ -316,7 +354,10 @@ func (b *Backend) Start(notify func()) {
 	}
 	b.goWork(b.run)
 	b.goWork(b.queue.run)
+	b.goWork(b.queue.keep)
 	b.goWork(b.media.run)
+	b.goWork(b.posts.run)
+	b.goWork(b.stay)
 	b.goWork(func() { b.prefs.run(b.ctx.Done()) })
 }
 
@@ -460,23 +501,21 @@ func (b *Backend) run() {
 		err := b.stream(&cursor)
 		b.mu.Lock()
 		b.up, b.stop = false, nil
-		was := b.conn.State
 		b.mu.Unlock()
 		if b.ctx.Err() != nil {
 			return
 		}
 		b.queue.save() // what was on its way when the connection dropped
+		// The others may be as dead, and the next stream would take one.
+		b.hc.CloseIdleConnections()
 		var e *callError
 		state := model.ConnEvent{State: model.StateOffline}
-		if was == model.StateConnecting {
-			state.State = model.StateConnecting
-		}
 		switch {
 		case errors.Is(err, errOtherVersion):
 			state = model.ConnEvent{State: model.StateError, Err: err.Error()}
 		case errors.As(err, &e) && e.code == http.StatusUnauthorized:
 			state = model.ConnEvent{State: model.StateError, Err: "Its token on " + b.Computer() + " changed. Connect to that computer again with the new one."}
-		case errors.As(err, &e) && e.code == http.StatusNotFound:
+		case errors.As(err, &e) && e.code == http.StatusNotFound, errors.Is(err, errOtherAccount):
 			state = model.ConnEvent{State: model.StateError, Err: "This account isn't on " + b.Computer() + " any more."}
 		}
 		b.setConn(state)
@@ -494,12 +533,36 @@ func (b *Backend) run() {
 	}
 }
 
+// stayEach is how often this computer says it's still there while a stream is
+// open. The other one takes it for gone after three times that.
+const stayEach = 15 * time.Second
+
+func (b *Backend) stay() {
+	t := time.NewTicker(stayEach)
+	defer t.Stop()
+	for {
+		select {
+		case <-t.C:
+		case <-b.ctx.Done():
+			return
+		}
+		if !b.connected() {
+			continue
+		}
+		ctx, cancel := b.living(stayEach)
+		if res, err := b.send(ctx, http.MethodGet, "/v1/here", url.Values{}, nil, 0); err == nil {
+			res.Body.Close()
+		}
+		cancel()
+	}
+}
+
 // stream reads events until the stream ends. cursor is where it goes on.
 func (b *Backend) stream(cursor *string) error {
 	ctx, cancel := context.WithCancel(b.ctx)
 	defer cancel()
 	b.mu.Lock()
-	b.stop = cancel
+	b.stop, b.live = cancel, ctx
 	b.mu.Unlock()
 	quiet := time.AfterFunc(quietMax, cancel)
 	defer quiet.Stop()
@@ -523,6 +586,9 @@ func (b *Backend) stream(cursor *string) error {
 			if l.Hello.Proto != wire.Proto {
 				return errOtherVersion
 			}
+			if id := b.config().ID; id != "" && l.Hello.ID != "" && id != l.Hello.ID {
+				return errOtherAccount
+			}
 			b.hello(l.Hello)
 			*cursor = l.Hello.Cursor
 			continue
@@ -534,13 +600,32 @@ func (b *Backend) stream(cursor *string) error {
 	}
 }
 
-// hello begins a stream.
-func (b *Backend) hello(h *wire.Hello) {
-	for k, v := range h.Prefs {
+// sharedPrefs takes in the preferences the other computer has.
+func (b *Backend) sharedPrefs(m map[string]string) {
+	changed := false
+	for k, v := range m {
+		changed = changed || b.prefs.get(k) != v
 		b.prefs.set(k, v)
 	}
+	if changed {
+		b.emit(model.PrefsEvent{})
+	}
+}
+
+// hello begins a stream.
+func (b *Backend) hello(h *wire.Hello) {
+	ps := make(map[string]string, len(wire.SharedPrefs))
+	for _, k := range wire.SharedPrefs {
+		if !b.queue.setting(k) { // else it changed here meanwhile
+			ps[k] = h.Prefs[k] // one left out isn't set there (any more)
+		}
+	}
+	b.sharedPrefs(ps)
 	b.mu.Lock()
 	b.up = true
+	if b.cfg.ID == "" {
+		b.cfg.ID = h.ID
+	}
 	bg := b.background
 	missed := b.missed
 	b.missed = map[string]bool{}
@@ -551,19 +636,30 @@ func (b *Backend) hello(h *wire.Hello) {
 	}
 	if !bg {
 		b.goWork(b.tellFront)
-		b.ahead("", "Account", "ChatLock", "Lists", "Statuses", "Channels", "Communities")
+		b.ahead("", "Account", "ChatLock", "Lists", "Statuses", "Channels", "Communities", "Contacts")
 	}
 	b.setConn(h.Conn)
 	b.emit(h.Sync, h.CatchUp)
 	b.queue.wake()
 	b.media.wake()
+	b.posts.wake()
 	if h.Reset {
+		b.goWork(b.listen)
 		b.goWork(b.reload)
 		return
 	}
+	b.askOwed()
 	for id := range missed {
 		b.emit(model.MessagesEvent{ChatID: id}, model.OlderEvent{ChatID: id})
 	}
+}
+
+// living is a context that ends with the stream open now, or after d.
+func (b *Backend) living(d time.Duration) (context.Context, context.CancelFunc) {
+	b.mu.Lock()
+	ctx := b.live
+	b.mu.Unlock()
+	return context.WithTimeout(ctx, d)
 }
 
 // reload has the window read again all it shows.
@@ -572,9 +668,11 @@ func (b *Backend) reload() {
 	ctx, cancel := context.WithTimeout(b.ctx, callMax)
 	defer cancel()
 	if b.now(ctx, "Transfers", nil, &ts) == nil {
+		// Not with b.mu held: the media take theirs first.
+		busy := b.media.moving()
 		b.mu.Lock()
 		for k := range b.transfers {
-			if !b.media.busy(k) {
+			if !busy[k] {
 				delete(b.transfers, k)
 			}
 		}
@@ -607,7 +705,7 @@ func (b *Backend) reload() {
 func (b *Backend) line(l wire.Line) {
 	switch {
 	case l.Pref != nil:
-		b.prefs.set(l.Pref.Key, l.Pref.Value)
+		b.sharedPrefs(map[string]string{l.Pref.Key: l.Pref.Value})
 		return
 	case l.Chats:
 		b.tellChats()
@@ -621,6 +719,11 @@ func (b *Backend) line(l wire.Line) {
 	}
 	switch e := ev.(type) {
 	case model.ConnEvent:
+		if e.State == model.StateOnline {
+			// Asked while WhatsApp wasn't connected there, an info is what
+			// was kept: the next one asked for is fetched.
+			b.cache.stale([]string{"Info"})
+		}
 		b.setConn(e)
 		return
 	case model.MessageEvent:
@@ -629,8 +732,10 @@ func (b *Backend) line(l wire.Line) {
 		}
 		b.queue.arrived(e.Msg.ID)
 		b.cache.staleChat("Page", e.Msg.ChatID)
+		b.cache.changed(*e.Msg)
 	case model.ReceiptEvent:
 		b.cache.staleChat("Page", e.ChatID)
+		b.cache.receipts(e)
 	case model.DeletedEvent:
 		b.cache.staleChat("Page", e.ChatID)
 	case model.LabelEvent:
@@ -641,9 +746,15 @@ func (b *Backend) line(l wire.Line) {
 		}
 		b.cache.stale([]string{"Chats"})
 		b.cache.staleChat("Page", e.Chat.ID)
+		if !e.Chat.IsGroup {
+			b.cache.staleChat("Info", e.Chat.ID) // its timer
+		}
 	case model.AvatarEvent:
 		b.media.dropAvatar(e.ID)
 	case model.TransferEvent:
+		if e.End && b.media.moving()[e.ChatID+"/"+e.MsgID] {
+			return // the other computer has it; it's on its way here
+		}
 		b.transfer(e)
 		return
 	case model.MediaEvent:

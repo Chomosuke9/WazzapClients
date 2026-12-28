@@ -214,7 +214,7 @@ func demoPosts(id string, at time.Time) []*model.Message {
 func (b *Backend) Start(notify func()) {
 	b.notify = notify
 	b.bg.starts++
-	b.bg.closed = false
+	b.bg.closed.Store(false)
 	me := b.meName
 	if me == "" {
 		me = "Me Myself"

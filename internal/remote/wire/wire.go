@@ -16,7 +16,9 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
+	"time"
 
 	"github.com/chomosuke9/wazzapclients/internal/auto"
 	"github.com/chomosuke9/wazzapclients/internal/model"
@@ -59,6 +61,9 @@ type Hello struct {
 	// be old.
 	Cursor string
 	Reset  bool
+	// ID is the account's own JID, once linked: its Dir can hold another
+	// account than the client knows.
+	ID string
 	// Conn, Sync and CatchUp are what the account is at.
 	Conn    model.ConnEvent
 	Sync    model.SyncEvent
@@ -102,9 +107,54 @@ var options = json.JoinOptions(
 	json.FormatNilMapAsNull(true),
 	jsontext.AllowInvalidUTF8(true),
 	jsonv1.FormatDurationAsNano(true),
-	json.WithMarshalers(json.MarshalToFunc(marshalNode)),
-	json.WithUnmarshalers(json.UnmarshalFromFunc(unmarshalNode)),
+	json.WithMarshalers(json.JoinMarshalers(json.MarshalToFunc(marshalNode), json.MarshalToFunc(marshalTime), json.MarshalToFunc(marshalFloat))),
+	json.WithUnmarshalers(json.JoinUnmarshalers(json.UnmarshalFromFunc(unmarshalNode), json.UnmarshalFromFunc(unmarshalTime))),
 )
+
+// maxYear is the last JSON's times can name. An event's or an offer's is
+// whatever its sender wrote (milliseconds for seconds, say): one that's
+// past it must not take the page with it down.
+const maxYear = 9999
+
+func marshalTime(enc *jsontext.Encoder, t time.Time) error {
+	t = t.UTC()
+	switch y := t.Year(); {
+	case y > maxYear:
+		t = time.Date(maxYear, 12, 31, 0, 0, 0, 0, time.UTC)
+	case y < 0:
+		t = time.Time{}
+	}
+	return enc.WriteToken(jsontext.String(t.Format(time.RFC3339Nano)))
+}
+
+// unmarshalTime reads a time into this computer's time zone, which is what
+// the window shows it in.
+func unmarshalTime(dec *jsontext.Decoder, t *time.Time) error {
+	tok, err := dec.ReadToken()
+	if err != nil {
+		return err
+	}
+	if tok.Kind() == jsontext.KindNull {
+		*t = time.Time{}
+		return nil
+	}
+	x, err := time.Parse(time.RFC3339, tok.String())
+	if err != nil || x.IsZero() {
+		*t = time.Time{}
+		return err
+	}
+	*t = x.Local()
+	return nil
+}
+
+// marshalFloat writes the numbers JSON doesn't have, such as a place's
+// that a sender made up, as 0.
+func marshalFloat(enc *jsontext.Encoder, f float64) error {
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return enc.WriteToken(jsontext.Int(0))
+	}
+	return errors.ErrUnsupported
+}
 
 // Marshal writes v as JSON, without the struct fields that are zero.
 func Marshal(v any) ([]byte, error) { return json.Marshal(v, options) }

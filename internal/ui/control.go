@@ -71,7 +71,17 @@ func (h *host) openDir() string {
 // connected here (bgMode).
 func (c remoteControl) Use(dir string, on bool) {
 	h := c.h
+	delete(h.usedUp, dir)
 	if h.inUse[dir] == on {
+		return
+	}
+	if bg := h.bg[dir]; !on && bg != nil && bg.b != nil && len(bg.sending) > 0 {
+		// What it sent is on its way still: closed now, it would be lost.
+		// bgEvents ends the use once it went.
+		if h.usedUp == nil {
+			h.usedUp = map[string]bool{}
+		}
+		h.usedUp[dir] = true
 		return
 	}
 	if h.inUse == nil {

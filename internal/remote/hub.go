@@ -26,8 +26,10 @@ type hub struct {
 	size  int         // the bytes of their events
 	// changed is closed, and made anew, when a line comes.
 	changed chan struct{}
-	streams int         // open now
-	idle    *time.Timer // ends the hub, while none is
+	streams int            // open now
+	clients map[string]int // their clients: one that reconnects has two for a while
+	held    time.Time      // since when calls wait for the account to connect
+	idle    *time.Timer    // ends the hub, while none is
 
 	// On the UI goroutine only:
 	prefs  map[string]string // the shared preferences, as last told
@@ -52,7 +54,7 @@ const (
 func newHub() *hub {
 	var b [4]byte
 	_, _ = rand.Read(b[:])
-	return &hub{epoch: hex.EncodeToString(b[:]), changed: make(chan struct{}), prefs: map[string]string{}, fronts: map[string]bool{}}
+	return &hub{epoch: hex.EncodeToString(b[:]), changed: make(chan struct{}), prefs: map[string]string{}, fronts: map[string]bool{}, clients: map[string]int{}}
 }
 
 // add queues a line and wakes the streams.

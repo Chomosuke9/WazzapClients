@@ -508,6 +508,9 @@ func (a *Backend) Ghost() bool {
 // that way, as from another computer (Follow).
 func (a *Backend) SetPref(key, value string) {
 	a.Backend.SetPref(key, value)
+	if a.follow {
+		return // read from the pref each time: it may change on the other computer
+	}
 	switch key {
 	case model.PrefGhost:
 		a.ghost = value == "on"

@@ -2,6 +2,7 @@ package client
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json/jsontext"
 	"errors"
 	"image"
@@ -35,7 +36,11 @@ type there struct {
 	conn        model.ConnEvent
 	used, front bool
 	sent        []string
+	dir         string // the server's, or a new one
 }
+
+// accountGone has the account not run for now, while it's set and says so.
+var accountGone func() bool
 
 const token = "secret"
 
@@ -66,7 +71,7 @@ func (h *there) poke() {
 
 func (h *there) serve() {
 	s := remote.Start(remote.Options{Port: h.port, Hosts: []string{"localhost"}, Token: token, Version: "test",
-		Do: h.call, Host: h, Control: control{h}, Dir: h.t.TempDir()})
+		Do: h.call, Host: h, Control: control{h}, Dir: cmp.Or(h.dir, h.t.TempDir())})
 	h.in(func() { h.s = s })
 	for range 100 {
 		if len(h.s.Status().Addrs) > 0 {
@@ -127,6 +132,9 @@ func (c control) Accounts() []wire.Account {
 	return []wire.Account{{Name: "Me Myself", ID: "me@lid", Open: true}}
 }
 func (c control) Account(dir string) (model.Backend, wire.Hello) {
+	if accountGone != nil && accountGone() {
+		return nil, wire.Hello{}
+	}
 	return c.h.b, wire.Hello{Conn: c.h.conn}
 }
 func (c control) Use(dir string, on bool)           { c.h.used = on }

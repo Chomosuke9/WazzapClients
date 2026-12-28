@@ -1,12 +1,16 @@
 package mock
 
-import "github.com/chomosuke9/wazzapclients/internal/model"
+import (
+	"sync/atomic"
+
+	"github.com/chomosuke9/wazzapclients/internal/model"
+)
 
 // bgState is how a demo backend ran, for tests of background accounts.
 type bgState struct {
 	on      bool // SetBackground
 	starts  int
-	closed  bool
+	closed  atomic.Bool     // it's closed on a goroutine
 	offline []model.Message // waiting for the next Start, as WhatsApp keeps them
 }
 
@@ -20,10 +24,10 @@ func (b *Backend) Background() bool { return b.bg.on }
 func (b *Backend) Starts() int { return b.bg.starts }
 
 // Close stops the backend; Start starts it again.
-func (b *Backend) Close() { b.bg.closed = true }
+func (b *Backend) Close() { b.bg.closed.Store(true) }
 
 // Closed reports whether it was closed since it last started.
-func (b *Backend) Closed() bool { return b.bg.closed }
+func (b *Backend) Closed() bool { return b.bg.closed.Load() }
 
 // QueueOffline keeps a message from who in chat for the next Start, as
 // WhatsApp keeps the messages of a device that isn't connected.

@@ -164,12 +164,18 @@ func (u *UI) layoutLogin(gtx C) D {
 	dims := fill(gtx, bg)
 	gtx.Constraints.Min = gtx.Constraints.Max
 
+	// A window too low for what's under the card has it in the corner.
+	low := gtx.Constraints.Max.Y < gtx.Dp(720)
+	connect := func(gtx C) D { return u.layoutLoginConnect(gtx, p.Frame) }
+	if low {
+		connect = layout.Spacer{}.Layout
+	}
 	layout.Center.Layout(gtx, func(gtx C) D {
 		gtx.Constraints.Max.X = min(gtx.Constraints.Max.X-gtx.Dp(64), gtx.Dp(1000))
 		return layout.Flex{Axis: layout.Vertical, Alignment: layout.Middle}.Layout(gtx,
 			layout.Rigid(u.layoutLoginCard),
 			layout.Rigid(layout.Spacer{Height: 20}.Layout),
-			layout.Rigid(u.layoutLoginConnect),
+			layout.Rigid(connect),
 			layout.Rigid(layout.Spacer{Height: 12}.Layout),
 			layout.Rigid(func(gtx C) D {
 				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
@@ -180,6 +186,11 @@ func (u *UI) layoutLogin(gtx C) D {
 			}),
 		)
 	})
+	if low {
+		t := op.Offset(image.Pt(gtx.Dp(16), gtx.Dp(16))).Push(gtx.Ops)
+		u.layoutLoginConnect(gtx, p.Panel)
+		t.Pop()
+	}
 	return dims
 }
 
@@ -191,10 +202,14 @@ func (u *UI) layoutLoginCard(gtx C) D {
 		if u.conn.State == model.StateError && u.elsewhere() != "" {
 			return u.layoutLoginElsewhere(gtx)
 		}
+		title, at := "Log in to WazzapClients", u.elsewhere()
+		if at != "" {
+			title = "Link an account on " + at
+		}
 		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 			layout.Flexed(1, func(gtx C) D {
 				children := []layout.FlexChild{
-					layout.Rigid(u.label(28, "Log in to WazzapClients", p.Text, labelOpts{weight: font.Light, maxLines: 1}).Layout),
+					layout.Rigid(u.label(28, title, p.Text, labelOpts{weight: font.Light, maxLines: 1}).Layout),
 					layout.Rigid(layout.Spacer{Height: 32}.Layout),
 				}
 				for i, s := range loginSteps {
@@ -216,7 +231,21 @@ func (u *UI) layoutLoginCard(gtx C) D {
 				return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
 			}),
 			layout.Rigid(layout.Spacer{Width: 48}.Layout),
-			layout.Rigid(u.layoutQR),
+			layout.Rigid(func(gtx C) D {
+				if at == "" {
+					return u.layoutQR(gtx)
+				}
+				if u.btn("elsewhere:out").Clicked(gtx) {
+					u.confirmLogout()
+				}
+				return layout.Flex{Axis: layout.Vertical, Alignment: layout.Middle}.Layout(gtx,
+					layout.Rigid(u.layoutQR),
+					layout.Rigid(layout.Spacer{Height: 16}.Layout),
+					layout.Rigid(func(gtx C) D {
+						return u.dialogButton(gtx, "elsewhere:out", dialogButton{label: "Disconnect"})
+					}),
+				)
+			}),
 		)
 	})
 	call := m.Stop()

@@ -80,7 +80,9 @@ func (b *Backend) ExportChat(chatID string, from, to time.Time) {
 			b.emit(model.NoticeEvent{Text: "This chat has no messages to export."})
 			return
 		}
-		text, err := download.ExportChat(b.MessagesFrom, download.Export{ChatID: chatID, Name: name, Me: me, First: first, From: from, To: to})
+		text, err := download.ExportChat(func(chatID, id string, limit int) ([]*model.Message, error) {
+			return b.MessagesFrom(chatID, id, limit), nil
+		}, download.Export{ChatID: chatID, Name: name, Me: me, First: first, From: from, To: to})
 		if err != nil {
 			b.log.Warnf("export %s: %v", chatID, err)
 		}

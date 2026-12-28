@@ -114,6 +114,7 @@ func TestChannelActions(t *testing.T) {
 	// Creating one opens it.
 	u.openCreateChannel()
 	st.frame()
+	u.channel.creating = true
 	u.backend.CreateChannel("Morning notes", "Short daily notes", nil)
 	u.applyEvents()
 	st.frame()

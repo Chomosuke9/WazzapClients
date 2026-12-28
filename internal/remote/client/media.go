@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -30,6 +31,9 @@ type media struct {
 	mu sync.Mutex
 	// fetches are the files on their way here, by fileKey.
 	fetches map[string]*fetch
+	// renew are the messages whose file here may be another there now (a
+	// video's HD copy): it's looked at when it's next asked for.
+	renew map[string]bool
 	// waits are for the other computer having a message's file, by chat
 	// and ID: its MediaEvent answers with whether it does.
 	waits map[string][]chan bool
@@ -42,7 +46,8 @@ type media struct {
 	ups    []*upload
 	saved  bool // their file has some
 	ready  chan struct{}
-	cancel context.CancelFunc // the first one's
+	now    *upload            // the one on its way
+	cancel context.CancelFunc // ends it
 }
 
 // fetch is a file on its way here.
@@ -59,10 +64,23 @@ type upload struct {
 	File  model.Attachment // its Path is this computer's
 	Draft model.Draft
 	Own   string // the folder with a copy made for it, to delete after
+
+	done chan struct{} // closed once it's there, or won't be
+	err  error
+}
+
+func (u *upload) transfer() model.Transfer {
+	return model.Transfer{ChatID: u.Msg.ChatID, MsgID: u.Msg.ID, Upload: true}
+}
+
+func (u *upload) end(err error) {
+	u.err = err
+	close(u.done)
 }
 
 func (x *media) open(b *Backend) {
 	x.b = b
+	x.renew = map[string]bool{}
 	x.fetches, x.waits, x.checked = map[string]*fetch{}, map[string][]chan bool{}, map[string]bool{}
 	x.checks, x.ready = make(chan struct{}, 4), make(chan struct{}, 1)
 	if data, err := os.ReadFile(x.file()); err == nil {
@@ -70,16 +88,29 @@ func (x *media) open(b *Backend) {
 		if wire.Unmarshal(data, &x.ups) != nil {
 			x.ups = nil
 		}
+		for _, u := range x.ups {
+			u.done = make(chan struct{})
+			b.transfers[u.Msg.ChatID+"/"+u.Msg.ID] = u.transfer()
+		}
 	}
 	// Copies left over of what was sent.
 	ds, _ := os.ReadDir(filepath.Join(b.dir, "outgoing"))
 	for _, d := range ds {
 		own := filepath.Join(b.dir, "outgoing", d.Name())
-		if !slices.ContainsFunc(x.ups, func(u *upload) bool { return u.Own == own }) {
+		if !b.posts.owns(own) && !slices.ContainsFunc(x.ups, func(u *upload) bool { return u.Own == own }) {
 			_ = os.RemoveAll(own)
 		}
 	}
-	go sweep(filepath.Join(b.dir, "media"), mediaBytes)
+	b.goWork(func() { // it may run for weeks
+		for {
+			sweep(filepath.Join(b.dir, "media"), mediaBytes)
+			select {
+			case <-time.After(time.Hour):
+			case <-b.ctx.Done():
+				return
+			}
+		}
+	})
 }
 
 func (x *media) file() string { return filepath.Join(x.b.dir, "uploads.json") }
@@ -165,19 +196,51 @@ func (x *media) arrived(e model.MediaEvent) bool {
 		w <- !e.Failed
 	}
 	delete(x.waits, k)
+	busy := x.fetches[k] != nil || x.fetches[k+soundKey] != nil
 	if !e.Failed {
 		_ = os.Remove(x.picturePath(e.ChatID, e.MsgID)) // it may be another now (HD)
+		if !busy {
+			x.renew[k] = true
+		}
 	}
-	return x.fetches[k] != nil || x.fetches[k+soundKey] != nil
+	return busy
 }
 
 const soundKey = "#sound"
 
-// busy reports whether a message's file moves between the computers.
-func (x *media) busy(key string) bool {
+// moving are the messages whose files move between the computers.
+func (x *media) moving() map[string]bool {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	return x.fetches[key] != nil || slices.ContainsFunc(x.ups, func(u *upload) bool { return u.Msg.ChatID+"/"+u.Msg.ID == key })
+	out := map[string]bool{}
+	for k := range x.fetches {
+		out[k] = true
+	}
+	for _, u := range x.ups {
+		out[u.Msg.ChatID+"/"+u.Msg.ID] = true
+	}
+	return out
+}
+
+// sentOff waits until a message's file is on the other computer, if it's to
+// go there, and returns why it isn't.
+func (x *media) sentOff(chat, id string) error {
+	x.mu.Lock()
+	i := slices.IndexFunc(x.ups, func(u *upload) bool { return u.Msg.ChatID == chat && u.Msg.ID == id })
+	var u *upload
+	if i >= 0 {
+		u = x.ups[i]
+	}
+	x.mu.Unlock()
+	if u == nil {
+		return nil
+	}
+	select {
+	case <-u.done:
+		return u.err
+	case <-x.b.ctx.Done():
+		return x.b.ctx.Err()
+	}
 }
 
 // await returns a channel that gets whether the other computer has a
@@ -242,17 +305,35 @@ func (x *media) fetch(m *model.Message, method, path string) *fetch {
 }
 
 // bring has the other computer download the file of m, if it hasn't, and
-// copies it to path.
+// copies it to path. When the connection drops meanwhile it goes on once
+// it's back.
 func (x *media) bring(ctx context.Context, m *model.Message, method, path string) error {
 	b := x.b
-	for range 4 {
+	if !b.connected() {
+		return errAway
+	}
+	for tries := 0; tries < 4; {
 		w := x.await(m.ChatID, m.ID)
 		var there string
-		cctx, cancel := context.WithTimeout(ctx, time.Minute)
-		err := b.now(cctx, method, []any{m}, &there)
+		live, cancel := b.living(time.Minute)
+		stop := context.AfterFunc(ctx, cancel)
+		err := b.now(live, method, []any{m}, &there)
+		stop()
 		cancel()
+		if passing(err) && ctx.Err() == nil {
+			x.stopWaiting(m.ChatID, m.ID, w)
+			select {
+			case <-time.After(retryMin):
+			case <-ctx.Done():
+			}
+			continue
+		}
+		tries++
 		if err != nil || there != "" {
 			x.stopWaiting(m.ChatID, m.ID, w)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			if err != nil {
 				return err
 			}
@@ -272,32 +353,110 @@ func (x *media) bring(ctx context.Context, m *model.Message, method, path string
 }
 
 // get copies a file of the other computer to path, telling how far it got
-// as t.
+// as t. It goes on where it stopped when the connection drops.
 func (x *media) get(ctx context.Context, there, path string, t model.Transfer) error {
-	res, err := x.b.send(ctx, http.MethodGet, "/v1/files", url.Values{"path": {there}}, nil, 0)
-	if err != nil {
-		return err
-	}
-	defer res.Body.Close()
 	part := path + ".part"
 	f, err := os.OpenFile(part, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
-	t.Total = max(res.ContentLength, 0)
-	stop := x.idle(ctx, res.Body)
-	defer stop()
-	_, err = io.Copy(f, &counted{r: res.Body, t: t, tell: x.b.transfer, stop: stop})
+	g := &getting{there: there, path: path, f: f, t: t}
+	for {
+		live, cancel := x.b.living(24 * time.Hour)
+		stop := context.AfterFunc(ctx, cancel)
+		err = x.getSome(live, g)
+		stop()
+		cancel()
+		if ctx.Err() != nil {
+			err = ctx.Err() // not that idle closed the body
+		} else if passing(err) {
+			select {
+			case <-time.After(retryMin):
+				continue
+			case <-ctx.Done():
+				err = ctx.Err()
+			}
+		}
+		break
+	}
 	if e := f.Close(); err == nil {
 		err = e
 	}
-	if err == nil {
+	if err == nil && !g.same {
 		err = os.Rename(part, path)
 	}
-	if err != nil {
+	if err != nil || g.same {
 		_ = os.Remove(part)
 	}
 	return err
+}
+
+// getting is a file that get copies.
+type getting struct {
+	there, path string
+	f           *os.File
+	t           model.Transfer
+	got         int64
+	version     string // the file's time, there
+	same        bool   // it's the one that's here already
+}
+
+// getSome copies what a connection gives of it.
+func (x *media) getSome(ctx context.Context, g *getting) error {
+	if !x.b.connected() {
+		return errAway
+	}
+	r, err := x.b.request(ctx, http.MethodGet, "/v1/files", url.Values{"path": {g.there}}, nil)
+	if err != nil {
+		return err
+	}
+	if g.got > 0 && g.version != "" {
+		r.Header.Set("Range", fmt.Sprintf("bytes=%d-", g.got))
+		r.Header.Set("If-Range", g.version)
+	}
+	res, err := checked(x.b.hc.Do(r))
+	if e := (*callError)(nil); errors.As(err, &e) && e.code == http.StatusRequestedRangeNotSatisfiable {
+		g.got = 0
+		return errAgain
+	}
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusPartialContent {
+		if st, err := os.Stat(g.path); err == nil && st.Size() == res.ContentLength {
+			g.same = true
+			return nil
+		}
+		// All of it: it's the first time, or another file by now.
+		if _, err := g.f.Seek(0, io.SeekStart); err != nil {
+			return badFile{err}
+		}
+		if err := g.f.Truncate(0); err != nil {
+			return badFile{err}
+		}
+		g.got, g.version = 0, res.Header.Get("Last-Modified")
+	}
+	g.t.Done, g.t.Total = g.got, max(res.ContentLength+g.got, 0)
+	stop := x.idle(ctx, res.Body)
+	defer stop()
+	n, err := io.Copy(local{g.f}, &counted{r: res.Body, t: g.t, tell: x.b.transfer, from: g.got})
+	g.got += n
+	return err
+}
+
+// badFile is an error of this computer's disk: trying again doesn't help.
+type badFile struct{ error }
+
+// local writes to a file here, telling its errors from the connection's.
+type local struct{ f *os.File }
+
+func (l local) Write(p []byte) (int, error) {
+	n, err := l.f.Write(p)
+	if err != nil {
+		err = badFile{err}
+	}
+	return n, err
 }
 
 // idle ends a body's read when ctx does. The function it returns stops
@@ -313,7 +472,7 @@ type counted struct {
 	r     io.Reader
 	t     model.Transfer
 	tell  func(model.TransferEvent)
-	stop  func()
+	from  int64 // what was there before, which says nothing of the speed
 	began time.Time
 	told  time.Time
 }
@@ -331,16 +490,25 @@ func (c *counted) Read(p []byte) (int, error) {
 	if c.t.Total > smallFile && now.Sub(c.told) > 200*time.Millisecond {
 		c.told = now
 		if d := now.Sub(c.began); d > time.Second {
-			c.t.Left = time.Duration(float64(d) / float64(c.t.Done) * float64(c.t.Total-c.t.Done))
+			c.t.Left = time.Duration(float64(d) / float64(max(c.t.Done-c.from, 1)) * float64(c.t.Total-c.t.Done))
 		}
 		c.tell(model.TransferEvent{Transfer: c.t})
 	}
 	return n, err
 }
 
+// noTransfer is of a file no message shows on its way.
+var noTransfer model.Transfer
+
 // put copies a file of this computer to the other one, and returns its
-// path there.
+// path there. It ends with the stream open now: a connection that died
+// without a word would hold it for minutes.
 func (x *media) put(ctx context.Context, path string, t model.Transfer) (string, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	live, done := x.b.living(24 * time.Hour)
+	defer done()
+	defer context.AfterFunc(live, cancel)()
 	f, err := os.Open(path)
 	if err != nil {
 		return "", err
@@ -372,8 +540,8 @@ func (x *media) put(ctx context.Context, path string, t model.Transfer) (string,
 // putWhenUp is put, waiting for the other computer when it's away.
 func (x *media) putWhenUp(ctx context.Context, path string) (string, error) {
 	for {
-		there, err := x.put(ctx, path, model.Transfer{})
-		if err == nil || !passing(err) || !exists(path) {
+		there, err := x.put(ctx, path, noTransfer)
+		if err == nil || !passing(err) || !readable(path) {
 			return there, err
 		}
 		select {
@@ -382,6 +550,16 @@ func (x *media) putWhenUp(ctx context.Context, path string) (string, error) {
 			return "", ctx.Err()
 		}
 	}
+}
+
+// readable reports whether a file can be read still.
+func readable(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	f.Close()
+	return exists(path)
 }
 
 // bigCopy is the largest file that's copied on the window's goroutine.
@@ -401,10 +579,12 @@ func (x *media) take(path string) (to, own string, err error) {
 		return "", "", err
 	}
 	to = filepath.Join(own, filepath.Base(path))
-	if os.Link(path, to) == nil {
-		return to, own, nil
-	}
 	if st.Size() > bigCopy {
+		// A link holds it, even if it's deleted. A link to a symlink would
+		// be one that leads nowhere from there.
+		if real, err := filepath.EvalSymlinks(path); err == nil && os.Link(real, to) == nil {
+			return to, own, nil
+		}
 		// Too big to have been made just for this: it stays where it is.
 		_ = os.RemoveAll(own)
 		return path, "", nil
@@ -422,13 +602,21 @@ func copyFile(from, to string) error {
 		return err
 	}
 	defer src.Close()
-	dst, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	// Not into to itself, which may be the same file, or be left half done.
+	part := to + ".part"
+	dst, err := os.OpenFile(part, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
 	_, err = io.Copy(dst, src)
 	if e := dst.Close(); err == nil {
 		err = e
+	}
+	if err == nil {
+		err = os.Rename(part, to)
+	}
+	if err != nil {
+		_ = os.Remove(part)
 	}
 	return err
 }
@@ -449,7 +637,7 @@ func (b *Backend) SendFile(chatID string, a model.Attachment, d model.Draft) *mo
 	if d.Text != "" {
 		m.Text = d.Shown(chatID, b.knownInfo(chatID))
 	}
-	u := &upload{Msg: m, File: a, Draft: d}
+	u := &upload{Msg: m, File: a, Draft: d, done: make(chan struct{})}
 	if data != nil {
 		// What's read is what's sent: a photo is scaled already.
 		if u.Own, err = os.MkdirTemp(filepath.Join(b.dir, "outgoing"), ""); err == nil {
@@ -474,6 +662,7 @@ func (b *Backend) SendFile(chatID string, a model.Attachment, d model.Draft) *mo
 	x.ups = append(x.ups, u)
 	x.save()
 	x.mu.Unlock()
+	b.transfer(model.TransferEvent{Transfer: u.transfer()}) // it can be canceled
 	select {
 	case x.ready <- struct{}{}:
 	default:
@@ -501,11 +690,13 @@ func (x *media) waiting(chat string) []*model.Message {
 func (x *media) run() {
 	b := x.b
 	for {
+		up := b.connected()
 		x.mu.Lock()
 		var u *upload
 		var ctx context.Context
-		if len(x.ups) > 0 && b.connected() {
+		if len(x.ups) > 0 && up {
 			u = x.ups[0]
+			x.now = u
 			ctx, x.cancel = context.WithCancel(b.ctx)
 		}
 		x.mu.Unlock()
@@ -517,15 +708,28 @@ func (x *media) run() {
 				return
 			}
 		}
-		t := model.Transfer{ChatID: u.Msg.ChatID, MsgID: u.Msg.ID, Upload: true}
-		b.transfer(model.TransferEvent{Transfer: t})
+		t := u.transfer()
 		there, err := x.put(ctx, u.File.Path, t)
-		canceled := ctx.Err() != nil
+		again := err != nil && ctx.Err() == nil && passing(err) && readable(u.File.Path)
+		x.mu.Lock()
 		x.cancel()
+		x.now = nil
+		gone := !slices.Contains(x.ups, u) // taken back
+		if !gone && !again && b.ctx.Err() == nil {
+			if err == nil {
+				a := u.File
+				a.Path = there
+				b.doing("SendFile", u.Msg, u.Msg.ChatID, a, u.Draft)
+			}
+			x.ups = slices.DeleteFunc(x.ups, func(y *upload) bool { return y == u })
+			x.save()
+			u.end(err)
+		}
+		x.mu.Unlock()
 		if b.ctx.Err() != nil {
 			return
 		}
-		if err != nil && !canceled && passing(err) && exists(u.File.Path) {
+		if again && !gone {
 			select {
 			case <-time.After(retryMin):
 			case <-x.ready:
@@ -534,20 +738,13 @@ func (x *media) run() {
 			}
 			continue
 		}
-		if err == nil {
-			a := u.File
-			a.Path = there
-			b.doing("SendFile", u.Msg, u.Msg.ChatID, a, u.Draft)
-		}
-		x.mu.Lock()
-		gone := !slices.Contains(x.ups, u) // canceled
-		x.ups = slices.DeleteFunc(x.ups, func(y *upload) bool { return y == u })
-		x.save()
-		x.mu.Unlock()
 		if u.Own != "" {
 			_ = os.RemoveAll(u.Own)
 		}
-		if err != nil && !gone {
+		if gone {
+			continue // takeBack told the rest
+		}
+		if err != nil {
 			b.notice("Couldn't send " + u.Msg.FileName + ": " + err.Error())
 			m := *u.Msg
 			m.Receipt = model.Failed
@@ -562,38 +759,57 @@ func (b *Backend) CancelTransfer(chatID, msgID string) {
 	x := &b.media
 	k := chatID + "/" + msgID
 	x.mu.Lock()
-	if f := x.fetches[k]; f != nil {
+	f := x.fetches[k]
+	x.mu.Unlock()
+	if f != nil {
 		f.cancel()
 	}
+	if !b.takeBack(chatID, msgID) {
+		b.do("CancelTransfer", chatID, msgID)
+	}
+}
+
+// takeBack drops a message whose file isn't on the other computer yet: it's
+// as if it hadn't been sent. It reports whether there was one.
+func (b *Backend) takeBack(chatID, msgID string) bool {
+	x := &b.media
+	x.mu.Lock()
 	i := slices.IndexFunc(x.ups, func(u *upload) bool { return u.Msg.ChatID == chatID && u.Msg.ID == msgID })
-	if i >= 0 {
-		own := x.ups[i].Own
-		x.ups = slices.Delete(x.ups, i, i+1)
-		x.save()
-		if i == 0 && x.cancel != nil {
-			x.cancel() // run cleans up
-		} else if own != "" {
-			_ = os.RemoveAll(own)
-		}
+	if i < 0 {
+		x.mu.Unlock()
+		return false
+	}
+	u := x.ups[i]
+	x.ups = slices.Delete(x.ups, i, i+1)
+	x.save()
+	if x.now == u {
+		x.cancel() // run cleans up
+	} else if u.Own != "" {
+		_ = os.RemoveAll(u.Own)
 	}
 	x.mu.Unlock()
-	if i >= 0 {
-		// It never got there: it's as if it hadn't been sent.
-		b.emit(model.DeletedEvent{ChatID: chatID, IDs: []string{msgID}},
-			model.TransferEvent{Transfer: model.Transfer{ChatID: chatID, MsgID: msgID, Upload: true}, End: true})
-		return
-	}
-	b.do("CancelTransfer", chatID, msgID)
+	u.end(errors.New("It was taken back."))
+	b.emit(model.DeletedEvent{ChatID: chatID, IDs: []string{msgID}})
+	b.transfer(model.TransferEvent{Transfer: u.transfer(), End: true})
+	return true
 }
 
 // MediaFile implements model.Backend.
 func (b *Backend) MediaFile(m *model.Message) string {
 	path := b.media.localPath(m)
-	if exists(path) {
-		return path
+	x, k := &b.media, m.ChatID+"/"+m.ID
+	x.mu.Lock()
+	old := x.renew[k]
+	delete(x.renew, k)
+	x.mu.Unlock()
+	if !exists(path) {
+		x.fetch(m, "MediaFile", path)
+		return ""
 	}
-	b.media.fetch(m, "MediaFile", path)
-	return ""
+	if old && m.Media == model.MediaVideo {
+		x.fetch(m, "MediaFile", path) // the one here plays until then
+	}
+	return path
 }
 
 // StickerSound implements model.Backend.
@@ -714,6 +930,27 @@ func pictureExt(path string) string {
 	return ".jpg"
 }
 
+// themePhoto is where a wallpaper set for everyone, there on the other
+// computer, is kept here. It comes in the background: a ChatThemeEvent says
+// it's here.
+func (x *media) themePhoto(chat, there string) (string, bool) {
+	path := filepath.Join(x.b.dir, "media", fileName("theme:"+there)+".wall")
+	if exists(path) {
+		return path, true
+	}
+	x.b.once("theme:"+there, func() {
+		if exists(path) {
+			return
+		}
+		ctx, cancel := context.WithTimeout(x.b.ctx, 5*time.Minute)
+		defer cancel()
+		if x.get(ctx, there, path, model.Transfer{}) == nil {
+			x.b.emit(model.ChatThemeEvent{ChatID: chat})
+		}
+	})
+	return "", false
+}
+
 func (x *media) avatarPath(id string) string {
 	return filepath.Join(x.b.dir, "avatars", fileName(id))
 }
@@ -790,8 +1027,9 @@ func (b *Backend) ProfilePhoto(id string) []byte {
 	return data
 }
 
-// withFiles does what needs files on the other computer: it copies them
-// there, sets each path in place, and calls then. paths point at the paths
+// withFiles does what needs files on the other computer and someone waits
+// for (see post): it copies them there, sets each path in place, and calls
+// then. paths point at the paths
 // of this computer. It copies the files before it returns, since they may
 // be gone after.
 func (b *Backend) withFiles(paths []*string, then func(err error)) {

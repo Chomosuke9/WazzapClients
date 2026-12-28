@@ -21,7 +21,7 @@ import (
 var (
 	waitSend   = 150 * time.Millisecond // it shows meanwhile
 	waitResult = 3 * time.Second
-	waitPage   = 10 * time.Second
+	waitPage   = 6 * time.Second
 )
 
 var _ interface {
@@ -36,7 +36,12 @@ var _ interface {
 func (b *Backend) Messages(chatID string, limit int) []*model.Message {
 	b.ahead(chatID, "PinnedMessages", "Scheduled", "SharedTheme", "Info")
 	var page jsontext.Value
-	b.ask("Page", chatID, nil, []any{"last", chatID, "", limit}, &page)
+	// By the hundred, and one that says there are more: each message more
+	// would be another answer to keep, that isn't here without the network.
+	n := max((limit+98)/100, 1)*100 + 1
+	if !b.ask("Page", chatID, nil, []any{"last", chatID, "", n}, &page) && n > 101 {
+		b.ask("Page", chatID, nil, []any{"last", chatID, "", 101}, &page)
+	}
 	ms := b.readPage(chatID, page)
 	// Those on their way there come last.
 	for _, m := range append(b.media.waiting(chatID), b.queue.waiting(chatID)...) {
@@ -49,17 +54,28 @@ func (b *Backend) Messages(chatID string, limit int) []*model.Message {
 
 // page reads messages before or from another, waiting for them.
 func (b *Backend) page(which, chatID, id string, limit int) []*model.Message {
-	ctx, cancel := context.WithTimeout(b.ctx, waitPage)
+	ms, _ := b.tryPage(which, chatID, id, limit, waitPage)
+	return ms
+}
+
+func (b *Backend) tryPage(which, chatID, id string, limit int, wait time.Duration) ([]*model.Message, error) {
+	if wait == waitPage && b.mute.Load() {
+		wait = waitNew // the window waited long enough for the last one
+	}
+	ctx, cancel := b.living(wait)
 	defer cancel()
 	var page jsontext.Value
-	if b.now(ctx, "Page", []any{which, chatID, id, limit}, &page) != nil {
+	if err := b.now(ctx, "Page", []any{which, chatID, id, limit}, &page); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			b.mute.Store(true)
+		}
 		// It isn't the end of the chat: it's read once it can be.
 		b.mu.Lock()
 		b.missed[chatID] = true
 		b.mu.Unlock()
-		return nil
+		return nil, err
 	}
-	return b.readPage(chatID, page)
+	return b.readPage(chatID, page), nil
 }
 
 // MessagesBefore implements model.Backend.
@@ -70,6 +86,22 @@ func (b *Backend) MessagesBefore(chatID, id string, limit int) []*model.Message 
 // MessagesFrom implements model.Backend.
 func (b *Backend) MessagesFrom(chatID, id string, limit int) []*model.Message {
 	return b.page("from", chatID, id, limit)
+}
+
+// pageFrom is MessagesFrom for what needs every page: it waits for the other
+// computer when it's away.
+func (b *Backend) pageFrom(chatID, id string, limit int) ([]*model.Message, error) {
+	for {
+		ms, err := b.tryPage("from", chatID, id, limit, callMax)
+		if err == nil || !passing(err) {
+			return ms, err
+		}
+		select {
+		case <-time.After(retryMin):
+		case <-b.ctx.Done():
+			return nil, b.ctx.Err()
+		}
+	}
 }
 
 // PagesAsync implements model.Backend.
@@ -139,9 +171,10 @@ func (b *Backend) Send(chatID string, d model.Draft) *model.Message {
 	j := b.doing("Send", m, chatID, d)
 	if b.connected() {
 		var sent *model.Message
-		if err := j.wait(waitSend, &sent); err == nil || errors.Is(err, j.err) {
+		if err := j.wait(waitSend, &sent); err == nil || !errors.Is(err, errLate) && j.err != nil {
 			return sent
 		}
+		b.queue.save() // the connection may be dead
 	}
 	cp := *m
 	return &cp
@@ -151,9 +184,11 @@ func (b *Backend) Send(chatID string, d model.Draft) *model.Message {
 // message that comes late comes as an event.
 func (b *Backend) sendNow(method string, args ...any) (m *model.Message) {
 	j := b.do(method, args...)
-	if b.connected() {
-		_ = j.wait(waitResult, &m)
+	if !b.connected() {
+		b.notice("It goes once " + b.Computer() + " is connected again.")
+		return nil
 	}
+	_ = j.wait(waitResult, &m)
 	return m
 }
 
@@ -196,20 +231,23 @@ func (b *Backend) SendInteractive(chatID string, d model.InteractiveDraft) *mode
 	if len(paths) == 0 {
 		return b.sendNow("SendInteractive", chatID, d)
 	}
-	b.withFiles(paths, func(err error) {
-		if err != nil {
-			b.notice("Couldn't send the message: " + err.Error())
-			return
-		}
-		b.do("SendInteractive", chatID, d)
-	})
+	b.post("send the message", "SendInteractive", paths, func() []any { return []any{chatID, d} })
 	return nil
 }
 
 // SendPayload implements model.Backend.
 func (b *Backend) SendPayload(chatID, payload string, o model.PayloadOptions) (m *model.Message, shown bool, err error) {
+	if !b.connected() {
+		return nil, false, errAway
+	}
+	if o.ID == "" {
+		o.ID = model.NewMessageID()
+	}
 	var failed error
-	if err := b.do("SendPayload", chatID, payload, o).wait(waitResult, &m, &shown, &failed); err != nil {
+	if err := b.do("SendPayload", chatID, payload, o).wait(waitResult, &m, &shown, &failed); errors.Is(err, errLate) {
+		// It goes; an error would have it sent again.
+		return &model.Message{ID: o.ID, ChatID: chatID, FromMe: true, Time: time.Now(), Receipt: model.Pending}, false, nil
+	} else if err != nil {
 		return nil, false, err
 	}
 	return m, shown, failed
@@ -217,8 +255,13 @@ func (b *Backend) SendPayload(chatID, payload string, o model.PayloadOptions) (m
 
 // SendSnippet implements model.Backend.
 func (b *Backend) SendSnippet(chatID string, id int64, reply *model.Message, vars map[string]string) (m *model.Message, err error) {
+	if !b.connected() {
+		return nil, errAway
+	}
 	var failed error
-	if err := b.do("SendSnippet", chatID, id, reply, vars).wait(waitResult, &m, &failed); err != nil {
+	if err := b.do("SendSnippet", chatID, id, reply, vars).wait(waitResult, &m, &failed); errors.Is(err, errLate) {
+		return nil, nil // it comes as an event, and so does what went wrong
+	} else if err != nil {
 		return nil, err
 	}
 	return m, failed
@@ -277,7 +320,14 @@ func (b *Backend) slowly(method string, args ...any) error {
 
 // WhenSent implements model.Backend.
 func (b *Backend) WhenSent(chatID, msgID string, f func(error)) {
-	b.goWork(func() { f(b.slowly("WhenSent", chatID, msgID)) })
+	b.goWork(func() {
+		// A file's message isn't known there until its file is.
+		if err := b.media.sentOff(chatID, msgID); err != nil {
+			f(err)
+			return
+		}
+		f(b.slowly("WhenSent", chatID, msgID))
+	})
 }
 
 // late is the error of a call that has one: none yet, if it isn't done.
@@ -291,6 +341,9 @@ func (j *job) late() error {
 
 // Schedule implements model.Backend.
 func (b *Backend) Schedule(chatID string, d model.Draft, shown string, at time.Time) error {
+	if !b.connected() {
+		return errAway // its time may pass
+	}
 	return b.do("Schedule", chatID, d, shown, at).late()
 }
 
@@ -299,16 +352,7 @@ func (b *Backend) ScheduleFile(chatID string, a model.Attachment, d model.Draft,
 	if _, err := os.Stat(a.Path); err != nil {
 		return err
 	}
-	b.withFiles([]*string{&a.Path}, func(err error) {
-		if err == nil {
-			j := b.do("ScheduleFile", chatID, a, d, shown, at)
-			<-j.done
-			err = j.late()
-		}
-		if err != nil {
-			b.notice("Couldn't schedule the file: " + err.Error())
-		}
-	})
+	b.post("schedule the file", "ScheduleFile", []*string{&a.Path}, func() []any { return []any{chatID, a, d, shown, at} })
 	return nil
 }
 
@@ -318,6 +362,11 @@ func (b *Backend) Scheduled(chatID string) (out []*model.Scheduled) {
 }
 
 func (b *Backend) Unschedule(chatID, id string) bool {
+	if !b.connected() {
+		// It would be sent by its time, whatever is asked for here.
+		b.notice(errAway.Error())
+		return false
+	}
 	var ok bool
 	return b.do("Unschedule", chatID, id).wait(waitResult, &ok) != nil || ok
 }
@@ -333,7 +382,6 @@ func (b *Backend) Forward(msgs []*model.Message, chatIDs []string) { b.do("Forwa
 func (b *Backend) React(m *model.Message, emoji string)            { b.do("React", m, emoji) }
 func (b *Backend) ReactSticker(m, sticker *model.Message)          { b.do("ReactSticker", m, sticker) }
 func (b *Backend) TakeBackSticker(m *model.Message, id string)     { b.do("TakeBackSticker", m, id) }
-func (b *Backend) Delete(m *model.Message, forEveryone bool)       { b.do("Delete", m, forEveryone) }
 func (b *Backend) RequestAgain(m *model.Message)                   { b.do("RequestAgain", m) }
 func (b *Backend) Star(m *model.Message, starred bool)             { b.do("Star", m, starred) }
 func (b *Backend) PinMessage(m *model.Message, d time.Duration)    { b.do("PinMessage", m, d) }
@@ -344,6 +392,14 @@ func (b *Backend) OpenedViewOnce(m *model.Message)                 { b.do("Opene
 func (b *Backend) Edit(m *model.Message, d model.Draft)            { b.do("Edit", m, d) }
 func (b *Backend) VotePoll(m *model.Message, options []int)        { b.do("VotePoll", m, options) }
 func (b *Backend) AddPollOption(m *model.Message, option string)   { b.do("AddPollOption", m, option) }
+
+// Delete implements model.Backend. A message whose file isn't there yet
+// doesn't go.
+func (b *Backend) Delete(m *model.Message, forEveryone bool) {
+	if !b.takeBack(m.ChatID, m.ID) {
+		b.do("Delete", m, forEveryone)
+	}
+}
 
 func (b *Backend) DeleteGroupStatus(group, id string) error {
 	return b.do("DeleteGroupStatus", group, id).late()
@@ -473,7 +529,12 @@ func (b *Backend) MemberChanges(chatID string) (cs []model.MemberChange) {
 }
 
 func (b *Backend) SharedTheme(chatID string) (t *model.SharedTheme) {
-	b.ask("SharedTheme", chatID, nil, []any{chatID}, &t)
+	if b.ask("SharedTheme", chatID, nil, []any{chatID}, &t); t != nil && isPath(t.Wall.Photo) {
+		var here bool
+		if t.Wall.Photo, here = b.media.themePhoto(chatID, t.Wall.Photo); !here {
+			t.Wall.Kind = model.WallKeep // until it's here
+		}
+	}
 	return t
 }
 
@@ -483,13 +544,7 @@ func (b *Backend) ShareTheme(chatID string, t model.SharedTheme) {
 		b.do("ShareTheme", chatID, t)
 		return
 	}
-	b.withFiles([]*string{&t.Wall.Photo}, func(err error) {
-		if err != nil {
-			b.notice("Couldn't set the theme: " + err.Error())
-			return
-		}
-		b.do("ShareTheme", chatID, t)
-	})
+	b.post("set the theme", "ShareTheme", []*string{&t.Wall.Photo}, func() []any { return []any{chatID, t} })
 }
 
 func (b *Backend) Info(chatID string) *model.ChatInfo {
@@ -524,7 +579,7 @@ func (b *Backend) ExportChat(chatID string, from, to time.Time) {
 			b.notice("This chat has no messages to export.")
 			return
 		}
-		text, _ := download.ExportChat(b.MessagesFrom, x)
+		text, _ := download.ExportChat(b.pageFrom, x)
 		b.notice(text)
 	})
 }
@@ -597,13 +652,7 @@ func (b *Backend) PostStatus(p model.StatusPost) {
 			paths = append(paths, &p.Share.Base)
 		}
 	}
-	b.withFiles(paths, func(err error) {
-		if err != nil {
-			b.notice("Couldn't post the status: " + err.Error())
-			return
-		}
-		b.do("PostStatus", p)
-	})
+	b.post("post the status", "PostStatus", paths, func() []any { return []any{p} })
 	for _, path := range own {
 		_ = os.Remove(path)
 	}
@@ -657,13 +706,7 @@ func (b *Backend) SetProfilePhoto(path string) {
 		b.do("SetProfilePhoto", path)
 		return
 	}
-	b.withFiles([]*string{&path}, func(err error) {
-		if err != nil {
-			b.notice("Couldn't change the picture: " + err.Error())
-			return
-		}
-		b.do("SetProfilePhoto", path)
-	})
+	b.post("change the picture", "SetProfilePhoto", []*string{&path}, func() []any { return []any{path} })
 }
 
 // Snippets and scripts. Their calls come from other goroutines than the
@@ -717,6 +760,19 @@ func (b *Backend) ExportMessagePayload(chatID, messageID string) (string, error)
 	return download.Save("Message payload.json", []byte(s))
 }
 
+// listen asks again for the script events that are listened to, which the
+// other computer forgot.
+func (b *Backend) listen() {
+	b.mu.Lock()
+	ls := slices.Clone(b.listens)
+	b.mu.Unlock()
+	for _, l := range ls {
+		ctx, cancel := b.living(callMax)
+		_ = b.now(ctx, "ScriptCall", []any{"listen", l})
+		cancel()
+	}
+}
+
 // ScriptCall implements model.Backend.
 func (b *Backend) ScriptCall(ctx context.Context, name string, args []any) (any, error) {
 	if args == nil {
@@ -725,6 +781,13 @@ func (b *Backend) ScriptCall(ctx context.Context, name string, args []any) (any,
 	v, err := wire.MarshalAny(args)
 	if err != nil {
 		return nil, err
+	}
+	if name == "listen" {
+		b.mu.Lock()
+		if !slices.ContainsFunc(b.listens, func(l jsontext.Value) bool { return string(l) == string(v) }) {
+			b.listens = append(b.listens, v)
+		}
+		b.mu.Unlock()
 	}
 	var out jsontext.Value
 	var failed error

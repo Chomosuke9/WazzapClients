@@ -7,8 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/chomosuke9/wazzapclients/internal/model"
@@ -21,9 +21,11 @@ type queue struct {
 	b     *Backend
 	mu    sync.Mutex
 	jobs  []*job
-	seq   int
 	ready chan struct{}
 	saved bool // the file has jobs
+	// due has the jobs saved soon: the connection may be dead without
+	// anything saying so, and the app killed meanwhile.
+	due chan struct{}
 }
 
 // job is a call to make once.
@@ -35,6 +37,9 @@ type job struct {
 	// computer has it.
 	Msg *model.Message
 
+	// left is set once nobody waits for its results: an error in them is
+	// told then.
+	left atomic.Bool
 	done chan struct{}
 	out  []byte
 	err  error
@@ -43,7 +48,7 @@ type job struct {
 func (q *queue) file() string { return filepath.Join(q.b.dir, "queue.json") }
 
 func (q *queue) open(b *Backend) {
-	q.b, q.ready = b, make(chan struct{}, 1)
+	q.b, q.ready, q.due = b, make(chan struct{}, 1), make(chan struct{}, 1)
 	data, err := os.ReadFile(q.file())
 	if err != nil {
 		return
@@ -54,6 +59,7 @@ func (q *queue) open(b *Backend) {
 	}
 	for _, j := range q.jobs {
 		j.done = make(chan struct{})
+		j.left.Store(true)
 	}
 }
 
@@ -83,16 +89,61 @@ func (q *queue) wake() {
 }
 
 func (q *queue) add(method string, args []byte, m *model.Message) *job {
+	j := &job{ID: randomID(), Method: method, Args: args, Msg: m, done: make(chan struct{})}
 	q.mu.Lock()
-	q.seq++
-	j := &job{ID: randomID() + "-" + strconv.Itoa(q.seq), Method: method, Args: args, Msg: m, done: make(chan struct{})}
 	q.jobs = append(q.jobs, j)
 	q.mu.Unlock()
 	if !q.b.connected() {
 		q.save()
+	} else {
+		q.saveSoon()
 	}
 	q.wake()
 	return j
+}
+
+func (q *queue) saveSoon() {
+	select {
+	case q.due <- struct{}{}:
+	default:
+	}
+}
+
+// keep saves the jobs that aren't done soon, which most are.
+func (q *queue) keep() {
+	for {
+		select {
+		case <-q.due:
+		case <-q.b.ctx.Done():
+			return
+		}
+		select {
+		case <-time.After(time.Second):
+		case <-q.b.ctx.Done():
+			return
+		}
+		q.save()
+	}
+}
+
+// setting reports whether a change of a preference waits.
+func (q *queue) setting(key string) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return slices.ContainsFunc(q.jobs, func(j *job) bool {
+		var k string
+		return j.Method == "SetPref" && wire.Results(j.Args, &k) == nil && k == key
+	})
+}
+
+// put adds a job nobody waits for.
+func (q *queue) put(j *job) {
+	j.done = make(chan struct{})
+	j.left.Store(true)
+	q.mu.Lock()
+	q.jobs = append(q.jobs, j)
+	q.mu.Unlock()
+	q.wake()
 }
 
 // settled waits until what's queued now is done.
@@ -154,7 +205,7 @@ func (q *queue) run() {
 				return
 			}
 		}
-		ctx, cancel := context.WithTimeout(q.b.ctx, callMax)
+		ctx, cancel := q.b.living(callMax)
 		out, err := q.b.call(ctx, j.Method, j.ID, j.Args)
 		cancel()
 		if q.b.ctx.Err() != nil {
@@ -172,10 +223,12 @@ func (q *queue) run() {
 		j.out, j.err = out, err
 		q.mu.Lock()
 		q.jobs = slices.DeleteFunc(q.jobs, func(x *job) bool { return x == j })
-		m, empty := j.Msg, len(q.jobs) == 0 && q.saved
+		m, empty, saved := j.Msg, len(q.jobs) == 0, q.saved
 		q.mu.Unlock()
-		if empty {
+		if empty && saved {
 			q.save()
+		} else if saved {
+			q.saveSoon()
 		}
 		close(j.done)
 		q.b.ended(j, m)
@@ -187,6 +240,13 @@ func (q *queue) run() {
 func (b *Backend) ended(j *job, m *model.Message) {
 	if j.err != nil {
 		b.notice("Couldn't do that on " + b.Computer() + ": " + j.err.Error())
+	}
+	if j.err == nil && j.left.Load() && slices.Contains(failing, j.Method) {
+		var vs []jsontext.Value
+		var s string
+		if wire.Unmarshal(j.out, &vs) == nil && len(vs) > 0 && wire.Unmarshal(vs[len(vs)-1], &s) == nil && s != "" {
+			b.notice("Couldn't do that on " + b.Computer() + ": " + s)
+		}
 	}
 	if m == nil {
 		return
@@ -214,6 +274,9 @@ var dirty = map[string][]string{
 	"PinMessage": {"PinnedMessages"}, "Star": {"Page"}, "KeepInChat": {"Page"}, "OpenedViewOnce": {"Page"}, "Delete": {"Page"},
 	"ClearChat": {"Page"}, "DeleteChat": {"Page", "Chats"}, "React": {"Page"},
 }
+
+// failing are the calls whose last result is an error.
+var failing = []string{"Schedule", "ScheduleFile", "SendSnippet", "SendPayload", "DeleteGroupStatus"}
 
 // passed are the calls that aren't kept over a restart: they ask for what
 // the window shows now.
@@ -248,6 +311,7 @@ func (j *job) wait(d time.Duration, out ...any) error {
 	select {
 	case <-j.done:
 	case <-t.C:
+		j.left.Store(true)
 		return errLate
 	}
 	if j.err != nil {

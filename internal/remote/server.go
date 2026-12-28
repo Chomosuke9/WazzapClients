@@ -47,6 +47,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/chomosuke9/wazzapclients/internal/model"
+	"github.com/chomosuke9/wazzapclients/internal/remote/wire"
 )
 
 // DefaultPort is the port the server listens on unless told otherwise.
@@ -94,9 +95,11 @@ type Server struct {
 
 	mu       sync.Mutex
 	token    string
+	retoken  chan struct{}           // closed as the token changes
 	lns      map[string]net.Listener // by address
 	err      string                  // the last address that couldn't be listened on, and why
 	lastSeen time.Time               // the last request with the right token
+	heard    map[string]time.Time    // the last request of each client with a stream
 
 	// The last messages sent by nonce, so a request sent again (the
 	// phone retrying) doesn't send twice. UI goroutine only.
@@ -123,7 +126,8 @@ type Status struct {
 func Start(o Options) *Server {
 	s := newServer(o)
 	if o.Control != nil {
-		s.sweep(true)
+		s.sweep()
+		s.loadCalls()
 	}
 	s.relisten()
 	go s.watchAddrs()
@@ -135,8 +139,8 @@ func newServer(o Options) *Server {
 	if o.Port == 0 {
 		o.Port = DefaultPort
 	}
-	s := &Server{o: o, ev: newEvents(), stop: make(chan struct{}), token: o.Token,
-		lns: map[string]net.Listener{}, sent: map[string]Message{}}
+	s := &Server{o: o, ev: newEvents(), stop: make(chan struct{}), retoken: make(chan struct{}), token: o.Token,
+		heard: map[string]time.Time{}, lns: map[string]net.Listener{}, sent: map[string]Message{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/ping", s.auth(s.ping))
 	mux.HandleFunc("GET /v1/chats", s.auth(s.chats))
@@ -175,6 +179,13 @@ func newServer(o Options) *Server {
 func (s *Server) Close() {
 	close(s.stop)
 	s.srv.Close()
+	s.ctl.mu.Lock()
+	for _, h := range s.ctl.hubs {
+		if h.idle != nil {
+			h.idle.Stop() // Control hears of the end from whoever closes it
+		}
+	}
+	s.ctl.mu.Unlock()
 	s.mu.Lock()
 	clear(s.lns)
 	s.mu.Unlock()
@@ -183,8 +194,13 @@ func (s *Server) Close() {
 // SetToken changes the token: requests with the old one fail from now on.
 func (s *Server) SetToken(t string) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if t == s.token {
+		return
+	}
 	s.token = t
-	s.mu.Unlock()
+	close(s.retoken) // the streams open with the old one end
+	s.retoken = make(chan struct{})
 }
 
 // Status reports where the server listens and when a watch last asked.
@@ -278,6 +294,30 @@ func TailscaleIPs() []net.IP {
 	return append(v4, v6...)
 }
 
+// LocalIPs are this computer's IPv4 addresses on its local networks, without
+// those of virtual machines and containers.
+func LocalIPs() []net.IP {
+	ifs, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	var ips []net.IP
+	for _, i := range ifs {
+		virtual := slices.ContainsFunc([]string{"docker", "br-", "veth", "virbr", "vmnet", "vboxnet", "vEthernet"},
+			func(p string) bool { return strings.HasPrefix(i.Name, p) })
+		if virtual || i.Flags&net.FlagUp == 0 {
+			continue
+		}
+		as, _ := i.Addrs()
+		for _, a := range as {
+			if n, ok := a.(*net.IPNet); ok && n.IP.To4() != nil && n.IP.IsPrivate() {
+				ips = append(ips, n.IP.To4())
+			}
+		}
+	}
+	return ips
+}
+
 // watchAddrs listens on new addresses as they come and lets go of the ones
 // that went.
 func (s *Server) watchAddrs() {
@@ -289,6 +329,9 @@ func (s *Server) watchAddrs() {
 			return
 		case <-t.C:
 			s.relisten()
+			if s.o.Control != nil {
+				s.sweep()
+			}
 		}
 	}
 }
@@ -342,6 +385,9 @@ func (s *Server) auth(h http.HandlerFunc) http.HandlerFunc {
 		ok = ok && tok != "" && subtle.ConstantTimeCompare([]byte(got), []byte(tok)) == 1
 		if ok {
 			s.lastSeen = time.Now()
+			if c := r.Header.Get(wire.ClientHeader); c != "" {
+				s.heard[c] = s.lastSeen
+			}
 		}
 		s.mu.Unlock()
 		if !ok {
