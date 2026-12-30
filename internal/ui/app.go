@@ -408,6 +408,8 @@ type UI struct {
 		float convFloat
 		// unread is the "N unread messages" divider (unread.go).
 		unread unreadDivider
+		// finding is what looks for where that goes, while it does.
+		finding *unreadLoad
 		// olderMore and newerMore report stored messages past either end
 		// of msgs (see paging.go).
 		olderMore, newerMore bool

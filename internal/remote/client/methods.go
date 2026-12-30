@@ -88,6 +88,27 @@ func (b *Backend) MessagesFrom(chatID, id string, limit int) []*model.Message {
 	return b.page("from", chatID, id, limit)
 }
 
+// FirstUnread implements model.Backend: found there, in one call, since what's
+// unread may be thousands of messages.
+func (b *Backend) FirstUnread(chatID string, n int) (id string) {
+	b.aside("FirstUnread", []any{chatID, n}, &id)
+	return id
+}
+
+// UnreadMentions implements model.Backend.
+func (b *Backend) UnreadMentions(chatID, meID string, n int) (ids []string) {
+	b.aside("UnreadMentions", []any{chatID, meID, n}, &ids)
+	return ids
+}
+
+// aside reads what the window asks for off its goroutine (PagesAsync), so it
+// can take its time. It gives up with the connection.
+func (b *Backend) aside(method string, args []any, out any) {
+	ctx, cancel := b.living(callMax)
+	defer cancel()
+	_ = b.now(ctx, method, args, out)
+}
+
 // pageFrom is MessagesFrom for what needs every page: it waits for the other
 // computer when it's away.
 func (b *Backend) pageFrom(chatID, id string, limit int) ([]*model.Message, error) {

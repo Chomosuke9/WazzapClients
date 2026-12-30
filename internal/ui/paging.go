@@ -2,6 +2,7 @@ package ui
 
 import (
 	"slices"
+	"sync"
 
 	"gioui.org/layout"
 
@@ -295,22 +296,56 @@ func (u *UI) setMsgs(c *model.Chat, msgs []*model.Message) {
 	}
 }
 
+// msgsAround are the messages around one, id.
+type msgsAround struct {
+	id                   string
+	msgs                 []*model.Message // none when id isn't stored
+	olderMore, newerMore bool
+}
+
+// loadAround reads the messages around message id of a chat, those before
+// and those after at the same time where the backend can.
+func loadAround(b model.Backend, chat, id string) msgsAround {
+	a := msgsAround{id: id}
+	var before []*model.Message
+	older := func() {
+		before, a.olderMore = more(b.MessagesBefore(chat, id, messagePage/2+1), messagePage/2, true)
+	}
+	var wg sync.WaitGroup
+	if b.PagesAsync() {
+		wg.Go(older)
+	}
+	from, newer := more(b.MessagesFrom(chat, id, messagePage/2+1), messagePage/2, false)
+	wg.Wait()
+	if len(from) == 0 {
+		return msgsAround{id: id}
+	}
+	if !b.PagesAsync() {
+		older()
+	}
+	a.msgs, a.newerMore = append(before, from...), newer
+	return a
+}
+
 // loadAround loads the messages around message id and returns its row, or
 // -1 when it isn't stored.
 func (u *UI) loadAround(id string) int {
-	c := u.selected
-	from, newerMore := more(u.backend.MessagesFrom(c.ID, id, messagePage/2+1), messagePage/2, false)
-	if len(from) == 0 {
+	return u.showAround(loadAround(u.backend, u.selected.ID, id))
+}
+
+// showAround has a take the place of the open chat's loaded messages, and
+// returns the row of its message, or -1 when there's none.
+func (u *UI) showAround(a msgsAround) int {
+	if len(a.msgs) == 0 {
 		return -1
 	}
-	before, olderMore := more(u.backend.MessagesBefore(c.ID, id, messagePage/2+1), messagePage/2, true)
-	u.msgs = append(before, from...)
+	u.msgs = a.msgs
 	u.msgsVer++
-	u.conv.olderMore, u.conv.newerMore = olderMore, newerMore
+	u.conv.olderMore, u.conv.newerMore = a.olderMore, a.newerMore
 	u.conv.list.ScrollToEnd = !u.conv.newerMore
 	clear(u.conv.heights) // by row index, of the old rows
-	for i, r := range u.rows(c) {
-		if r.has(id) {
+	for i, r := range u.rows(u.selected) {
+		if r.has(a.id) {
 			// Set while the list may be laying out; see scrollMessages.
 			u.conv.scrollTo = &layout.Position{First: max(0, i-2), BeforeEnd: true}
 			return i

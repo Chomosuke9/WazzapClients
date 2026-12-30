@@ -1601,6 +1601,10 @@ The token gives full access, on purpose (the user's choice): no scopes, nothing 
   another computer's.
 - Reads run on B's UI goroutine and wait for the network: what the window asks for together
   is started together (`ahead`). Opening a chat takes one trip.
+  Never page through a chat on the UI goroutine to find something: looking for the first unread
+  message a hundred at a time was 20 trips, one after another, and froze the window for seconds.
+  Have the other computer look (`FirstUnread`), off the UI goroutine (`unreadLoad`, `unread.go`),
+  and read only the messages around what it found.
 - `TestSameView` (`internal/ui/sameview_test.go`) draws the demo's pages from the demo and
   through a real server and client, and compares the pixels: add a view there with a new page.
   `WAZZAP_SAMEVIEW=<folder>` keeps the ones that differ. By hand, with two processes:

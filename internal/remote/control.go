@@ -318,7 +318,7 @@ next:
 var (
 	anywhere = []string{"Avatar", "AvatarKnown", "MediaData", "ProfilePhoto", "CheckLockCode",
 		"Snippets", "Snippet", "SaveSnippet", "SaveMessageSnippet", "DeleteSnippet", "MessagePayload", "ExportMessagePayload"}
-	whenAsync = []string{"Chats", "Messages", "MessagesBefore", "MessagesFrom", "Lists", "Statuses", "Channels", "SuggestedChannels",
+	whenAsync = []string{"Chats", "Messages", "MessagesBefore", "MessagesFrom", "FirstUnread", "UnreadMentions", "Lists", "Statuses", "Channels", "SuggestedChannels",
 		"Communities", "Transfers"}
 )
 

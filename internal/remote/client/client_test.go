@@ -287,6 +287,7 @@ func TestSame(t *testing.T) {
 			read{"PinnedMessages of " + id, func(b model.Backend) any { return b.PinnedMessages(id) }},
 			read{"Avatar of " + id, func(b model.Backend) any { return b.Avatar(id) }},
 			read{"SharedTheme of " + id, func(b model.Backend) any { return b.SharedTheme(id) }},
+			read{"FirstUnread of " + id, func(b model.Backend) any { return []any{b.FirstUnread(id, 3), b.UnreadMentions(id, "me@lid", 50)} }},
 			read{"messages about messages of " + id, func(b model.Backend) any {
 				ms := b.Messages(id, 101)
 				if len(ms) == 0 {
