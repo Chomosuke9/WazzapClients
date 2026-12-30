@@ -62,6 +62,15 @@ func (u *UI) setLoginPhone(on bool) {
 	}
 }
 
+// loginDone forgets the number and its code once the account is linked: a
+// logout brings the login screen back, where that code would look new.
+func (u *UI) loginDone() {
+	if s := &u.login.phone; s.on {
+		u.setLoginPhone(false)
+		s.number.SetText("")
+	}
+}
+
 // drop forgets the code, and the one on its way.
 func (s *loginPhone) drop() {
 	s.asked++

@@ -49,6 +49,7 @@ type fakeServer struct {
 	*httptest.Server
 	ca     *ecc.ECKeyPair
 	cert   []byte // PEM
+	mute   string // a number whose requests get no answer
 	asked  chan string
 	failed chan error
 }
@@ -198,6 +199,11 @@ func (f *fakeServer) chat(w http.ResponseWriter, r *http.Request) error {
 		if !ok {
 			continue
 		}
+		phone := reg.AttrGetter().JID("jid").User
+		f.asked <- phone
+		if phone == f.mute {
+			continue
+		}
 		answer, err := waBinary.Marshal(waBinary.Node{Tag: "iq",
 			Attrs: waBinary.Attrs{"id": node.Attrs["id"], "type": "result", "from": types.ServerJID},
 			Content: []waBinary.Node{{Tag: "link_code_companion_reg", Attrs: waBinary.Attrs{"stage": "companion_hello"},
@@ -209,7 +215,6 @@ func (f *fakeServer) chat(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		sent++
-		f.asked <- reg.AttrGetter().JID("jid").User
 	}
 }
 
@@ -276,6 +281,50 @@ func TestServerFile(t *testing.T) {
 	}
 }
 
+// A newer request for a code ends the one before, which could otherwise be
+// answered later and make the newer code worthless.
+func TestPairPhoneAgain(t *testing.T) {
+	defer func(d time.Duration) { noQRWait = d }(noQRWait)
+	noQRWait = 300 * time.Millisecond
+	f, dir := newFakeServer(t), t.TempDir()
+	f.mute = "6281111111111"
+	f.file(t, dir, f.ca.PublicKey().PublicKey())
+	b, err := Open(dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	b.Start(func() {})
+	first := make(chan error, 1)
+	go func() {
+		_, err := b.PairPhone(f.mute)
+		first <- err
+	}()
+	<-f.asked
+	if code, err := b.PairPhone("6282222222222"); err != nil || code == "" {
+		t.Errorf("the second code: %q, %v", code, err)
+	}
+	select {
+	case err := <-first:
+		if !errors.Is(err, errNewerCode) {
+			t.Errorf("the first ended with %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the first request goes on")
+	}
+}
+
+// A server.json that links to a file that's gone isn't none at all.
+func TestServerBrokenLink(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Symlink(filepath.Join(dir, "gone.json"), filepath.Join(dir, serverFile)); err != nil {
+		t.Skip(err) // Windows wants a privilege for it
+	}
+	if s, err := loadServer(dir); err == nil {
+		t.Errorf("taken as %v", s)
+	}
+}
+
 // Another authority's key isn't taken: that isn't the server meant.
 func TestServerWrongCA(t *testing.T) {
 	f, dir := newFakeServer(t), t.TempDir()
@@ -318,6 +367,9 @@ func TestParseServer(t *testing.T) {
 		`{"url": "ws://localhost:1/ws/chat"}`:                                                  "error ca",
 		`{"url": "127.0.0.1:17000", "ca": "` + ca + `"}`:                                       "error url",
 		`{"url": "http://127.0.0.1:17000", "ca": "` + ca + `"}`:                                "error url",
+		`{"url": "ws://localhost:1/ws/chat", "ca": "` + ca + `"} {}`:                           "error something after",
+		`{"url": "ws://localhost:1/ws/chat", "ca": "` + ca + `"}}`:                             "error something after",
+		`{"url": "ws://localhost:1/ws/chat", "ca": "` + ca + `"}` + "\n":                       "localhost:1",
 		`{}`: "error url",
 		``:   "error EOF",
 	} {

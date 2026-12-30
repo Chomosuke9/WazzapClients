@@ -16,6 +16,13 @@ type pairBackend struct {
 	asked   chan string
 	answer  chan error
 	retried int
+	events  []model.Event
+}
+
+func (b *pairBackend) Poll() []model.Event {
+	ev := b.events
+	b.events = nil
+	return ev
 }
 
 func (b *pairBackend) PairPhone(phone string) (string, error) {
@@ -111,6 +118,29 @@ func TestLoginPhone(t *testing.T) {
 	st.press(key.NameEscape)
 	if s.on {
 		t.Error("Esc doesn't go back to the QR code")
+	}
+}
+
+// The code that linked the account doesn't show again after a logout.
+func TestLoginPhoneLinked(t *testing.T) {
+	st, b := newLoginTest(t)
+	s := &st.u.login.phone
+	st.clickKey("login:byphone")
+	b.answer <- nil
+	st.typeNumber("+62 812 3456 7890")
+	<-b.asked
+	st.later("the code", func() bool { return s.code != "" })
+	b.events = []model.Event{model.ConnEvent{State: model.StateStarting}}
+	st.frame()
+	if s.code == "" {
+		t.Error("linking that starts for the code drops it")
+	}
+	b.events = []model.Event{model.ConnEvent{State: model.StateConnecting}}
+	st.frame()
+	b.events = []model.Event{model.ConnEvent{State: model.StateQR, QR: "y"}}
+	st.frame()
+	if s.on || s.code != "" || s.number.Len() > 0 {
+		t.Errorf("after a logout: shown %v, code %q, number %q", s.on, s.code, s.number.Text())
 	}
 }
 

@@ -1549,6 +1549,9 @@ func (u *UI) applyEvents() {
 				u.images.retryMissing() // downloads were skipped while offline
 			}
 			u.conn, u.me, u.meID = e, me, meID
+			if e.State.LoggedIn() {
+				u.loginDone()
+			}
 		case model.ChatsEvent:
 			u.setChats(e.Chats)
 			u.listsStale = true

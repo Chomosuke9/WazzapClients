@@ -27,6 +27,8 @@ type pairAttempt struct {
 // ErrLinked is PairPhone's error once this device is linked.
 var ErrLinked = errors.New("this device is linked already")
 
+var errNewerCode = errors.New("another code was asked for")
+
 // noQRWait is how long a connection counts as ready without a QR code. A
 // server may link by code alone and send none; WhatsApp's come within a
 // second, and all they say here is that the connection is up.
@@ -41,7 +43,7 @@ func (at *pairAttempt) wait(ctx context.Context, connected func() bool) error {
 	for up := time.Duration(0); up < noQRWait; {
 		select {
 		case <-ctx.Done():
-			return errors.New("WhatsApp didn't answer in time")
+			return codeError(ctx.Err())
 		case <-at.ready:
 			return nil
 		case <-t.C:
@@ -61,6 +63,8 @@ func codeError(err error) error {
 	case errors.Is(err, whatsmeow.ErrIQBadRequest), errors.Is(err, whatsmeow.ErrPhoneNumberTooShort),
 		errors.Is(err, whatsmeow.ErrPhoneNumberIsNotInternational):
 		return errors.New("WhatsApp doesn't take that number: check it and its country code")
+	case errors.Is(err, context.Canceled):
+		return errNewerCode
 	case errors.Is(err, context.DeadlineExceeded):
 		return errors.New("WhatsApp didn't answer in time")
 	}
@@ -85,12 +89,24 @@ const pairWait = 30 * time.Second
 // and returns it, "ABCD-EFGH". The phone gets a notification to enter it.
 // When the QR codes ran out it starts linking again first. It blocks on
 // the network: call it from a goroutine of its own, not the UI's.
+//
+// A new call ends the one before: the client knows only the last code it
+// got, so an older request answered later would make the newer code, on
+// screen by then, worthless.
 func (b *Backend) PairPhone(phone string) (string, error) {
 	if b.client().Store.ID != nil {
 		return "", ErrLinked
 	}
 	ctx, cancel := context.WithTimeout(b.ctx, pairWait)
 	defer cancel()
+	b.codeMu.Lock()
+	if b.codeCancel != nil {
+		b.codeCancel()
+	}
+	b.codeCancel = cancel
+	b.codeMu.Unlock()
+	b.codeOne.Lock()
+	defer b.codeOne.Unlock()
 	started := false
 	for {
 		b.pairMu.Lock()
@@ -107,6 +123,9 @@ func (b *Backend) PairPhone(phone string) (string, error) {
 			}
 			select {
 			case <-ctx.Done():
+				if errors.Is(ctx.Err(), context.Canceled) {
+					return "", errNewerCode
+				}
 				return "", errors.New("linking didn't start in time")
 			case <-time.After(200 * time.Millisecond):
 			}

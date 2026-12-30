@@ -956,7 +956,8 @@ Gotchas already found in the pinned version (v0.10.x):
   counts as logged out, which deletes its data. So `sameServer` keeps an account from
   opening with another server's file, or without its own, and a wrong file is an error,
   never WhatsApp instead. Whatever reaches WhatsApp over HTTP goes through `b.httpGet` or
-  the client's media client, or a test's account would ask WhatsApp.
+  the client's media client, or a test's account would ask WhatsApp. (A link's preview
+  reads the page that was pasted, whoever's it is.)
 - A connected client that sends presence "available" shows you online and stops the
   phone from notifying. The open account sends it as it connects (`sendPresence`); a
   background account sends "unavailable" (`SetBackground`).

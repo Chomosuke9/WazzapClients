@@ -48,15 +48,18 @@ type server struct {
 // loadServer reads dir's server.json. Without one the server is nil. One
 // that's wrong is an error: going on would connect to WhatsApp.
 func loadServer(dir string) (*server, error) {
-	data, err := os.ReadFile(filepath.Join(dir, serverFile))
-	if errors.Is(err, os.ErrNotExist) {
+	path := filepath.Join(dir, serverFile)
+	// Lstat: a link to a file that's gone is a wrong one, not none.
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
 		return nil, nil
-	} else if err != nil {
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
 		return nil, err
 	}
 	s, err := parseServer(data, dir)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", filepath.Join(dir, serverFile), err)
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	return s, nil
 }
@@ -78,6 +81,9 @@ func parseServer(data []byte, dir string) (*server, error) {
 	d.DisallowUnknownFields() // a typo would otherwise go unseen
 	if err := d.Decode(&f); err != nil {
 		return nil, err
+	}
+	if _, err := d.Token(); err != io.EOF {
+		return nil, errors.New("there's something after its closing }")
 	}
 	s := &server{url: f.URL, media: f.Media}
 	u, err := url.Parse(f.URL)

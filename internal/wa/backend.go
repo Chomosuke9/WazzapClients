@@ -66,6 +66,9 @@ type Backend struct {
 	pairMu     sync.Mutex
 	pairCancel context.CancelFunc // stops the running pair's QR loop
 	pairing    *pairAttempt       // the running pair, for PairPhone (paircode.go)
+	codeMu     sync.Mutex
+	codeCancel context.CancelFunc // stops the last PairPhone
+	codeOne    sync.Mutex         // held by the PairPhone that asks
 
 	mu     sync.Mutex
 	events []model.Event
