@@ -611,18 +611,33 @@ func (b *Backend) stream(cursor *string) error {
 			if l.Hello.Proto != wire.Proto {
 				return errOtherVersion
 			}
-			if id := b.config().ID; id != "" && l.Hello.ID != "" && id != l.Hello.ID {
+			if !b.itsID(l.Hello.ID) {
 				return errOtherAccount
 			}
 			b.hello(l.Hello)
 			*cursor = l.Hello.Cursor
 			continue
 		}
+		if !b.itsID(l.ID) { // before the event: linked, it's known which one it is
+			return errOtherAccount
+		}
 		b.line(l)
 		if l.Cursor != "" {
 			*cursor = l.Cursor
 		}
 	}
+}
+
+// itsID takes in which account the other computer has in this one's place, ""
+// when it doesn't say, and reports whether it's still the same one. The first
+// one linked is.
+func (b *Backend) itsID(id string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.cfg.ID == "" {
+		b.cfg.ID = id
+	}
+	return id == "" || id == b.cfg.ID
 }
 
 // sharedPrefs takes in the preferences the other computer has.
@@ -648,9 +663,6 @@ func (b *Backend) hello(h *wire.Hello) {
 	b.sharedPrefs(ps)
 	b.mu.Lock()
 	b.up = true
-	if b.cfg.ID == "" {
-		b.cfg.ID = h.ID
-	}
 	bg := b.background
 	missed := b.missed
 	b.missed = map[string]bool{}
@@ -678,35 +690,6 @@ func (b *Backend) hello(h *wire.Hello) {
 	b.askOwed()
 	for id := range missed {
 		b.emit(model.MessagesEvent{ChatID: id}, model.OlderEvent{ChatID: id})
-	}
-}
-
-// whose learns which account this is, once it's linked there: a stream says
-// so only as it begins, and by the next one another could be in its place.
-func (b *Backend) whose() {
-	for b.ctx.Err() == nil && b.config().ID == "" {
-		ctx, cancel := b.living(20 * time.Second)
-		var a model.Account
-		err := b.now(ctx, "Account", nil, &a)
-		cancel()
-		if err == nil && a.ID != "" {
-			b.mu.Lock()
-			if b.cfg.ID == "" {
-				b.cfg.ID = a.ID // as wire.Hello has it
-			}
-			b.mu.Unlock()
-			return
-		}
-		b.mu.Lock()
-		over := !b.up || !b.conn.State.LoggedIn()
-		b.mu.Unlock()
-		if over {
-			return // the next stream says it, or it isn't linked any more
-		}
-		select {
-		case <-time.After(retryMin):
-		case <-b.ctx.Done():
-		}
 	}
 }
 
@@ -784,9 +767,6 @@ func (b *Backend) line(l wire.Line) {
 			b.cache.stale([]string{"Info"})
 		}
 		b.setConn(e)
-		if e.State.LoggedIn() && b.config().ID == "" {
-			b.goWork(b.whose)
-		}
 		return
 	case model.MessageEvent:
 		if e.Msg == nil {

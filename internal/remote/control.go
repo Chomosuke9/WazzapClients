@@ -116,8 +116,23 @@ func (s *Server) controlRoutes(mux *http.ServeMux) {
 // that use it. Call it on the UI goroutine.
 func (s *Server) AccountEvent(dir string, b model.Backend, e model.Event) {
 	if h := s.hub(dir); h != nil {
-		h.event(b, e)
+		id := ""
+		if c, ok := e.(model.ConnEvent); ok && c.State.LoggedIn() {
+			id = s.accountID(dir)
+		}
+		h.event(b, e, id)
 	}
+}
+
+// accountID is an account's own JID, "" while it isn't linked. Call it on the
+// UI goroutine.
+func (s *Server) accountID(dir string) string {
+	for _, a := range s.o.Control.Accounts() {
+		if a.Dir == dir {
+			return a.ID
+		}
+	}
+	return ""
 }
 
 // AccountOpened says that an account's backend was opened anew. Call it on

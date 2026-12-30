@@ -37,27 +37,69 @@ func TestUnscheduleLate(t *testing.T) {
 	}
 }
 
-// An account linked while the stream is open is known by its ID from then
-// on, not only once the next stream begins.
-func TestLinkedID(t *testing.T) {
+// An account is linked while the stream is open, which drops right after, and
+// another one takes its place: what was queued for the first doesn't go out
+// from that one.
+func TestLinkedThenReplaced(t *testing.T) {
+	fast(t)
+	h := newThere(t)
+	h.in(func() { h.id, h.conn = "", model.ConnEvent{State: model.StateQR, QR: "x"} })
+	var cut atomic.Bool
+	var calls atomic.Int32
+	c := h.via(t, t.TempDir(), func(w http.ResponseWriter, r *http.Request) bool {
+		if strings.HasPrefix(r.URL.Path, "/v1/rpc/") {
+			calls.Add(1)
+			return away(w) // no call is answered: only the stream tells
+		}
+		return cut.Load() && away(w)
+	})
+	defer c.Close()
+	state := func(s model.ConnState) {
+		t.Helper()
+		c.until("its state", func(e model.Event) bool { x, ok := e.(model.ConnEvent); return ok && x.State == s })
+	}
+	state(model.StateQR)
+	h.in(func() {
+		h.id, h.conn = "first@lid", model.ConnEvent{State: model.StateConnecting}
+		h.s.AccountEvent("", h.b, h.conn)
+	})
+	state(model.StateConnecting)
+	cut.Store(true)
+	c.lost()
+	state(model.StateOffline)
+	m := c.Send("rina", model.Draft{Text: "from the first account"})
+	if m == nil {
+		t.Fatal("not sent")
+	}
+	h.in(func() { h.id, h.conn = "second@lid", model.ConnEvent{State: model.StateOnline} })
+	calls.Store(0)
+	cut.Store(false)
+	c.wakeRun()
+	state(model.StateError)
+	time.Sleep(200 * time.Millisecond)
+	if n := calls.Load(); n > 0 {
+		t.Errorf("%d calls went to the other account", n)
+	}
+	if h.has("rina", m.ID) != nil {
+		t.Error("the message went out from the other account")
+	}
+	if id := c.Account().ID; id != "first@lid" {
+		t.Errorf("it's the account %q", id)
+	}
+}
+
+// The same without the connection dropping.
+func TestReplacedInStream(t *testing.T) {
 	fast(t)
 	h := newThere(t)
 	c := h.client(t, t.TempDir())
 	defer c.Close()
 	c.online()
-	var want string
-	h.in(func() { want = h.b.Account().ID })
-	c.mu.Lock()
-	c.cfg.ID = "" // as one that wasn't linked when it began
-	c.mu.Unlock()
 	h.in(func() {
+		h.id = "second@lid"
 		h.s.AccountEvent("", h.b, model.ConnEvent{State: model.StateOnline, Me: "Somebody"})
 	})
-	for end := time.Now().Add(5 * time.Second); c.config().ID != want; time.Sleep(5 * time.Millisecond) {
-		if time.Now().After(end) {
-			t.Fatalf("its ID is %q, not %q", c.config().ID, want)
-		}
-	}
+	c.until("the error", func(e model.Event) bool { x, ok := e.(model.ConnEvent); return ok && x.State == model.StateError })
 }
 
 // A preference's echo of before it changed here again doesn't undo that.

@@ -703,6 +703,9 @@ func (b *Backend) Account() *model.Account {
 	if b.ask("Account", "", nil, nil, &a); a == nil {
 		a = new(model.Account)
 	}
+	if a.ID == "" {
+		a.ID = b.config().ID // the list of accounts keeps it from here on
+	}
 	return a
 }
 

@@ -132,7 +132,7 @@ func (h *hub) next(ctx context.Context, cursor string, wait time.Duration) (ls [
 
 // event passes on an event of b, the account's backend. Call it on the UI
 // goroutine.
-func (h *hub) event(b model.Backend, e model.Event) {
+func (h *hub) event(b model.Backend, e model.Event, id string) {
 	switch e := e.(type) {
 	case model.ScriptEvent:
 		if !h.script {
@@ -166,6 +166,7 @@ func (h *hub) event(b model.Backend, e model.Event) {
 		}
 	}
 	if l, ok := wire.EncodeEvent(e); ok {
+		l.ID = id
 		h.add(l)
 	}
 	h.sharePrefs(b)

@@ -88,6 +88,9 @@ type Line struct {
 	// Type is an event's type (EventName), and Event its fields.
 	Type  string         `json:",omitempty"`
 	Event jsontext.Value `json:",omitempty"`
+	// ID is the account's own JID, as Hello has it, with a ConnEvent that
+	// says it's linked: who knows that knows which account it is too.
+	ID string `json:",omitempty"`
 	// Pref is set when one of SharedPrefs changed.
 	Pref *Pref `json:",omitempty"`
 	// Chats is set for a ChatsEvent, which doesn't carry the chats: they're

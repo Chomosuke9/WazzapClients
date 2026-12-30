@@ -26,6 +26,7 @@ import (
 // there is the other computer: a demo account, its app's goroutine and
 // server.
 type there struct {
+	id          string // the account's
 	t           *testing.T
 	b           *mock.Backend
 	s           *remote.Server
@@ -46,7 +47,7 @@ var accountGone func() bool
 const token = "secret"
 
 func newThere(t *testing.T) *there {
-	h := &there{t: t, b: mock.New(), port: freePort(t), do: make(chan func()), wake: make(chan struct{}, 1), quit: make(chan struct{})}
+	h := &there{t: t, id: "me@lid", b: mock.New(), port: freePort(t), do: make(chan func()), wake: make(chan struct{}, 1), quit: make(chan struct{})}
 	h.wg.Go(h.run)
 	h.in(func() { h.b.Start(h.poke) })
 	h.serve()
@@ -139,7 +140,7 @@ func (h *there) Read(id string)         { h.b.Open(id) }
 type control struct{ h *there }
 
 func (c control) Accounts() []wire.Account {
-	return []wire.Account{{Name: "Me Myself", ID: "me@lid", Open: true}}
+	return []wire.Account{{Name: "Me Myself", ID: c.h.id, Open: true}}
 }
 func (c control) Account(dir string) (model.Backend, wire.Hello) {
 	if accountGone != nil && accountGone() {
