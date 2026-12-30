@@ -28,10 +28,11 @@ import (
 	"github.com/chomosuke9/wazzapclients/internal/model"
 )
 
-// Pref keys for the state it keeps.
+// Pref keys for the state it keeps. PrefAway is the AFK state (Away) as
+// JSON, "" when you're not away.
 const (
 	prefJobs = "auto_scheduled"
-	prefAway = "auto_away"
+	PrefAway = "auto_away"
 )
 
 // Job is a message an earlier version scheduled here.
@@ -80,6 +81,7 @@ type Backend struct {
 	timer  *time.Timer
 	ghost  bool
 	quiet  bool // see Quietly
+	follow bool // see Follow
 }
 
 // Wrap returns b with scheduled messages and AFK, reading the time from
@@ -90,13 +92,25 @@ func Wrap(b model.Backend, now func() time.Time) *Backend {
 	if s := b.Pref(prefJobs); s != "" {
 		json.Unmarshal([]byte(s), &a.jobs)
 	}
-	if s := b.Pref(prefAway); s != "" {
-		var w Away
-		if json.Unmarshal([]byte(s), &w) == nil {
-			a.away = &w
-		}
-	}
+	a.away = parseAway(b.Pref(PrefAway))
 	return a
+}
+
+func parseAway(s string) *Away {
+	var w Away
+	if s == "" || json.Unmarshal([]byte(s), &w) != nil {
+		return nil
+	}
+	return &w
+}
+
+// Follow returns b as Wrap does, for an account that runs on another
+// computer (remote/client), where a Backend of Wrap's does the work: this
+// one answers nobody, sends nothing when due and refuses nothing. It only
+// says what that one is at, which b keeps in the same prefs, and turns it
+// on and off through them.
+func Follow(b model.Backend, now func() time.Time) *Backend {
+	return &Backend{Backend: b, now: now, ours: map[string]bool{}, groups: map[string]bool{}, follow: true}
 }
 
 // Start starts the backend.
@@ -118,6 +132,9 @@ func (a *Backend) Close() {
 // notices.
 func (a *Backend) Poll() []model.Event {
 	evs := a.Backend.Poll()
+	if a.follow {
+		return evs
+	}
 	for _, ev := range evs {
 		switch e := ev.(type) {
 		case model.ConnEvent:
@@ -299,7 +316,12 @@ func (a *Backend) saveJobs() {
 }
 
 // Away returns the AFK state, or nil when you're not away.
-func (a *Backend) Away() *Away { return a.away }
+func (a *Backend) Away() *Away {
+	if a.follow {
+		return parseAway(a.Backend.Pref(PrefAway))
+	}
+	return a.away
+}
 
 // SetAway marks you away for reason, from now on, until you send a
 // message.
@@ -310,10 +332,11 @@ func (a *Backend) SetAway(reason string) {
 
 // Back ends AFK, and returns how many got the reply.
 func (a *Backend) Back() int {
-	if a.away == nil {
+	w := a.Away()
+	if w == nil {
 		return 0
 	}
-	n := len(a.away.Told)
+	n := len(w.Told)
 	a.away = nil
 	a.saveAway()
 	return n
@@ -321,11 +344,11 @@ func (a *Backend) Back() int {
 
 func (a *Backend) saveAway() {
 	if a.away == nil {
-		a.Backend.SetPref(prefAway, "")
+		a.Backend.SetPref(PrefAway, "")
 		return
 	}
 	if b, err := json.Marshal(a.away); err == nil {
-		a.Backend.SetPref(prefAway, string(b))
+		a.Backend.SetPref(PrefAway, string(b))
 	}
 }
 
@@ -465,7 +488,7 @@ func (a *Backend) Ours(id string) { a.ours[id] = true }
 
 // sent ends AFK when you send something yourself.
 func (a *Backend) sent() {
-	if a.away != nil && !a.quiet {
+	if a.away != nil && !a.quiet && !a.follow {
 		a.cameBack()
 		if a.notify != nil {
 			a.notify() // the notice shows on the next Poll
@@ -474,13 +497,25 @@ func (a *Backend) sent() {
 }
 
 // Ghost reports whether ghost mode is on.
-func (a *Backend) Ghost() bool { return a.ghost }
+func (a *Backend) Ghost() bool {
+	if a.follow {
+		return a.Backend.Pref(model.PrefGhost) == "on"
+	}
+	return a.ghost
+}
 
-// SetPref keeps a pref, and notices ghost mode turning on or off.
+// SetPref keeps a pref, and notices ghost mode and AFK turning on or off
+// that way, as from another computer (Follow).
 func (a *Backend) SetPref(key, value string) {
 	a.Backend.SetPref(key, value)
-	if key == model.PrefGhost {
+	if a.follow {
+		return // read from the pref each time: it may change on the other computer
+	}
+	switch key {
+	case model.PrefGhost:
 		a.ghost = value == "on"
+	case PrefAway:
+		a.away = parseAway(value)
 	}
 }
 

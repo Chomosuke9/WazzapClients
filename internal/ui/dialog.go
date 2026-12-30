@@ -43,6 +43,7 @@ const (
 	dialogLockCode    // Chat lock's secret code (chatlock.go)
 	dialogPollOption  // adding an option to a poll (polladd.go)
 	dialogTranslate   // a chat's translations: its language, automatically (translations.go)
+	dialogConnect     // using an account of another computer (elsewhere.go)
 	dialogMemberTag   // your member tag in a group (membertag.go)
 	dialogEditMsg     // Edit message, over the chat (editmodal.go)
 	dialogBot         // a bot of the Bot builder (botbuilder.go)
@@ -329,6 +330,8 @@ func (u *UI) layoutDialog(gtx C) {
 		panel = record(gtx, u.pollOptionPanel)
 	case dialogTranslate:
 		panel = record(gtx, u.translatePanel)
+	case dialogConnect:
+		panel = record(gtx, u.connectPanel)
 	case dialogMemberTag:
 		panel = record(gtx, u.memberTagPanel)
 	case dialogEditMsg:

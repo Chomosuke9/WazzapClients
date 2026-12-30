@@ -102,6 +102,10 @@ func (u *UI) inviteLooked(e model.InviteEvent) {
 func (u *UI) inviteJoined(e model.JoinedEvent) {
 	d := &u.dialog
 	open := d.kind == dialogInvite && d.isOpen() && d.invite.code == e.Code
+	if !open && !u.joining[e.Code] {
+		return // another computer's window asked (control.go)
+	}
+	delete(u.joining, e.Code)
 	if open {
 		d.invite.joining = false
 	}
@@ -147,6 +151,10 @@ func (u *UI) invitePanel(gtx C) D {
 			u.followFromLink(in.ch.ID)
 		case !in.channel && in.group != nil && !in.joining:
 			in.joining = true
+			if u.joining == nil {
+				u.joining = map[string]bool{}
+			}
+			u.joining[in.code] = true
 			u.backend.JoinGroup(in.code)
 		}
 	}

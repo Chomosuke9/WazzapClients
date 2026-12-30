@@ -484,6 +484,7 @@ func growRow(gtx C, from int, e float32, w layout.Widget) D {
 func (u *UI) layoutMessages(gtx C, c *model.Chat) D {
 	defer u.mediaChat.track(gtx, u)
 	seek := u.dragMessages(gtx, c)
+	u.takeUnread(c)
 	u.pageMessages(c)
 	rows := u.rows(c)
 	// The typing bubble grows in and shrinks away like a message, instead

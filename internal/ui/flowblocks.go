@@ -3,7 +3,6 @@ package ui
 import (
 	"image"
 	"image/color"
-	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
@@ -452,7 +451,7 @@ func (b *flowBlock) does(u *UI) string {
 	case flowManage:
 		return flowGroupD[min(b.how, len(flowGroupD)-1)]
 	case flowFile:
-		return filepath.Base(b.path)
+		return bot.Base(b.path)
 	case flowIf:
 		if b.match == bot.Empty {
 			return flowSubject(b.what) + " is empty"
@@ -1037,7 +1036,7 @@ func (u *UI) flowBlockForm(gtx C, f *flowForm, b *flowBlock) []layout.Widget {
 		title("File")
 		name := "Choose a file…"
 		if b.path != "" {
-			name = filepath.Base(b.path)
+			name = bot.Base(b.path)
 		}
 		if u.btn("flow:file").Clicked(gtx) {
 			u.flowPickFile(f, b.id)

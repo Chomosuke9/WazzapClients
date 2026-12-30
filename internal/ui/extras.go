@@ -60,24 +60,36 @@ func (u *UI) loadExtras() {
 	if b != nil {
 		u.attach.quality = savedQuality(b, u.rawPhotos)
 	}
-	u.keepDeleted = extraOn(b, model.PrefKeepDeleted)
-	u.viewOnceReplay = extraOn(b, model.PrefViewOnceReplay)
-	u.premiumStickers = extraOn(b, model.PrefPremiumStickers)
 	u.hideMetaAI = extraOn(b, prefHideMetaAI)
-	u.sendPremium = extraOn(b, model.PrefSendPremium)
 	u.loadGIFPrefs()
-	u.grayCmds = map[string]bool{}
-	for _, c := range command.All {
-		if c.Gray && extraOn(b, grayCmdPref(c.Name)) {
-			u.grayCmds[c.Name] = true
-		}
-	}
+	u.loadShared()
 	u.loadTranscripts()
 	u.loadTranslations()
 	u.loadUserCommands()
 	// A window opening in ghost mode shows it at once.
 	u.ghostFx.bar.snap(u.ghostMode())
 	u.ghostFx.compose.snap(u.ghostMode())
+}
+
+// loadShared reads the switches another computer can change too
+// (wire.SharedPrefs).
+func (u *UI) loadShared() {
+	b := u.backend
+	u.keepDeleted = extraOn(b, model.PrefKeepDeleted)
+	u.viewOnceReplay = extraOn(b, model.PrefViewOnceReplay)
+	u.premiumStickers = extraOn(b, model.PrefPremiumStickers)
+	u.sendPremium = extraOn(b, model.PrefSendPremium)
+	if b != nil {
+		u.autoPhotos = model.AutoDownload(b.Pref, model.MediaImage)
+	}
+	u.login.history = "" // read again when it shows
+	u.grayCmds = map[string]bool{}
+	for _, c := range command.All {
+		if c.Gray && extraOn(b, grayCmdPref(c.Name)) {
+			u.grayCmds[c.Name] = true
+		}
+	}
+	u.slash.cacheOK = false
 }
 
 // commandIcons are the commands' icons in the picker and in settings.
@@ -198,7 +210,7 @@ func (u *UI) extrasSettings() []settingsSection {
 			page(extraMessages, icBubble, "Mentions, buttons", count(u.extraMessageSettings())),
 			page(extraMedia, icPhotoLibrary, "Photos, GIFs, stickers", count(u.extraMediaSettings())),
 			page(extraScreen, icVisibilityOff, "Hide chats from others", count(u.privacyExtras())),
-			page(extraWatch, icDevices, "Chats on your watch", on(extraOn(u.backend, prefRemote))),
+			page(extraWatch, icDevices, "Your accounts on a watch or another computer", on(extraOn(u.backend, prefRemote))),
 		}},
 		{rows: []settingRow{
 			page("gray", icExtensionGray, "Edit history and more", count(u.graySettings())),

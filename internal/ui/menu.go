@@ -134,7 +134,7 @@ func (u *UI) layoutMenu(gtx C) {
 		switchY = (len(items)-1)*gtx.Dp(menuRowH) + gtx.Dp(menuDividerH)
 		items = append(items, menuEntry{click: &m.switchAcct, label: "Switch account", ic: icSwitchAccount, more: true})
 	}
-	items = append(items, menuEntry{click: &m.logout, label: "Log out", ic: icLogout})
+	items = append(items, menuEntry{click: &m.logout, label: u.logoutLabel(), ic: icLogout})
 
 	w := gtx.Dp(220)
 	rec := op.Record(gtx.Ops)

@@ -9,6 +9,7 @@ import (
 
 	"github.com/polymorfa/hypermeow/proto/waE2E"
 
+	"github.com/chomosuke9/wazzapclients/internal/download"
 	"github.com/chomosuke9/wazzapclients/internal/model"
 )
 
@@ -76,8 +77,8 @@ func TestMediaExt(t *testing.T) {
 		{model.Message{Media: model.MediaAudio, FileType: "audio/mpeg"}, ".mp3"},
 		{model.Message{Media: model.MediaVideo}, ".mp4"},
 	} {
-		if got := mediaExt(&c.m); got != c.want {
-			t.Errorf("mediaExt(%+v) = %q, want %q", c.m, got, c.want)
+		if got := download.Ext(&c.m); got != c.want {
+			t.Errorf("Ext(%+v) = %q, want %q", c.m, got, c.want)
 		}
 	}
 }

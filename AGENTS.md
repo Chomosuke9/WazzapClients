@@ -1126,7 +1126,10 @@ internal/ui/       Gio UI: login/QR, nav rail, pages (chats, status, channels, c
                    app's time a frame; while it's on the window draws continuously and uncapped,
                    app.SetUncapped) in fps.go;
                    Smartwatch access (an extra feature: the host runs internal/remote's server
-                   for the watch app, its token and address on the Extra features' Smartwatch page) in remote.go;
+                   for the watch app and other computers, its token, address and connection code on the Extra
+                   features' Smartwatch and remote page) in remote.go, what other computers do with the accounts
+                   here in control.go, and using another computer's account here (Connect to another computer, in the
+                   switcher and on the login screen), and that computer's accounts on the account's page, in elsewhere.go;
                    the Performance settings (switches for animations, smooth scrolling and
                    GIF/sticker autoplay, full-resolution photo previews, and an Advanced page of memory and CPU knobs with
                    live memory numbers; app prefs kept in the package's `perf`) in perf.go;
@@ -1422,7 +1425,13 @@ internal/remote/   the HTTP API the watch app (github.com/Chomosuke9/WazzapWatch
                    `Options.Hosts` (`ListenAddrs`), and asks for a bearer token; every request
                    runs on the UI goroutine (Options.Do). login.go links the account for the
                    headless mode: /login, a page asking for the token, and /v1/login's QR code
-                   (SVG, internal/termqr) and pairing codes (`model.PhonePairer`)
+                   (SVG, internal/termqr) and pairing codes (`model.PhonePairer`). WazzapClients on other
+                   computers use the same address and token for all of an account (control.go: `/v1/accounts`,
+                   `/v1/rpc/<Backend method>`, `/v1/stream`, `/v1/files`), with hub.go keeping each account's
+                   latest events so a client that lost the connection goes on where it was. wire/ is what both
+                   ends say (JSON of the model's types; scripts' values are tagged in any.go), client/ the other
+                   end: a `model.Backend` whose account is on another computer (see Remote accounts)
+internal/download/ saves files and exported chats to the Downloads folder, for wa and remote/client
 internal/camera/   the attach menu's Camera: opens the system's camera app and waits for the
                    photo it saves (no capture of our own; that would need each OS's capture API)
 internal/filepick/ the system's "Open" dialog (comdlg32 on Windows; osascript on macOS;
@@ -1471,7 +1480,8 @@ patches/           go-text, Gio and hypermeow patches and apply.sh, which builds
 ## Window lifecycle and notifications
 
 `-headless` (`Options.Headless`, `internal/ui/headless.go`) runs the same host and loop
-without a window, tray icon, notifications, updates or the emoji font: Smartwatch access
+without a window, tray icon, notifications or the emoji font (and automatic updates only
+once turned on: `prefAutoUpdate` "on"): Smartwatch access
 is on, where `-host`/`-port` say, with `-token` (or `$WAZZAP_TOKEN`) kept as the token, or
 else the one made before (made once, an app preference that outlives logouts). `show`
 does nothing; ConnEvents go to `headlessHost.conn`, which draws QR codes in text
@@ -1516,6 +1526,7 @@ while the window is minimized and Gio draws no frames.
   or from its settings page, leaves the list (`bgLoggedOut`). An idle connected
   background account costs about 2 MB (a big one's database about 10 more) and
   almost no CPU.
+- An account can be another computer's (`accounts.Account.Remote`): see Remote accounts.
 - Notification rules follow WhatsApp: one per chat, nothing while the window has focus,
   muted and archived chats only for mentions and replies to you, removed once the chat
   is read (here or on another device). Preferences are `Backend.Pref` keys, on unless
@@ -1529,6 +1540,76 @@ while the window is minimized and Gio draws no frames.
   the window's taskbar button (Windows; `internal/ui/badge.go`): an overlay icon,
   `desktop.SetBadge`, set on the window's thread and again whenever Explorer
   makes the button anew (`TaskbarButtonCreated`).
+
+## Remote accounts
+
+An account linked on computer A opens on computer B through A's Smartwatch access:
+`ui.OpenAccount` gives `remote/client`'s Backend instead of `wa`'s, and the UI doesn't know.
+The token gives full access, on purpose (the user's choice): no scopes, nothing refused.
+
+- **A new method of `model.Backend` works over it by itself** (`control.go` calls it by
+  reflection, on A's UI goroutine), but `remote/client` needs its own (`methods.go`):
+  `ask` for what's read (cached, waits briefly, and `lateEvent` has the window read again
+  when the answer comes after), `do` for what's done (queued in order, kept in `queue.json`,
+  sent once by its ID), or a wait of its own. A read whose changes an event tells goes in
+  `watched` and `announced`. One that blocks goes in `control.go`'s `anywhere` or `whenAsync`.
+- A new `model.Event` needs its entry in `wire`'s `events`; `TestEveryEvent` and `TestEveryMethod` say so.
+- Paths mean nothing on the other computer: a method given a file uploads it first
+  (`post`, kept over a restart in `posts.json`; `withFiles` only where someone waits for
+  the answer; `/v1/files`), and one that saves a file saves it on B.
+- A connection dies without a word (sleep, another Wi-Fi): what waits for the network
+  takes its context from `living`, which ends with the stream, and is done again. A client
+  says it's there every 15 s (`/v1/here`), or A drops its stream after 45 (`silentMax`).
+- A repeated call isn't done twice, by its ID, over A's restart too (`remote-calls`); one
+  that sends must be in `control.go`'s `sends`, which also holds it while the account
+  connects.
+- An account is told by its `Hello.ID`, not its Dir alone: another may be linked in its place.
+- On B an account's directory is its own, never the root (`List.AddApart`): deleting it is what
+  forgets the account. One disconnected while its backend opens stays on the list until that's
+  done (`host.forget`), or a new account would get its directory, and its backend.
+- In `remote/client`, never take `b.mu` and then the media's `x.mu`: they're taken the other way
+  round, and the window hung for good.
+- Several windows can have one account: act on an event that answers a request (a joined
+  group) only if this window asked.
+- Preferences are B's own (theme, zoom, notifications...), except `wire.SharedPrefs`,
+  which are the account's: a new one that changes what the account does goes there.
+  A `PrefsEvent` has the window read them again (`loadShared`).
+- Bots, /afk's replies and schedules of earlier versions run on A alone: on B `withAuto`
+  gives `auto.Follow`, which only shows and sets the last two. B controls everything of the bots,
+  on purpose (the user's choice: a headless A has no window): `u.bots` is a `bot.Control`, which is
+  A's `bot.Backend` or, on B, `client.Bots`. What the Bot builder needs of the bots goes in that
+  interface, with a call in `internal/remote/bots.go`. B has a copy (`bots.json`), read by a long
+  poll only while the window reads it (`BotState`, `bot.Report`: what changed since). A change shows
+  at once and goes through the queue; while one waits, A's list is ignored, or it would undo it.
+  One with files goes through `posts`, and those after it too, to keep their order. A's paths are
+  known by being in A's list (`theirs`); any other that exists here is B's and uploaded, and `Take`
+  moves it into the bot's folder. Name such a path with `bot.Base`: A may be Windows. Try it's code
+  runs on A (`BotTry`).
+- B manages A's accounts on the account's page (`farSection`, `/v1/accounts/{mode,logout,add}`): how
+  it runs there (`Account.Background`: a bot of one that's Off stops a minute after B leaves), logging
+  it out, and linking another, which A opens for B to show its QR code.
+- Help's update button updates A's app while an account of A is open (`farupdate.go`, `/v1/update`,
+  `remoteControl.Update`; this computer's rows show under it only when they're needed). A does it all by
+  itself, and is asked where it stands every second, also while it restarts: `wire.Update.Run` tells a
+  new run from the old one. `updateRowsOf` draws the rows of both. A headless one runs the new
+  executable in its own place, with the same process ID (`update.Restart`), so systemd sees nothing
+  end. Before a release takes the old one's place it's started with `-h` (`update.Apply`, not on
+  Windows): one that lacks a library there would leave the server off, its bots with it.
+- An account in use from B stays connected on A whatever its mode (`host.inUse`), and is
+  online while B's window shows it (`host.inFront`). B's own modes for it are Off and Always:
+  a check would need a list of what came since. A doesn't offer accounts that are themselves
+  another computer's.
+- Reads run on B's UI goroutine and wait for the network: what the window asks for together
+  is started together (`ahead`). Opening a chat takes one trip.
+  Never page through a chat on the UI goroutine to find something: looking for the first unread
+  message a hundred at a time was 20 trips, one after another, and froze the window for seconds.
+  Have the other computer look (`FirstUnread`), off the UI goroutine (`unreadLoad`, `unread.go`),
+  and read only the messages around what it found.
+- `TestSameView` (`internal/ui/sameview_test.go`) draws the demo's pages from the demo and
+  through a real server and client, and compares the pixels: add a view there with a new page.
+  `WAZZAP_SAMEVIEW=<folder>` keeps the ones that differ. By hand, with two processes:
+  `wazzap -demo -headless -port 8701 -token t`, then Connect to another computer with
+  `http://127.0.0.1:8701/#t`.
 
 ## Conventions
 
@@ -1663,7 +1744,7 @@ go run ./cmd/screenshot -compare shot.webp -crop 0,0,2000,1250 -scale 1.22 -view
 # A crop of the right edge of a 2560x1600 window, with the info panel scrolled:
 go run ./cmd/screenshot -compare info.png -crop 0,0,795,1597 -win 2560,1600 -right \
     -scale 1.5616 -view info -infoscroll 7 -infooffset 40
-# Render one overlay with demo data (menu, albummenu (-ochat family), accounts, loginaccounts, acctmode (an account's background modes, over the switcher: -at 1170,455), slash, slashkick, slashcalc, slashrun, scheduled (scheduled messages' notes and the AFK bar), schedpanel (the Scheduled messages panel), formatting (the composer drawing formatting), catchup (missed messages being counted), syncbar (the history sync's banner), syncing, syncwaiting, syncdone and syncstopped (its dialog), sendmenu (the send button's menu: -at 1858,1078 with -ochat work), schedule (Schedule message), interactive and interactivedemo, interactivelist, interactiveoffer, interactiveflow, interactiveform, interactivesteps, interactivepayment, interactiveways, interactivepix, interactiverequest, interactiveupdate, interactivereminder, interactivecarousel (the Interactive message builder, for each type), bots, botnew, botrule, botsteps and botcode (the Bot builder: its page, a new rule, a rule, its steps, a script), flow, flowempty, flowtodo, flowtry, flowimport (what importing a zip asks), flowmany, flowmenu, flowmessage, flowform, flowbuilder and flow-<kind> (the flow editor: its example, an empty canvas, blocks that need something, its chat, 100 blocks, the menu of blocks, an Interactive message block, a form being filled in its chat, its message in the builder, and the form of a kind of block, such as flow-choose), interactivesent (a carousel in the chat), interactiveemoji (the emoji picker over it), ghost (/ghost; open a
+# Render one overlay with demo data (menu, albummenu (-ochat family), accounts, connect, connectwrong and connectaccounts (Connect to another computer), loginaccounts, acctmode (an account's background modes, over the switcher: -at 1170,455), slash, slashkick, slashcalc, slashrun, scheduled (scheduled messages' notes and the AFK bar), schedpanel (the Scheduled messages panel), formatting (the composer drawing formatting), catchup (missed messages being counted), syncbar (the history sync's banner), syncing, syncwaiting, syncdone and syncstopped (its dialog), sendmenu (the send button's menu: -at 1858,1078 with -ochat work), schedule (Schedule message), interactive and interactivedemo, interactivelist, interactiveoffer, interactiveflow, interactiveform, interactivesteps, interactivepayment, interactiveways, interactivepix, interactiverequest, interactiveupdate, interactivereminder, interactivecarousel (the Interactive message builder, for each type), bots, botnew, botrule, botsteps and botcode (the Bot builder: its page, a new rule, a rule, its steps, a script), flow, flowempty, flowtodo, flowtry, flowimport (what importing a zip asks), flowmany, flowmenu, flowmessage, flowform, flowbuilder and flow-<kind> (the flow editor: its example, an empty canvas, blocks that need something, its chat, 100 blocks, the menu of blocks, an Interactive message block, a form being filled in its chat, its message in the builder, and the form of a kind of block, such as flow-choose), interactivesent (a carousel in the chat), interactiveemoji (the emoji picker over it), ghost (/ghost; open a
 # group: -ochat work), membertag, membertagtyped and membertaginfo (your member tag's dialog, empty
 # and with one typed, and the member list with tags: -ochat work), statusviews (your status's Viewed by sheet), statusshared and statussharedphoto (a channel's post shared to your status: its card), statusmention and statusmentioned (a status mention's card, and the status it opens: -ochat work), chatmenu, mute, lists, msgmenu, stickermenu, emoji, sticker, gifs (the GIF tab with demo results), viewer, forward, forwardpick (two chats picked), reply, replyphoto, linkpreview, linkloading (its card while it loads), invite,
 # delete, select, edit, edits, recording, recordingpaused (a voice message being recorded, paused), reactions (who reacted: -ochat work), replies (an announcement's: -ochat work-ann), stickerreact (sticker reactions on the chat's last messages), stickerring (20 of them around a bubble), stickerreactors (who gave them), stickersound (stickers with a sound, and reactions: -ochat work), soundpicker (the picker with some), reactpicker (the reaction picker under the reaction bar, with its Sticker tab), reactstickers (its Sticker tab), transfers (files uploading and downloading: -ochat mom -h 2400), mention, mentioned, shortcode (the :emoji: picker), votes (a poll's or event's votes: -ochat design or family), search (WAZZAP_DEMO_SEARCH=<query>), membersearch, listsearch (the chat list's search, the same variable), listchip, newlist, selectchats, applock, applockon, lockscreen, linkbar (the bar asking to open WhatsApp links here), pack and packtab (a sticker pack's dialog, and the picker with the chat's packs added: -ochat clara), mypacks and mypacksdrag (Your stickers with them, and its first pack dragged), channellink (a channel's link, to follow), sharelink (a share link's chat picker), zoombubble, zoommenu, privacy (also

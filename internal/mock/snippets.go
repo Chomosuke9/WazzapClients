@@ -167,7 +167,7 @@ func (b *Backend) SendSnippet(chat string, id int64, reply *model.Message, vars 
 		m.Text = model.ExpandSnippet(m.Text, vars)
 		m.ChatID, m.FromMe, m.Time, m.Receipt = chat, true, b.now(), model.Sent
 		m.Sender, m.SenderID, m.Reactions, m.MyReaction, m.Starred, m.Pinned, m.Forwarded, m.ForwardedMany = "", "", nil, "", false, false, false, false
-		m.Quote, m.Edited, m.Revoked = quoteOf(reply), time.Time{}, time.Time{}
+		m.Quote, m.Edited, m.Revoked = model.QuoteOf(reply), time.Time{}, time.Time{}
 		if src.Poll != nil {
 			p := *src.Poll
 			p.Voters, p.Options = 0, make([]model.PollOption, len(src.Poll.Options))

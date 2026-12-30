@@ -22,6 +22,7 @@ import (
 
 	"github.com/chomosuke9/wazzapclients/internal/bot"
 	"github.com/chomosuke9/wazzapclients/internal/model"
+	"github.com/chomosuke9/wazzapclients/internal/remote/client"
 	"github.com/chomosuke9/wazzapclients/internal/ui/icon"
 )
 
@@ -74,7 +75,9 @@ type botForm struct {
 	id   string
 	on   bool
 	path string
-	name widget.Editor
+	// origin is the file of this computer it was imported from.
+	origin string
+	name   widget.Editor
 
 	// A rule's. rule is nil for a JavaScript bot.
 	rule       *bot.Rule // the choices; words and steps are in the editors
@@ -149,6 +152,9 @@ func (u *UI) openBot(x bot.Bot) {
 			f.setCode(x.Source)
 		}
 		f.was = f.bot() // as the form writes it
+	}
+	if f.origin == "" && f.rule == nil && f.id != "" {
+		f.origin = u.bots.Origin(f.id)
 	}
 	delete(u.botDrafts, key)
 	f.form.Axis, f.side.Axis = layout.Vertical, layout.Vertical
@@ -306,13 +312,11 @@ func (u *UI) botPanel(gtx C) D {
 			}})
 		return D{}
 	}
-	if u.btn("bot:reload").Clicked(gtx) && open && f.path != "" {
+	if u.btn("bot:reload").Clicked(gtx) && open && f.origin != "" {
 		u.reloadBot(f)
 	}
 	if u.btn("bot:folder").Clicked(gtx) && open && f.id != "" {
-		if dir, err := u.bots.Folder(f.id); err == nil {
-			openTarget(dir)
-		}
+		u.botFolder(f)
 	}
 	if u.btn("bot:clear").Clicked(gtx) && f.id != "" {
 		u.bots.ClearLog(f.id)
@@ -425,7 +429,7 @@ func (u *UI) botFooter(gtx C, f *botForm, problem error, dirty bool) D {
 	if dirty && f.id != "" {
 		add("bot:discard", dialogButton{label: "Undo changes"})
 	}
-	if f.path != "" {
+	if f.origin != "" {
 		add("bot:reload", dialogButton{label: "Reload file"})
 	}
 	label := "Save"
@@ -751,7 +755,7 @@ func (u *UI) botStepCard(gtx C, f *botForm, st *botStep, i int) D {
 	case bot.File:
 		name := "Choose a file…"
 		if st.path != "" {
-			name = filepath.Base(st.path)
+			name = bot.Base(st.path)
 		}
 		parts = append(parts, func(gtx C) D {
 			return layout.Inset{Top: 4}.Layout(gtx, func(gtx C) D { return u.ixLink(gtx, key+"file", name) })
@@ -952,7 +956,7 @@ func (u *UI) ruleTryBody(gtx C, f *botForm, x *bot.Bot, text string) D {
 		case bot.File:
 			name := "a file"
 			if s.Path != "" {
-				name = filepath.Base(s.Path)
+				name = bot.Base(s.Path)
 			}
 			if out.Text != "" {
 				name += ", with “" + out.Text + "”"
@@ -1023,13 +1027,17 @@ func (u *UI) botLog(gtx C, f *botForm) D {
 							})
 						})
 					}
+					folder := "Open its folder"
+					if u.elsewhere() != "" {
+						folder = "Download its files"
+					}
 					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 						layout.Flexed(1, func(gtx C) D {
 							d := u.label(14, "Console", p.Text, labelOpts{weight: font.Medium, maxLines: 1}).Layout(gtx)
 							d.Size.X = gtx.Constraints.Max.X
 							return d
 						}),
-						link("bot:folder", "Open its folder"), link("bot:clear", "Clear"))
+						link("bot:folder", folder), link("bot:clear", "Clear"))
 				})
 			})
 		}),
@@ -1066,16 +1074,41 @@ func (u *UI) monoLabel(size unit.Sp, s string, col color.NRGBA, lines int) layou
 	return l.Layout
 }
 
+// botFolder opens the folder a bot keeps its files in. One on another
+// computer comes here as a zip.
+func (u *UI) botFolder(f *botForm) {
+	switch x := u.bots.(type) {
+	case *bot.Backend:
+		if dir, err := x.Folder(f.id); err == nil {
+			openTarget(dir)
+		}
+	case *client.Bots:
+		id, name := f.id, strings.TrimSuffix(bot.FlowFile(f.was.Name), bot.FlowExt)+".zip"
+		u.toast("Getting its files from " + u.elsewhere() + "…")
+		u.slashDo(func() func() {
+			path, err := x.Folder(id, name)
+			return func() {
+				if err != nil {
+					u.toast("Its files couldn't be downloaded. " + err.Error())
+					return
+				}
+				u.toast("Saved " + filepath.Base(path) + " to Downloads.")
+			}
+		})
+	}
+}
+
 // reloadBot reads an imported bot's file again, and runs what's in it now.
 func (u *UI) reloadBot(f *botForm) {
 	u.slashDo(func() func() {
-		src, err := readBot(f.path)
+		src, err := readBot(f.origin)
 		return func() {
 			if err != nil {
 				u.toast("Not reloaded. " + err.Error())
 				return
 			}
 			f.setCode(src)
+			f.path = f.origin
 			x := f.bot()
 			id, err := u.saveBot(x)
 			if err != nil {
@@ -1084,7 +1117,7 @@ func (u *UI) reloadBot(f *botForm) {
 			}
 			x.ID = id
 			f.id, f.key, f.was = id, id, x
-			u.toast("Reloaded " + filepath.Base(f.path))
+			u.toast("Reloaded " + bot.Base(f.path))
 		}
 	})
 }

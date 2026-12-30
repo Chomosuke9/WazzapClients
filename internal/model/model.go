@@ -3,6 +3,8 @@
 package model
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"slices"
 	"strconv"
 	"strings"
@@ -787,6 +789,24 @@ func (m *Message) ForMe(meID string) bool {
 	return m.forMe(meID, false)
 }
 
+// Unread looks through ms, oldest first, for the newest n that others sent:
+// the oldest of them, those that are ForMe, and how many of n are older than
+// ms.
+func Unread(ms []*Message, meID string, n int) (first string, forMe []string, left int) {
+	for i := len(ms) - 1; i >= 0 && n > 0; i-- {
+		m := ms[i]
+		if m.FromMe || m.Kind == KindSystem {
+			continue
+		}
+		n--
+		if first = m.ID; m.ForMe(meID) {
+			forMe = append(forMe, m.ID)
+		}
+	}
+	slices.Reverse(forMe)
+	return first, forMe, n
+}
+
 // ForMeBut is ForMe leaving out "@all" (Mute @all mentions).
 func (m *Message) ForMeBut(meID string, all bool) bool { return m.forMe(meID, all) }
 
@@ -842,6 +862,80 @@ type Draft struct {
 	// ViewOnce sends the text as a view once message: WhatsApp shows it
 	// to the others once, and only on their phones.
 	ViewOnce bool
+	// ID is the ID the message gets (NewMessageID), for Send and SendFile:
+	// a client on another computer shows it before the account's computer
+	// answers. "" gives it a fresh one.
+	ID string
+}
+
+// NewMessageID makes a message ID as WhatsApp's linked devices do.
+func NewMessageID() string {
+	var b [9]byte
+	_, _ = rand.Read(b[:])
+	return "3EB0" + strings.ToUpper(hex.EncodeToString(b[:]))
+}
+
+// QuoteOf returns the quote a reply to r shows, or nil for a nil r.
+func QuoteOf(r *Message) *Quote {
+	if r == nil {
+		return nil
+	}
+	name := r.Sender
+	if r.FromMe {
+		name = ""
+	}
+	if r.Whole != nil {
+		q := &Quote{ID: r.Album, Sender: name, SenderID: r.SenderID, Album: true}
+		q.Text, q.Media = r.Whole.Text()
+		return q
+	}
+	q := &Quote{ID: r.ID, Sender: name, SenderID: r.SenderID, Text: r.Text, Media: r.Media, Round: r.Round,
+		Status: r.ChatID == "status@broadcast"}
+	if r.Kind == KindViewOnce {
+		q.Text, q.ViewOnce = "", true
+	}
+	return q
+}
+
+// Shown is the draft's text as it shows in the chat once sent, the names
+// of those it mentions in it. info is the chat's, for the members' names,
+// or nil.
+func (d Draft) Shown(chatID string, info *ChatInfo) string {
+	mark := func(sign rune, name string) string {
+		if sign == 0 {
+			return "\u2068@" + name + "\u2069"
+		}
+		return "\u2068" + string(sign) + "@" + name + "\u2069"
+	}
+	txt := d.Text
+	if d.MentionAll {
+		txt = strings.ReplaceAll(txt, "@all", mark(MentionNotifies, "all"))
+	}
+	// Before the chat's own: demo IDs have no server, so "@work" starts "@work-1@".
+	for i, name := range d.GroupNames {
+		sign := MentionGroup
+		if name == "admin" {
+			sign = MentionAdmins
+		}
+		txt = strings.ReplaceAll(txt, "@"+GroupNameJID(chatID, i+1), mark(sign, name))
+	}
+	if d.MentionAdmins {
+		txt = strings.ReplaceAll(txt, "@"+chatID, mark(MentionAdmins, "admin"))
+	}
+	if d.MentionChat != "" {
+		txt = strings.ReplaceAll(txt, "@"+chatID, mark(MentionGroup, d.MentionChat))
+	}
+	if info != nil {
+		for _, m := range info.Members {
+			user, _, _ := strings.Cut(m.ID, "@")
+			for _, id := range d.Mentions {
+				if id == m.ID {
+					txt = strings.ReplaceAll(txt, "@"+user, mark(0, m.Name))
+				}
+			}
+		}
+	}
+	return txt
 }
 
 // Scheduled is a message WhatsApp holds until its time (Backend.Schedule):
@@ -1486,6 +1580,26 @@ type ChatsEvent struct{ Chats []*Chat }
 
 // ChatEvent inserts or updates one chat.
 type ChatEvent struct{ Chat *Chat }
+
+// MessagesEvent says that a chat's messages may be others than those the
+// backend gave before, for one that uses another computer's account and
+// was away from it: the open chat reads them again.
+type MessagesEvent struct{ ChatID string }
+
+func (MessagesEvent) isEvent() {}
+
+// PrefsEvent says that preferences changed elsewhere: those of an account
+// of another computer that are the account's.
+type PrefsEvent struct{}
+
+func (PrefsEvent) isEvent() {}
+
+// BotsEvent says that the account's bots changed (package bot): one was
+// saved, removed or switched, maybe on another computer. From an account of
+// another computer it also says that they did something.
+type BotsEvent struct{}
+
+func (BotsEvent) isEvent() {}
 
 // MessageEvent inserts or updates a message (matched by ID).
 type MessageEvent struct {
@@ -2132,9 +2246,17 @@ type Backend interface {
 	// MessagesFrom returns up to limit messages from message id (included)
 	// on, oldest first. It returns none when id isn't stored.
 	MessagesFrom(chatID, id string, limit int) []*Message
-	// PagesAsync reports whether MessagesBefore and MessagesFrom may run on
-	// another goroutine while the UI goes on using the backend: the open
-	// chat's next page then loads ahead of the scroll, off the UI goroutine.
+	// FirstUnread is the oldest of the newest n messages others sent in a
+	// chat (system messages aren't any), or the oldest at all with fewer
+	// stored.
+	FirstUnread(chatID string, n int) (id string)
+	// UnreadMentions are those of the newest n that mention or reply to you
+	// (Message.ForMe), oldest first.
+	UnreadMentions(chatID, meID string, n int) (ids []string)
+	// PagesAsync reports whether MessagesBefore, MessagesFrom, FirstUnread and
+	// UnreadMentions may run on another goroutine while the UI goes on using
+	// the backend: the open chat's next page then loads ahead of the scroll,
+	// off the UI goroutine.
 	PagesAsync() bool
 	// MessageAt returns the ID of a chat's first message sent at or after
 	// at, or of its newest when none was ("" with none at all), and when

@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,9 +29,11 @@ import (
 	"github.com/chomosuke9/wazzapclients/internal/model"
 	"github.com/chomosuke9/wazzapclients/internal/notify"
 	"github.com/chomosuke9/wazzapclients/internal/remote"
+	"github.com/chomosuke9/wazzapclients/internal/remote/client"
 	"github.com/chomosuke9/wazzapclients/internal/transcribe"
 	"github.com/chomosuke9/wazzapclients/internal/translate"
 	"github.com/chomosuke9/wazzapclients/internal/ui/icon"
+	"github.com/chomosuke9/wazzapclients/internal/update"
 	"github.com/chomosuke9/wazzapclients/internal/usercmd"
 )
 
@@ -71,6 +74,9 @@ type Options struct {
 	WallpaperDir string
 	// BotDir keeps the files of the user's bots, a folder each.
 	BotDir string
+	// RemoteDir keeps the files other computers send with this one's
+	// accounts, until they're sent (control.go).
+	RemoteDir string
 	// Accounts lists the accounts linked on this computer, and Open opens
 	// the backend of one's data directory; the backend given to Run is
 	// the open one's. With nil Accounts there is only that backend.
@@ -104,7 +110,7 @@ type Options struct {
 //
 // The accounts that aren't open run in the background as their modes say
 // (background.go), whether a window is open or not.
-func Run(b model.Backend, o Options) error {
+func Run(b model.Backend, o Options) (err error) {
 	if o.EmojiDir != "" {
 		emojiStore = emojiset.New(o.EmojiDir)
 		// The 2D font, or its download; windows load it when it arrives
@@ -126,6 +132,11 @@ func Run(b model.Backend, o Options) error {
 	if exe, err := os.Executable(); err == nil {
 		h.upd.exe = exe
 	}
+	defer func() { // the last one: everything is closed by then
+		if h.again && err == nil {
+			err = update.Restart(h.upd.exe, o.Relaunch)
+		}
+	}()
 	var quit <-chan os.Signal // the headless mode's Ctrl+C
 	if o.Headless != nil {
 		// No window, tray icon or notifications: the watch's server.
@@ -265,6 +276,7 @@ func newHost(b model.Backend, o Options) *host {
 		reqs:     make(chan request, 16),
 		drafts:   make(map[string]*chatDraft),
 		bg:       make(map[string]*bgAccount),
+		sending:  make(map[string]bool),
 		bgOpen:   make(chan bgOpened, 8),
 		switched: make(chan switchOpened, 1),
 		bgDue:    make(chan struct{}, 1),
@@ -278,8 +290,22 @@ func newHost(b model.Backend, o Options) *host {
 	}
 	h.notes = h.newNotifier(b, dir)
 	h.openNotes(h.notes)
+	h.linkedConn()
 	h.loadWindow()
+	h.run = strconv.FormatInt(time.Now().UnixNano(), 36)
 	return h
+}
+
+// linkedConn is the open account's state until its backend tells it: its
+// chats show right away, not the login screen, which would stay for one of
+// another computer that is off.
+func (h *host) linkedConn() {
+	if h.o.Accounts == nil {
+		return
+	}
+	if cur := h.o.Accounts.Current(); cur != nil && cur.Linked() {
+		h.conn = model.ConnEvent{State: model.StateConnecting, Me: cur.Name, MeID: cur.ID}
+	}
 }
 
 // closeAll closes every account's backend as the app quits, together.
@@ -346,6 +372,9 @@ type host struct {
 	away     *time.Timer
 	bgTrim   *time.Timer // the trim while there is no window
 
+	run   string // this run of the app, for other computers (wire.Update)
+	again bool   // Run starts the app again once it ended: an update
+
 	// The size the next window opens at.
 	size      image.Point // in dp; zero for the default
 	maximized bool
@@ -398,6 +427,18 @@ type host struct {
 	remote      *remote.Server
 	remoteCfg   remoteConfig
 	remoteCalls chan func()
+	// inUse are the accounts, by Dir, that other computers use, and
+	// inFront those one of them has in its window (control.go).
+	inUse, inFront map[string]bool
+	// usedUp are those in use only until what they send went.
+	usedUp map[string]bool
+	// sending are the open account's messages that are on their way: the
+	// account isn't closed before they went if another computer sent them
+	// and it goes to the background.
+	sending map[string]bool
+	// forget are the accounts of other computers, by Dir, that leave the
+	// list once their backends have opened (forgetElsewhere).
+	forget map[string]bool
 	// headless is set in the headless mode (headless.go).
 	headless *headlessHost
 }
@@ -483,9 +524,11 @@ func (h *host) poll(invalidate bool) {
 		case model.CatchUpEvent:
 			h.catchUp = e
 		}
+		noteSending(h.sending, ev)
 		h.notes.event(ev)
 		if h.remote != nil {
 			h.remote.Event(ev)
+			h.tellRemote(h.openDir(), h.b, ev)
 		}
 	}
 	if online && len(h.later) > 0 {
@@ -883,33 +926,48 @@ func (h *host) closeWindow() {
 // scheduled messages and AFK replies (package auto), which the host's backend has already: they go on without a
 // window.
 func withAuto(b model.Backend) (model.Backend, *auto.Backend) {
+	now := func() time.Time { return timeNow() }
 	switch x := b.(type) {
 	case nil:
 		return nil, nil
 	case *bot.Backend:
 		return x, x.Backend
+	case *auto.Backend:
+		return x, x
 	case hostBackend:
-		if a, ok := x.Backend.(*bot.Backend); ok {
+		switch a := x.Backend.(type) {
+		case *bot.Backend:
 			return x, a.Backend
+		case *auto.Backend:
+			return x, a
 		}
+	case *client.Backend:
+		// Its computer runs the bots and answers for it.
+		a := auto.Follow(x, now)
+		return a, a
 	}
 	// A logout wipes the account's data, but not the app's preferences,
 	// nor the bots, which are the user's work: they're only turned off.
 	if k, ok := b.(model.PrefKeeper); ok {
 		k.KeepPrefs(append(slices.Clone(appPrefs), bot.PrefBots))
 	}
-	now := func() time.Time { return timeNow() }
 	a := auto.Wrap(b, now)
 	return bot.Wrap(a, botFolder(), now), a
 }
 
-// botsOf is the bots of a backend withAuto gave, or nil.
-func botsOf(b model.Backend) *bot.Backend {
+// botsOf is the bots of a backend withAuto gave, those of another computer's
+// account included, or nil.
+func botsOf(b model.Backend) bot.Control {
 	if hb, ok := b.(hostBackend); ok {
 		b = hb.Backend
 	}
-	x, _ := b.(*bot.Backend)
-	return x
+	if x, ok := b.(*bot.Backend); ok {
+		return x
+	}
+	if c := clientOf(b); c != nil {
+		return c.Bots()
+	}
+	return nil
 }
 
 // hostBackend is the backend as a window's UI sees it: the host started

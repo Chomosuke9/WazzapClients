@@ -84,3 +84,37 @@ func TestTrialKeeps(t *testing.T) {
 		t.Errorf("the bot's own holds %s", s)
 	}
 }
+
+// The call that brings a bot's file is repeated after a restart, when the
+// file is moved already: it gives the same file, not another of its name.
+func TestBringAgain(t *testing.T) {
+	from, dir := t.TempDir(), filepath.Join(t.TempDir(), "files")
+	put := func(folder, text string) string {
+		p := filepath.Join(from, folder, "a.txt")
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	one, two := put("1", "old"), put("2", "new")
+	first, err := bring(one, dir, "a.txt", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := bring(two, dir, "a.txt", false)
+	if err != nil || second == first {
+		t.Fatalf("the second is %q, %v", second, err)
+	}
+	if again, err := bring(two, dir, "a.txt", false); err != nil || again != second {
+		t.Errorf("repeated it's %q, %v, not %q", again, err, second)
+	}
+	if again, err := bring(one, dir, "a.txt", false); err != nil || again != first {
+		t.Errorf("repeated it's %q, %v, not %q", again, err, first)
+	}
+	if _, err := bring(filepath.Join(from, "3", "a.txt"), dir, "a.txt", false); err == nil {
+		t.Error("a file that never came is another one")
+	}
+}

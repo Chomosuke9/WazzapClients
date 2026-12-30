@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/chomosuke9/wazzapclients/internal/mock"
+	"github.com/chomosuke9/wazzapclients/internal/model"
 )
 
 // TestInviteJoin checks the invite dialog with the demo groups: joining an
@@ -52,5 +53,22 @@ func TestInviteJoin(t *testing.T) {
 	u.applyEvents()
 	if u.dialog.invite.err == "" {
 		t.Error("an unknown code shows no error")
+	}
+}
+
+// Two groups joined one after the other both say what became of it.
+func TestInviteTwoPending(t *testing.T) {
+	b := mock.New()
+	u := New(b)
+	u.joining = map[string]bool{"a": true, "b": true}
+	for _, code := range []string{"a", "b"} {
+		u.dialog, u.toastMsg.text = dialogState{}, ""
+		u.inviteJoined(model.JoinedEvent{Code: code, Err: "The link was reset: " + code})
+		if u.toastMsg.text != "The link was reset: "+code {
+			t.Errorf("nothing said of %s: %q", code, u.toastMsg.text)
+		}
+	}
+	if len(u.joining) != 0 {
+		t.Errorf("still waiting for %v", u.joining)
 	}
 }

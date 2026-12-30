@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"log"
+	"maps"
 	"net"
 	"slices"
 	"strconv"
@@ -18,7 +19,8 @@ import (
 
 // Smartwatch access: the host serves the open account's chats to the
 // Wazzap watch app (internal/remote) while the app runs, with a window or
-// in the tray. It's an extra feature, off until it's turned on; its
+// in the tray, and all its accounts to WazzapClients on other computers
+// (control.go), with the same address and token. It's an extra feature, off until it's turned on; its
 // preferences are app preferences (appPrefs), so the watch goes on
 // working when another account opens.
 const (
@@ -88,6 +90,7 @@ func (h *host) applyRemote() {
 		h.remote = remote.Start(remote.Options{
 			Port: cfg.port, AllNetworks: cfg.all, Hosts: hosts, Token: tok, Version: h.o.Version,
 			Do: h.remoteDo, Host: remoteHost{h},
+			Control: remoteControl{h}, Dir: h.o.RemoteDir,
 		})
 		h.remoteCfg = cfg
 	}
@@ -98,6 +101,15 @@ func (h *host) stopRemote() {
 	if h.remote != nil {
 		h.remote.Close()
 		h.remote = nil
+		// Nobody uses the accounts any more; a computer that comes back to
+		// the next server says so again.
+		c := remoteControl{h}
+		for dir := range maps.Clone(h.inFront) {
+			c.Front(dir, false)
+		}
+		for dir := range maps.Clone(h.inUse) {
+			c.Use(dir, false)
+		}
 	}
 }
 
@@ -170,6 +182,9 @@ func remoteURLs(st remote.Status, port int) (urls []string, local bool) {
 		for _, ip := range remote.TailscaleIPs() {
 			urls = append(urls, "http://"+net.JoinHostPort(ip.String(), p))
 		}
+		for _, ip := range remote.LocalIPs() {
+			urls = append(urls, "http://"+net.JoinHostPort(ip.String(), p))
+		}
 	}
 	if len(urls) == 0 && !all && len(st.Addrs) > 0 {
 		return []string{"http://" + net.JoinHostPort("127.0.0.1", p)}, true
@@ -186,8 +201,8 @@ func (u *UI) remoteSettings() []settingsSection {
 	b := u.backend
 	on := extraOn(b, prefRemote)
 	sec := settingsSection{rows: []settingRow{{key: prefRemote, kind: setToggle, on: on,
-		title: "Smartwatch access",
-		sub:   "Let the Wazzap app on an Amazfit watch read your chats and reply through this computer, over Tailscale",
+		title: "Smartwatch access and remote control",
+		sub:   "Let the Wazzap app on an Amazfit watch, or " + appName + " on another computer, use your accounts through this one, over Tailscale",
 		run: func() {
 			setExtra(b, prefRemote, !on)
 			if u.host != nil {
@@ -195,7 +210,7 @@ func (u *UI) remoteSettings() []settingsSection {
 			}
 		}}}}
 	if !on {
-		sec.note = "The watch connects while " + appName + " runs, with its window open or in the tray."
+		sec.note = "They connect while " + appName + " runs, with its window open or in the tray."
 		return []settingsSection{sec}
 	}
 	var st remote.Status
@@ -217,20 +232,30 @@ func (u *UI) remoteSettings() []settingsSection {
 	}
 	all := extraOn(b, prefRemoteAll)
 	sec.rows = append(sec.rows,
+		settingRow{key: "remote:code", title: "Connection code",
+			sub: "For another computer: click to copy it, then paste it there under Switch account > Connect to another computer. Whoever has it can use your accounts",
+			run: func() {
+				if len(urls) == 0 || local {
+					u.toast("There's no address another computer can reach yet")
+					return
+				}
+				u.pendingCopy = connectCode(urls[0], b.Pref(prefRemoteToken))
+				u.toast("Connection code copied")
+			}},
 		settingRow{key: "remote:addr", title: "Server address", sub: addr, run: func() {
 			if len(urls) > 0 {
 				u.pendingCopy = urls[0]
 				u.toast("Address copied")
 			}
 		}},
-		settingRow{key: "remote:token", title: "Token", sub: "Click to copy it, then paste it in the Wazzap settings of the Zepp app",
+		settingRow{key: "remote:token", title: "Token", sub: "For a watch: click to copy it, then paste it in the Wazzap settings of the Zepp app",
 			run: func() {
 				u.pendingCopy = b.Pref(prefRemoteToken)
 				u.toast("Token copied")
 			}},
-		settingRow{key: "remote:newtoken", title: "New token", sub: "The watch stops connecting until it has the new one",
+		settingRow{key: "remote:newtoken", title: "New token", sub: "The watch and other computers stop connecting until they have the new one",
 			run: func() {
-				u.confirm("Make a new token?", "The watch stops connecting until you paste the new token in the Zepp app.",
+				u.confirm("Make a new token?", "The watch stops connecting until you paste the new token in the Zepp app, and other computers until they have the new connection code.",
 					dialogButton{label: "New token", primary: true, run: func() {
 						b.SetPref(prefRemoteToken, newRemoteToken())
 						if u.host != nil {
@@ -249,12 +274,14 @@ func (u *UI) remoteSettings() []settingsSection {
 			}},
 	)
 	switch seen := st.LastSeen; {
+	case u.host != nil && len(u.host.inUse) > 0:
+		sec.note = "Another computer uses an account of this one now."
 	case seen.IsZero():
-		sec.note = "No watch has connected yet."
+		sec.note = "Nothing has connected yet."
 	case sameDay(seen, u.now()):
-		sec.note = "A watch last connected at " + daytime.Format(seen) + "."
+		sec.note = "Last connected at " + daytime.Format(seen) + "."
 	default:
-		sec.note = "A watch last connected on " + seen.Format("Jan 2") + " at " + daytime.Format(seen) + "."
+		sec.note = "Last connected on " + seen.Format("Jan 2") + " at " + daytime.Format(seen) + "."
 	}
 	return []settingsSection{sec}
 }

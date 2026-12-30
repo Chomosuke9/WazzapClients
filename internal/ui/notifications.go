@@ -2,6 +2,8 @@ package ui
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -145,13 +147,18 @@ type notifier struct {
 	tooltip func(string)
 	focused func() bool // the window has focus
 	locked  func() bool // App lock has locked the app: nothing is shown, as in WhatsApp
-	now     func() time.Time
+	quiet   func() bool // the account doesn't notify here at all; nil for the open one
+	// late is set for an account of another computer: what came while this
+	// one was away from it comes as the chats alone, not as messages.
+	late bool
+	now  func() time.Time
 	// arm tells the host that pending messages wait for flushAt; nil in
 	// tests.
 	arm func()
 
 	meID    string
 	chats   map[string]chatInfo
+	listed  time.Time        // when the last list of them came
 	pending []*model.Message // new messages waiting for flush
 	flushAt time.Time        // when pending flushes; zero while none wait
 	shown   map[string]int   // chats with a notification: messages it counts
@@ -168,6 +175,7 @@ type chatInfo struct {
 	muteAll         bool // Mute @all mentions
 	muteUntil       time.Time
 	unread          int
+	last            *model.Message
 }
 
 // showNote and removeNote show and remove system notifications; tests
@@ -194,13 +202,26 @@ func newNotifier(b model.Backend, h *host) *notifier {
 
 func infoOf(c *model.Chat) chatInfo {
 	return chatInfo{name: c.Name, group: c.IsGroup, archived: c.Archived, locked: c.Locked, muted: c.Muted, muteAll: c.MuteAll,
-		muteUntil: c.MuteUntil, unread: c.Unread}
+		muteUntil: c.MuteUntil, unread: c.Unread, last: c.Last}
 }
 
 func (n *notifier) setChats(chats []*model.Chat) {
+	had, since := maps.Clone(n.chats), n.listed
 	clear(n.chats)
 	for _, c := range chats {
 		n.chats[c.ID] = infoOf(c)
+		if !n.late {
+			continue
+		}
+		if old, ok := had[c.ID]; ok {
+			n.missed(old, c)
+		} else if !since.IsZero() && c.Last != nil && c.Last.Time.After(since) {
+			// It began meanwhile. An older one came with the history.
+			n.missed(chatInfo{}, c)
+		}
+	}
+	if len(chats) > 0 {
+		n.listed = n.now()
 	}
 	for id := range n.shown {
 		if n.chats[id].unread == 0 {
@@ -230,15 +251,33 @@ func (n *notifier) event(ev model.Event) {
 		n.reaction(e)
 	case model.MessageEvent:
 		if e.New && !e.Msg.FromMe {
-			n.pending = append(n.pending, e.Msg)
-			if n.flushAt.IsZero() {
-				n.flushAt = n.now().Add(notifyDelay)
-				if n.arm != nil {
-					n.arm()
-				}
-			}
+			n.add(e.Msg)
 		}
 	}
+}
+
+// add has a new message notify soon.
+func (n *notifier) add(m *model.Message) {
+	n.pending = append(n.pending, m)
+	if n.flushAt.IsZero() {
+		n.flushAt = n.now().Add(notifyDelay)
+		if n.arm != nil {
+			n.arm()
+		}
+	}
+}
+
+// missed notifies of a chat that has new messages nothing told of, which
+// was old before: its last one stands for them.
+func (n *notifier) missed(old chatInfo, c *model.Chat) {
+	m := c.Last
+	if m == nil || m.FromMe || c.Unread <= 0 || old.last != nil && (m.ID == old.last.ID || !m.Time.After(old.last.Time)) ||
+		slices.ContainsFunc(n.pending, func(p *model.Message) bool { return p.ID == m.ID }) {
+		return
+	}
+	cp := *m
+	cp.ChatID = c.ID
+	n.add(&cp)
 }
 
 // noteID is the ID of chat id's notification.
@@ -284,7 +323,7 @@ func (n *notifier) read(id string) {
 func (n *notifier) flush() {
 	msgs := n.pending
 	n.pending, n.flushAt = nil, time.Time{}
-	if !n.enabled || n.focused() || n.locked != nil && n.locked() {
+	if !n.enabled || n.focused() || n.locked != nil && n.locked() || n.quiet != nil && n.quiet() {
 		return
 	}
 	var order []string
@@ -507,7 +546,7 @@ var defaultPics struct {
 // status, as WhatsApp does when Show reaction notifications is on. It
 // replaces the chat's notification, like a new message.
 func (n *notifier) reaction(e model.ReactionNoticeEvent) {
-	if !n.enabled || n.focused() || n.locked != nil && n.locked() {
+	if !n.enabled || n.focused() || n.locked != nil && n.locked() || n.quiet != nil && n.quiet() {
 		return
 	}
 	p := n.b

@@ -20,7 +20,14 @@ const historyHelpURL = "https://faq.whatsapp.com/653480766448040"
 func (u *UI) layoutBanner(gtx C) D {
 	var msg string
 	older := false
+	c := clientOf(u.backend)
 	switch s := u.sync; {
+	case c != nil && u.conn.State == model.StateConnecting && !c.Reached():
+		msg = "Connecting to " + c.Computer() + "…"
+	case c != nil && u.conn.State == model.StateOffline && !c.Reached():
+		msg = "Can't reach " + c.Computer() + ". Trying again…"
+	case c != nil && u.conn.State == model.StateOffline:
+		msg = c.Computer() + " isn't connected to WhatsApp. Reconnecting…"
 	case u.conn.State == model.StateConnecting:
 		msg = "Connecting…"
 	case u.conn.State == model.StateOffline:
@@ -37,8 +44,8 @@ func (u *UI) layoutBanner(gtx C) D {
 		return D{}
 	}
 	p := u.pal
-	c := u.btn("syncbanner")
-	if older && c.Clicked(gtx) {
+	btn := u.btn("syncbanner")
+	if older && btn.Clicked(gtx) {
 		u.openSyncDialog()
 	}
 	return layout.Inset{Left: 21, Right: 21, Bottom: 10}.Layout(gtx, func(gtx C) D {
@@ -49,8 +56,8 @@ func (u *UI) layoutBanner(gtx C) D {
 					u.label(14, msg, p.BannerText, labelOpts{maxLines: 2}).Layout)
 			})
 		}
-		return clickable(gtx, c, func(gtx C) D {
-			return background(gtx, mix(p.Banner, p.Text, 0.06*u.hover(gtx, c)), 12, func(gtx C) D {
+		return clickable(gtx, btn, func(gtx C) D {
+			return background(gtx, mix(p.Banner, p.Text, 0.06*u.hover(gtx, btn)), 12, func(gtx C) D {
 				return layout.Inset{Left: 14, Right: 8, Top: 10, Bottom: 10}.Layout(gtx, func(gtx C) D {
 					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 						layout.Flexed(1, func(gtx C) D {

@@ -5,7 +5,6 @@ import (
 	"image"
 	"image/color"
 	"maps"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -372,25 +371,26 @@ func (u *UI) flowHeader(gtx C, f *flowForm, list, form bool) D {
 		u.saveFlow(f, f.on)
 	}
 	if u.btn("flow:on").Clicked(gtx) {
-		if f.on && f.id != "" {
+		if f.on && f.id != "" && u.bots != nil {
 			_ = u.bots.SetOn(f.id, false) // what's changed waits for Save
 			u.settings.stale = true
 		} else {
 			u.saveFlow(f, !f.on)
 		}
 	}
+	var saved *bot.Bot
 	if f.id != "" && u.bots != nil {
-		if b := u.bots.Find(f.id); b == nil {
+		if saved = u.bots.Find(f.id); saved == nil {
 			delete(u.flows.saved, f.key)
 			f.id, f.key, f.on, f.dirty = "", "", false, true // deleted meanwhile
 			u.flows.form = f
 		} else {
-			f.on = b.On
+			f.on = saved.On
 		}
 	}
 	status, scol := "Not saved", p.AdminBadge
-	if f.id != "" && !f.changed() {
-		status, scol = u.botStatus(u.bots.Find(f.id))
+	if saved != nil && !f.changed() {
+		status, scol = u.botStatus(saved)
 	}
 	wide := gtx.Constraints.Max.X >= gtx.Dp(980)
 	if u.btn("flow:new").Clicked(gtx) && len(f.blocks) > 0 {
@@ -787,7 +787,7 @@ type flowTry struct {
 	turns map[int]int       // Repeats' counts
 	kept  map[string]string // what's set to be remembered
 	tries int               // wrong answers to the question waiting
-	trial *bot.Trial        // runs the code and opens the pages
+	trial bot.Trier         // runs the code and opens the pages
 	busy  bool              // it's running them
 	fill  *formFill         // a form being filled in
 	chat  model.Chat
@@ -964,7 +964,7 @@ func (u *UI) flowRun(f *flowForm, b *flowBlock) {
 		t.message(u, true, text)
 		return // until it's answered
 	case flowFile:
-		s := "Sends " + filepath.Base(b.path)
+		s := "Sends " + bot.Base(b.path)
 		if text != "" {
 			s += ", with “" + text + "”"
 		}
@@ -1029,20 +1029,17 @@ func (t *flowTry) stop() {
 func (u *UI) flowTrial(f *flowForm, b *flowBlock) {
 	t := &f.try
 	if t.trial == nil {
-		dir := ""
-		if f.id != "" && u.bots != nil {
-			dir, _ = u.bots.Folder(f.id)
-		}
-		t.trial = &bot.Trial{Chat: t.chat, Me: u.me, Dir: dir, Do: u.slashDo}
-		t.trial.Chat.IsGroup = slices.ContainsFunc(f.blocks, func(b *flowBlock) bool { return b.kind == flowMessage && b.where == bot.Groups })
-		t.trial.Note = func(s string, bad bool) {
+		x := &bot.Trial{Chat: t.chat, Me: u.me, Do: u.slashDo}
+		t.trial = x
+		x.Chat.IsGroup = slices.ContainsFunc(f.blocks, func(b *flowBlock) bool { return b.kind == flowMessage && b.where == bot.Groups })
+		x.Note = func(s string, bad bool) {
 			if bad {
 				t.warn(s)
 			} else {
 				t.note(icTerminal, s)
 			}
 		}
-		t.trial.Show = func(m *model.Message) {
+		x.Show = func(m *model.Message) {
 			if m.ChatID != t.chat.ID {
 				name := "another chat"
 				if c := u.chatByID(m.ChatID); c != nil {
@@ -1053,6 +1050,9 @@ func (u *UI) flowTrial(f *flowForm, b *flowBlock) {
 			it := t.message(u, true, "")
 			m.ID = it.msg.ID
 			it.msg = m
+		}
+		if u.bots != nil {
+			t.trial = u.bots.Try(x, f.id)
 		}
 	}
 	in := &model.Message{ID: flowTryID + "0", ChatID: t.chat.ID, Sender: flowTryWho, SenderID: "1009@lid", Text: t.vars["text"], Time: u.now()}

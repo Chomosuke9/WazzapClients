@@ -1,6 +1,8 @@
 // Package remote serves the open account's chats over HTTP to the
 // watch app (github.com/Chomosuke9/WazzapWatch, Amazfit, Zepp OS), whose
-// side service on the phone reaches this computer through Tailscale. It knows only internal/model:
+// side service on the phone reaches this computer through Tailscale, and
+// its accounts to WazzapClients on other computers (control.go), which use
+// them as their own. It knows only internal/model:
 // every request runs on the app's UI goroutine (Options.Do), so the
 // backend is never called from two goroutines at once.
 //
@@ -45,6 +47,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/chomosuke9/wazzapclients/internal/model"
+	"github.com/chomosuke9/wazzapclients/internal/remote/wire"
 )
 
 // DefaultPort is the port the server listens on unless told otherwise.
@@ -77,6 +80,10 @@ type Options struct {
 	// when f couldn't run in time (it may still run later).
 	Do   func(f func()) error
 	Host Host
+	// Control, when set, lets other computers use the accounts here
+	// (control.go), which keep the files they send in Dir meanwhile.
+	Control Control
+	Dir     string
 }
 
 // Server is a running API server.
@@ -88,9 +95,11 @@ type Server struct {
 
 	mu       sync.Mutex
 	token    string
+	retoken  chan struct{}           // closed as the token changes
 	lns      map[string]net.Listener // by address
 	err      string                  // the last address that couldn't be listened on, and why
 	lastSeen time.Time               // the last request with the right token
+	heard    map[string]time.Time    // the last request of each client with a stream
 
 	// The last messages sent by nonce, so a request sent again (the
 	// phone retrying) doesn't send twice. UI goroutine only.
@@ -99,6 +108,9 @@ type Server struct {
 
 	// Requests waiting for a backend event (images.go). UI goroutine only.
 	waiters []*waiter
+
+	ctl   control // the computers that use the accounts here (control.go)
+	tries tries   // of their flow editors (bots.go)
 }
 
 // Status is what the settings page shows about a server.
@@ -114,6 +126,10 @@ type Status struct {
 // looking for the ones it can't (Tailscale may come up later).
 func Start(o Options) *Server {
 	s := newServer(o)
+	if o.Control != nil {
+		s.sweep()
+		s.loadCalls()
+	}
 	s.relisten()
 	go s.watchAddrs()
 	return s
@@ -124,8 +140,8 @@ func newServer(o Options) *Server {
 	if o.Port == 0 {
 		o.Port = DefaultPort
 	}
-	s := &Server{o: o, ev: newEvents(), stop: make(chan struct{}), token: o.Token,
-		lns: map[string]net.Listener{}, sent: map[string]Message{}}
+	s := &Server{o: o, ev: newEvents(), stop: make(chan struct{}), retoken: make(chan struct{}), token: o.Token,
+		heard: map[string]time.Time{}, lns: map[string]net.Listener{}, sent: map[string]Message{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/ping", s.auth(s.ping))
 	mux.HandleFunc("GET /v1/chats", s.auth(s.chats))
@@ -144,6 +160,9 @@ func newServer(o Options) *Server {
 	mux.HandleFunc("GET /v1/login/qr.svg", s.auth(s.loginQR))
 	mux.HandleFunc("POST /v1/login/code", s.auth(s.loginCode))
 	mux.HandleFunc("POST /v1/login/retry", s.auth(s.loginRetry))
+	if o.Control != nil {
+		s.controlRoutes(mux)
+	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { fail(w, http.StatusNotFound, "no such endpoint") })
 	s.srv = &http.Server{
 		Handler:           mux,
@@ -160,8 +179,21 @@ func newServer(o Options) *Server {
 // Close stops the server and drops its connections.
 func (s *Server) Close() {
 	close(s.stop)
+	s.endTries()
 	s.srv.Close()
+	s.ctl.mu.Lock()
+	for _, h := range s.ctl.hubs {
+		if h.idle != nil {
+			h.idle.Stop() // Control hears of the end from whoever closes it
+		}
+	}
+	s.ctl.mu.Unlock()
+	// srv knows only those that Serve has got to: the port must be free
+	// when this returns, for a server started in its place.
 	s.mu.Lock()
+	for _, ln := range s.lns {
+		ln.Close()
+	}
 	clear(s.lns)
 	s.mu.Unlock()
 }
@@ -169,8 +201,13 @@ func (s *Server) Close() {
 // SetToken changes the token: requests with the old one fail from now on.
 func (s *Server) SetToken(t string) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if t == s.token {
+		return
+	}
 	s.token = t
-	s.mu.Unlock()
+	close(s.retoken) // the streams open with the old one end
+	s.retoken = make(chan struct{})
 }
 
 // Status reports where the server listens and when a watch last asked.
@@ -264,6 +301,30 @@ func TailscaleIPs() []net.IP {
 	return append(v4, v6...)
 }
 
+// LocalIPs are this computer's IPv4 addresses on its local networks, without
+// those of virtual machines and containers.
+func LocalIPs() []net.IP {
+	ifs, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	var ips []net.IP
+	for _, i := range ifs {
+		virtual := slices.ContainsFunc([]string{"docker", "br-", "veth", "virbr", "vmnet", "vboxnet", "vEthernet"},
+			func(p string) bool { return strings.HasPrefix(i.Name, p) })
+		if virtual || i.Flags&net.FlagUp == 0 {
+			continue
+		}
+		as, _ := i.Addrs()
+		for _, a := range as {
+			if n, ok := a.(*net.IPNet); ok && n.IP.To4() != nil && n.IP.IsPrivate() {
+				ips = append(ips, n.IP.To4())
+			}
+		}
+	}
+	return ips
+}
+
 // watchAddrs listens on new addresses as they come and lets go of the ones
 // that went.
 func (s *Server) watchAddrs() {
@@ -275,6 +336,9 @@ func (s *Server) watchAddrs() {
 			return
 		case <-t.C:
 			s.relisten()
+			if s.o.Control != nil {
+				s.sweep()
+			}
 		}
 	}
 }
@@ -328,6 +392,9 @@ func (s *Server) auth(h http.HandlerFunc) http.HandlerFunc {
 		ok = ok && tok != "" && subtle.ConstantTimeCompare([]byte(got), []byte(tok)) == 1
 		if ok {
 			s.lastSeen = time.Now()
+			if c := r.Header.Get(wire.ClientHeader); c != "" {
+				s.heard[c] = s.lastSeen
+			}
 		}
 		s.mu.Unlock()
 		if !ok {

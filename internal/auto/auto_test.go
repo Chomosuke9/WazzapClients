@@ -148,7 +148,7 @@ func TestAway(t *testing.T) {
 	if _, ns := at.poll(); len(ns) != 1 || !strings.Contains(ns[0], "2 people") || at.a.Away() != nil {
 		t.Fatalf("notices %q", ns)
 	}
-	if at.f.Pref(prefAway) != "" {
+	if at.f.Pref(PrefAway) != "" {
 		t.Fatal("AFK stayed in the prefs")
 	}
 }

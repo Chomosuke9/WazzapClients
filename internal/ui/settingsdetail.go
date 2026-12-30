@@ -282,7 +282,7 @@ func settingsSubTitle(sub string) string {
 	case extraScreen:
 		return "Screen privacy"
 	case extraWatch:
-		return "Smartwatch"
+		return "Smartwatch and remote"
 	case "gray":
 		return "Ethically gray features"
 	case "commands":

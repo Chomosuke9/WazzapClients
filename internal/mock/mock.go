@@ -214,7 +214,7 @@ func demoPosts(id string, at time.Time) []*model.Message {
 func (b *Backend) Start(notify func()) {
 	b.notify = notify
 	b.bg.starts++
-	b.bg.closed = false
+	b.bg.closed.Store(false)
 	me := b.meName
 	if me == "" {
 		me = "Me Myself"
@@ -294,6 +294,16 @@ func (b *Backend) MessagesBefore(chatID, id string, limit int) []*model.Message 
 		return nil
 	}
 	return append([]*model.Message(nil), m[max(0, i-limit):i]...)
+}
+
+func (b *Backend) FirstUnread(chatID string, n int) string {
+	id, _, _ := model.Unread(b.msgs[chatID], "", n)
+	return id
+}
+
+func (b *Backend) UnreadMentions(chatID, meID string, n int) []string {
+	_, ids, _ := model.Unread(b.msgs[chatID], meID, n)
+	return ids
 }
 
 // PagesAsync implements model.Backend: the demo's messages are plain maps

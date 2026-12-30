@@ -91,7 +91,12 @@ func (h *host) bgMode(dir string) accounts.Mode {
 	if l == nil || h.o.Open == nil || dir == l.Active {
 		return accounts.Off
 	}
-	if a := l.Find(dir); a != nil && a.InBackground() {
+	a := l.Find(dir)
+	switch {
+	case a == nil || !a.Linked():
+	case h.inUse[dir]:
+		return accounts.Always // another computer uses it (control.go)
+	default:
 		return a.Background
 	}
 	return accounts.Off
@@ -150,6 +155,8 @@ func (h *host) applyMode(dir string) {
 	switch {
 	case bg != nil && bg.loggingOut:
 		return // it leaves the list
+	case h.switching != nil && h.switching.dir == dir && !h.switching.waitBg:
+		return // it's being opened for the window: not a second time
 	case mode == accounts.Off:
 		h.stopBg(dir)
 		return
@@ -247,14 +254,14 @@ func (h *host) armBg() {
 func (h *host) openBg(bg *bgAccount, check bool) {
 	bg.opening, bg.checking = true, check
 	bg.started = timeNow()
-	dir, path, open, out := bg.dir, h.o.Accounts.Path(bg.dir), h.o.Open, h.bgOpen
+	dir, open, out := bg.dir, accountOpener(h.o.Accounts, bg.dir, h.o.Open), h.bgOpen
 	closing := h.closing[dir]
 	delete(h.closing, dir)
 	go func() {
 		if closing != nil {
 			<-closing
 		}
-		b, err := open(path)
+		b, err := open()
 		var chats []*model.Chat
 		if err == nil {
 			chats = b.Chats()
@@ -276,6 +283,13 @@ func (h *host) bgOpened(o bgOpened) {
 		return
 	}
 	bg.opening = false
+	if s := h.switching; h.forget[o.dir] && (s == nil || s.dir != o.dir) {
+		if o.err == nil {
+			o.b.Close()
+		}
+		h.forgetNow(o.dir) // disconnected meanwhile
+		return
+	}
 	if o.err != nil {
 		log.Printf("open account %s: %v", o.dir, o.err)
 		bg.failed, bg.checking = true, false
@@ -293,9 +307,12 @@ func (h *host) bgOpened(o bgOpened) {
 // startBg starts the backend of a background account, which chats are
 // the chats of.
 func (h *host) startBg(bg *bgAccount, b model.Backend, chats []*model.Chat) {
+	h.freshen(bg.dir, b)
 	b, _ = withAuto(b)
-	if x, ok := b.(model.Backgrounder); ok {
-		x.SetBackground(true)
+	bg.b = b
+	h.setHidden(bg)
+	if h.remote != nil {
+		h.remote.AccountOpened(bg.dir)
 	}
 	if bg.notes == nil {
 		bg.notes = h.newNotifier(b, bg.dir)
@@ -303,7 +320,7 @@ func (h *host) startBg(bg *bgAccount, b model.Backend, chats []*model.Chat) {
 	bg.notes.b = b
 	h.backgroundNotes(bg.notes, bg.dir)
 	bg.notes.setChats(chats)
-	bg.b, bg.conn = b, model.ConnEvent{State: model.StateConnecting}
+	bg.conn = model.ConnEvent{State: model.StateConnecting}
 	bg.sync, bg.catchUp = model.SyncEvent{}, model.CatchUpEvent{}
 	bg.caughtUp, bg.sending = time.Time{}, map[string]bool{}
 	b.Start(h.poke)
@@ -410,6 +427,33 @@ func (h *host) pollBackground() {
 	}
 }
 
+// noteSending keeps in ids an account's own messages that are on their way.
+func noteSending(ids map[string]bool, ev model.Event) {
+	switch e := ev.(type) {
+	case model.MessageEvent:
+		if m := e.Msg; m != nil && m.FromMe {
+			if m.Receipt == model.Pending {
+				ids[m.ID] = true
+			} else {
+				delete(ids, m.ID)
+			}
+		}
+	case model.ChatEvent:
+		// How wa tells of a message as it starts sending it.
+		if c := e.Chat; c != nil && c.Last != nil && c.Last.FromMe && c.Last.Receipt == model.Pending {
+			ids[c.Last.ID] = true
+		}
+	case model.DeletedEvent:
+		for _, id := range e.IDs {
+			delete(ids, id)
+		}
+	case model.ReceiptEvent:
+		for _, id := range e.IDs {
+			delete(ids, id)
+		}
+	}
+}
+
 // bgEvents takes in the events of a background account's backend.
 func (h *host) bgEvents(bg *bgAccount, evs []model.Event) {
 	state := bg.conn.State
@@ -425,7 +469,13 @@ func (h *host) bgEvents(bg *bgAccount, evs []model.Event) {
 			}
 			bg.conn = e
 			switch e.State {
-			case model.StateStarting, model.StateQR, model.StateQRExpired, model.StateError:
+			case model.StateStarting, model.StateQR, model.StateQRExpired:
+				// Another computer's is linked there, or not (yet): it
+				// stays on the list until it's gone there (StateError).
+				if a := h.o.Accounts.Find(bg.dir); a == nil || a.Remote == nil {
+					out = &e
+				}
+			case model.StateError:
 				out = &e
 			}
 		case model.SyncEvent:
@@ -437,22 +487,12 @@ func (h *host) bgEvents(bg *bgAccount, evs []model.Event) {
 			bg.catchUp = e
 		case model.CaughtUpEvent:
 			bg.caughtUp = timeNow()
-		case model.MessageEvent:
-			if m := e.Msg; m != nil && m.FromMe {
-				if m.Receipt == model.Pending {
-					bg.sending[m.ID] = true
-				} else {
-					delete(bg.sending, m.ID)
-				}
-			}
-		case model.ReceiptEvent:
-			for _, id := range e.IDs {
-				delete(bg.sending, id)
-			}
 		case model.NoticeEvent:
 			h.toast(h.accountLabel(bg.dir) + ": " + e.Text)
 		}
+		noteSending(bg.sending, ev)
 		bg.notes.event(ev)
+		h.tellRemote(bg.dir, bg.b, ev)
 	}
 	switch {
 	case out != nil && out.State == model.StateError:
@@ -478,6 +518,9 @@ func (h *host) bgEvents(bg *bgAccount, evs []model.Event) {
 		h.refreshAccounts()
 	}
 	h.armBg()
+	if h.usedUp[bg.dir] && len(bg.sending) == 0 {
+		remoteControl{h}.Use(bg.dir, false)
+	}
 }
 
 // bgLoggedOut takes a background account that was logged out (on the
@@ -521,7 +564,11 @@ func (h *host) logoutAccount(dir string) {
 		h.logout()
 		return
 	}
-	if a := l.Find(dir); a == nil || !a.Linked() {
+	switch a := l.Find(dir); {
+	case a == nil || !a.Linked():
+		return
+	case a.Remote != nil:
+		h.forgetElsewhere(dir)
 		return
 	}
 	bg := h.bg[dir]
@@ -553,7 +600,7 @@ func (h *host) newNotifier(b model.Backend, dir string) *notifier {
 	if h.o.Accounts != nil {
 		n.prefix = dir + "|"
 	}
-	n.arm = h.armNotes
+	n.arm, n.late = h.armNotes, clientOf(b) != nil
 	n.tooltip = func(string) { h.updateTooltip() }
 	return n
 }
@@ -561,7 +608,7 @@ func (h *host) newNotifier(b model.Backend, dir string) *notifier {
 // openNotes makes n the open account's: nothing shows while the window
 // has focus, and titles don't name the account.
 func (h *host) openNotes(n *notifier) {
-	n.account, n.app = "", nil
+	n.account, n.app, n.quiet = "", nil, nil
 	n.focused = func() bool { return h.focused }
 }
 
@@ -573,6 +620,11 @@ func (h *host) backgroundNotes(n *notifier, dir string) {
 	n.account = h.accountLabel(dir)
 	n.app = func() model.Backend { return h.b }
 	n.focused = func() bool { return false }
+	// One that runs only since another computer uses it stays quiet here.
+	n.quiet = func() bool {
+		a := h.o.Accounts.Find(dir)
+		return a != nil && a.Background == accounts.Off
+	}
 }
 
 // notifiers lists the notifiers of all the accounts, the open one's
@@ -628,7 +680,9 @@ func (h *host) flushNotes() {
 func (h *host) updateTooltip() {
 	total := 0
 	for _, n := range h.notifiers() {
-		total += max(n.unread, 0)
+		if n.quiet == nil || !n.quiet() {
+			total += max(n.unread, 0)
+		}
 	}
 	setTooltip(tooltipText(total))
 	if total != h.unread {

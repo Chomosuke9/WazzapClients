@@ -2,7 +2,7 @@ package ui
 
 import (
 	"image"
-	"slices"
+	"time"
 
 	"gioui.org/font"
 	"gioui.org/layout"
@@ -21,38 +21,121 @@ type unreadDivider struct {
 	n        int    // unread messages, as counted when the chat opened
 }
 
-const (
-	// unreadPages is how many pages past the loaded messages opening a
-	// chat looks for its first unread one.
-	unreadPages = 20
-	// unreadAbove is the room left above the divider when the chat opens
-	// at it, to show what came before.
-	unreadAbove unit.Dp = 48
-)
+// unreadAbove is the room left above the divider when the chat opens at it,
+// to show what came before.
+const unreadAbove unit.Dp = 48
+
+// unreadWait is how long opening a chat waits for its first unread message:
+// one of an account on this computer is mostly found by then, so the chat
+// opens at it. Otherwise it opens at the newest and goes there once it's
+// found. It used to page back to it, a trip to the other computer for each
+// hundred messages, and with thousands unread the window stood still for
+// seconds.
+var unreadWait = 60 * time.Millisecond
+
+// unreadLoad looks for the oldest unread message of a chat that isn't among
+// the loaded ones, and loads those around it.
+type unreadLoad struct {
+	chat     string
+	n        int
+	around   msgsAround
+	found    chan struct{} // closed once around is read
+	mentions chan []string // those for you, in a group; they take longer
+	placed   bool
+}
 
 // showUnread puts the divider above the oldest of the newest n incoming
 // messages of the open chat, which shows its newest messages, and
 // scrolls to it.
 func (u *UI) showUnread(n int) {
 	c := u.selected
-	u.conv.unread = unreadDivider{}
+	u.conv.unread, u.conv.finding = unreadDivider{}, nil
 	if n <= 0 || u.conv.newerMore {
 		return
 	}
-	id, loaded, mentions := u.firstUnread(n)
+	id, mentions, left := model.Unread(u.msgs, u.meID, n)
+	if left == 0 || !u.conv.olderMore {
+		if c.IsGroup {
+			u.conv.float.mentions = mentions
+		}
+		u.placeUnread(id, n)
+		return
+	}
+	f := &unreadLoad{chat: c.ID, n: n, found: make(chan struct{}), mentions: make(chan []string, 1)}
+	b, me, group, wake := u.backend, u.meID, c.IsGroup, u.wake
+	find := func(wake func()) {
+		if id := b.FirstUnread(f.chat, n); id != "" {
+			f.around = loadAround(b, f.chat, id)
+		}
+		close(f.found)
+		wake()
+		if group {
+			f.mentions <- b.UnreadMentions(f.chat, me, n)
+			wake()
+		}
+	}
+	u.conv.finding = f
+	if !b.PagesAsync() || wake == nil {
+		find(func() {})
+		u.takeUnread(c)
+		return
+	}
+	go find(wake)
+	t := time.NewTimer(unreadWait)
+	defer t.Stop()
+	select {
+	case <-f.found:
+		u.takeUnread(c)
+	case <-t.C:
+	}
+}
+
+// takeUnread takes in what the open chat's unreadLoad found.
+func (u *UI) takeUnread(c *model.Chat) {
+	f := u.conv.finding
+	if f == nil || u.selected == nil || f.chat != c.ID {
+		return
+	}
+	if !f.placed {
+		select {
+		case <-f.found:
+		default:
+			return
+		}
+		f.placed = true
+		if !c.IsGroup {
+			u.conv.finding = nil
+		}
+		if len(f.around.msgs) > 0 {
+			if u.conv.newerMore || u.conv.glide.pending || u.conv.glide.active || u.conv.scrollTo == nil && !u.atNewest() {
+				// You went elsewhere meanwhile: it only shows when you get there.
+				u.conv.unread = unreadDivider{chat: c.ID, id: f.around.id, n: f.n}
+				u.msgsVer++
+			} else {
+				u.showAround(f.around)
+				u.placeUnread(f.around.id, f.n)
+			}
+		}
+	}
+	select {
+	case ids := <-f.mentions:
+		u.conv.float.mentions, u.conv.finding = ids, nil
+	default:
+	}
+}
+
+// atNewest reports whether the list is at the open chat's end.
+func (u *UI) atNewest() bool { return !u.conv.newerMore && !u.conv.list.Position.BeforeEnd }
+
+// placeUnread puts the divider above message id, which is loaded, and scrolls
+// to it.
+func (u *UI) placeUnread(id string, n int) {
 	if id == "" {
 		return
 	}
+	c := u.selected
 	u.conv.unread = unreadDivider{chat: c.ID, id: id, n: n}
-	if c.IsGroup {
-		u.conv.float.mentions = mentions
-	}
 	u.msgsVer++
-	if !loaded && u.loadAround(id) < 0 {
-		u.conv.unread = unreadDivider{}
-		u.loadLatest()
-		return
-	}
 	for i, r := range u.rows(c) {
 		if r.kind == rowUnread {
 			u.conv.scrollTo = &layout.Position{First: i, BeforeEnd: true}
@@ -62,39 +145,9 @@ func (u *UI) showUnread(n int) {
 	}
 }
 
-// firstUnread finds the oldest of the newest n incoming messages of the
-// open chat (system messages aren't any), looking up to unreadPages pages past the loaded ones, and
-// reports whether it is loaded. With fewer stored, it finds the oldest
-// incoming one. mentions are those of them that mention or reply to you,
-// oldest first.
-func (u *UI) firstUnread(n int) (id string, loaded bool, mentions []string) {
-	defer func() { slices.Reverse(mentions) }()
-	c := u.selected
-	msgs, older, inMsgs := u.msgs, u.conv.olderMore, true
-	for page := 0; ; page++ {
-		for i := len(msgs) - 1; i >= 0; i-- {
-			if msgs[i].FromMe || msgs[i].Kind == model.KindSystem {
-				continue
-			}
-			id, loaded = msgs[i].ID, inMsgs
-			if msgs[i].ForMe(u.meID) {
-				mentions = append(mentions, id)
-			}
-			if n--; n == 0 {
-				return id, loaded, mentions
-			}
-		}
-		if !older || page == unreadPages || len(msgs) == 0 {
-			return id, loaded, mentions
-		}
-		// Only the oldest message of each page is kept to fetch the next.
-		msgs, older = more(u.backend.MessagesBefore(c.ID, msgs[0].ID, messagePage+1), messagePage, true)
-		inMsgs = false
-	}
-}
-
 // clearUnread takes the divider away.
 func (u *UI) clearUnread() {
+	u.conv.finding = nil
 	if u.conv.unread.id != "" {
 		u.conv.unread = unreadDivider{}
 		u.msgsVer++

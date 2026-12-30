@@ -105,6 +105,8 @@ Also available:
 - **Extended mentions:** `@admin`, and names of your own for a set of people in a group.
 - **Palettes** such as [Catppuccin](docs/screenshots/palette.png), Tokyo Night or Gruvbox, and
   emoji in 2D, animated, 3D or a pack of your own.
+- **[Your account on another computer](#use-it-from-another-computer):** open an account that is
+  linked on one computer from another one, without linking a second device.
 - **[Smartwatch access and headless mode](#smartwatch-access-and-headless-mode)**, to run it on
   a machine without a display.
 - **Raw photo quality**, Block screen recording (Windows) and Premium stickers.
@@ -291,6 +293,34 @@ wazzapclients -headless -host localhost,tailscale -port 8642 -token "$(openssl r
 come from `$WAZZAP_TOKEN`, which keeps it out of the process list. Without one, the app
 generates a token once, prints it and reuses it.
 
+### Use it from another computer
+
+WazzapClients can open an account that is linked on another computer, or on a headless server.
+It uses the same address and token as the watch, and WhatsApp sees one linked device.
+
+1. On the computer where the account is linked, turn on *Settings > Extra features > Smartwatch
+   and remote* and click **Connection code** to copy it.
+2. On the other computer, open the ⋮ menu, choose *Switch account > Connect to another computer*
+   (or *Use an account linked on another computer* on the login screen) and paste it.
+
+Chats, files, statuses, channels and settings work as if the account was linked there. Chats
+you've read open without a connection too, and what you send waits until there is one. The first
+computer has to be on, with the app running.
+
+[Bots](docs/bots.md) and `/afk` run on the first computer, also while yours is off, and you make,
+change, try and switch bots from yours with the same Bot builder. The files a bot sends go there with
+it. *Settings > Account* then opens the account's page, where you choose whether it stays connected on
+the first computer, link more accounts there by scanning their QR code from yours, or log it out: a
+headless server needs no terminal after it's started.
+
+*Settings > Help and feedback > Check for updates* is then about the first computer too: it downloads
+the new version, checks that it's signed and that it runs there, and restarts, and the page shows how
+far it has got. A headless server updates by itself only if you turn on *Automatic updates* there.
+
+Whoever has the connection code can use all the accounts on that computer and read its files,
+so give it only to people you trust. The API itself isn't encrypted: Tailscale encrypts it, and
+other networks don't.
+
 ## Known limitations
 
 - **Calls.** Voice and video calls aren't supported. Calls appear in chats as cards, with
@@ -343,7 +373,7 @@ internal/record/      voice message recording
 internal/transcribe/  voice message transcripts with whisper.cpp
 internal/translate/   message translation with Bergamot in WebAssembly
 internal/klipy/       GIF search
-internal/remote/      the smartwatch HTTP API
+internal/remote/      the HTTP API of the watch app and of other computers, and its client
 internal/notify/      system notifications
 internal/desktop/     tray icon, single instance, start at login, link handling
 internal/update/      signed self-updates

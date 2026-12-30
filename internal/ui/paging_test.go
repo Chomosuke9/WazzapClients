@@ -56,6 +56,22 @@ func (b *longChat) MessagesFrom(chatID, id string, limit int) []*model.Message {
 	return slices.Clone(b.msgs[i:min(len(b.msgs), i+limit)])
 }
 
+func (b *longChat) FirstUnread(chatID string, n int) string {
+	if chatID != b.id {
+		return b.Backend.FirstUnread(chatID, n)
+	}
+	id, _, _ := model.Unread(b.msgs, "", n)
+	return id
+}
+
+func (b *longChat) UnreadMentions(chatID, meID string, n int) []string {
+	if chatID != b.id {
+		return b.Backend.UnreadMentions(chatID, meID, n)
+	}
+	_, ids, _ := model.Unread(b.msgs, meID, n)
+	return ids
+}
+
 func (b *longChat) index(id string) int {
 	return slices.IndexFunc(b.msgs, func(m *model.Message) bool { return m.ID == id })
 }

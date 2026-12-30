@@ -656,6 +656,9 @@ func (u *UI) slashPhoneEvent(e model.PhoneEvent) bool {
 func (h slashHost) Online() bool { return h.u.conn.State == model.StateOnline }
 
 func (h slashHost) Sent(m *model.Message) {
+	if m == nil {
+		return // it comes as an event
+	}
 	u := h.u
 	u.listSent(m)
 	u.upsertMessage(m)

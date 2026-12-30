@@ -159,6 +159,9 @@ func releaseWithPatch(t *testing.T, tag string, exe []byte, tamper bool, patch [
 }
 
 func TestCheckAndDownload(t *testing.T) {
+	was := tryRun
+	tryRun = func(string) error { return nil }
+	t.Cleanup(func() { tryRun = was })
 	exe := []byte("new executable")
 	release(t, "v0.10.0", exe, false)
 	ctx := context.Background()

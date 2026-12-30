@@ -172,7 +172,7 @@ func TestBotTry(t *testing.T) {
 // backend, with the AFK replies under them.
 func TestBotsKeptApart(t *testing.T) {
 	st := newSlashTest(t, "rina")
-	if st.u.bots == nil || st.u.auto == nil || st.u.bots.Backend != st.u.auto {
+	if st.u.bots == nil || st.u.auto == nil || st.u.bots.(*bot.Backend).Backend != st.u.auto {
 		t.Fatal("not wrapped")
 	}
 	if b, a := withAuto(st.u.backend); b != st.u.backend || a != st.u.auto {

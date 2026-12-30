@@ -37,10 +37,24 @@ type Account struct {
 	// Checked is when the account last caught up with WhatsApp: a check
 	// in the background finished, or it stopped being the open one.
 	Checked time.Time `json:"checked,omitzero"`
+	// Remote is set for an account that is another computer's: this one
+	// uses it through that computer, where it stays linked.
+	Remote *Remote `json:"remote,omitempty"`
 }
 
-// Linked reports whether the account was linked.
-func (a *Account) Linked() bool { return a.ID != "" }
+// Remote is where an account of another computer is.
+type Remote struct {
+	// URL is its server's address ("http://100.64.0.1:8642") and Token
+	// what it asks for (its Smartwatch access).
+	URL   string `json:"url"`
+	Token string `json:"token"`
+	// Dir is the account's Dir there, and Computer that computer's name.
+	Dir      string `json:"dir"`
+	Computer string `json:"computer,omitempty"`
+}
+
+// Linked reports whether the account was linked, or is another computer's.
+func (a *Account) Linked() bool { return a.ID != "" || a.Remote != nil }
 
 // Label names the account in notifications and lists: its name, or its
 // number.
@@ -169,10 +183,23 @@ func (l *List) Others() []Account {
 // directory, and returns its Dir. Leftovers of a removed account in that
 // directory are deleted first.
 func (l *List) Add() (string, error) {
+	if l.Find("") == nil {
+		return l.add("")
+	}
+	return l.AddApart()
+}
+
+// AddApart is Add for an account of another computer, which never gets the
+// root: what it keeps goes with its directory, and nothing else wipes it.
+func (l *List) AddApart() (string, error) {
 	dir := ""
-	for n := 2; l.Find(dir) != nil; n++ {
+	for n := 2; dir == "" || l.Find(dir) != nil; n++ {
 		dir = path.Join("accounts", strconv.Itoa(n))
 	}
+	return l.add(dir)
+}
+
+func (l *List) add(dir string) (string, error) {
 	if dir != "" {
 		if err := os.RemoveAll(l.Path(dir)); err != nil {
 			return "", err

@@ -148,8 +148,13 @@ func (u *UI) flowWrite(f *flowForm, b *flowBlock, t model.IxType) {
 		want(c.header, c.file, c.thumb)
 	}
 	for file := range kinds {
+		bots := u.bots
 		u.slashDo(func() func() {
-			thumb := smallJPEG(file, 480)
+			at := file
+			if bots != nil {
+				at = bots.Here(file)
+			}
+			thumb := smallJPEG(at, 480)
 			return func() {
 				if f.writing != b.id || thumb == nil {
 					return

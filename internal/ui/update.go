@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io/fs"
@@ -8,9 +9,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/chomosuke9/wazzapclients/internal/remote/wire"
 	"github.com/chomosuke9/wazzapclients/internal/update"
 )
 
@@ -24,17 +27,19 @@ import (
 // in place without restarting: the next start runs it, the Help row
 // offers to restart now, and the app restarts by itself, in the
 // background, once no window is open (updateReady).
-type updateStep int
+//
+// Other computers are told it as it is (wire.Update).
+type updateStep string
 
 const (
-	updIdle updateStep = iota
-	updChecking
-	updLatest    // the check found nothing newer
-	updAvailable // rel is newer
-	updDownloading
-	updRestarting
-	updFailed // err; rel is set when the download failed
-	updReady  // rel is in place (an automatic update): it runs once restarted
+	updIdle        updateStep = ""
+	updChecking    updateStep = "checking"
+	updLatest      updateStep = "latest"    // the check found nothing newer
+	updAvailable   updateStep = "available" // rel is newer
+	updDownloading updateStep = "downloading"
+	updRestarting  updateStep = "restarting"
+	updFailed      updateStep = "failed" // err; rel is set when the download failed
+	updReady       updateStep = "ready"  // rel is in place (an automatic update): it runs once restarted
 )
 
 // prefAutoUpdate turns automatic updates off when "off".
@@ -65,8 +70,24 @@ type updater struct {
 // canUpdate reports whether this build updates itself: a release (not a
 // prerelease) that knows how to start again.
 func (h *host) canUpdate() bool {
-	// The headless mode's restart would open a window: it doesn't update.
-	return update.Supported(h.o.Version) && h.o.Relaunch != nil && h.upd.exe != "" && h.o.Headless == nil
+	return update.Supported(h.o.Version) && h.o.Relaunch != nil && h.upd.exe != ""
+}
+
+// autoUpdates reports whether the app updates by itself. A server without a
+// window only does once told to: it restarts for it, and with it its bots.
+func (h *host) autoUpdates() bool {
+	if h.o.Headless != nil {
+		return h.b.Pref(prefAutoUpdate) == "on"
+	}
+	return prefOn(h.b, prefAutoUpdate)
+}
+
+func (h *host) setAutoUpdates(on bool) {
+	if on && h.o.Headless != nil {
+		h.b.SetPref(prefAutoUpdate, "on")
+		return
+	}
+	setPref(h.b, prefAutoUpdate, on)
 }
 
 func (up *updater) state() (updateStep, *update.Release, int64, int64, error) {
@@ -123,7 +144,7 @@ func (h *host) startAuto() {
 // or an update is under way.
 func (h *host) autoUpdate() {
 	up := &h.upd
-	if !h.canUpdate() || !prefOn(h.b, prefAutoUpdate) {
+	if !h.canUpdate() || !h.autoUpdates() {
 		return
 	}
 	up.mu.Lock()
@@ -204,15 +225,26 @@ func (up *updater) install() {
 			return
 		}
 		up.set(func() { up.step = updRestarting })
-		// The restart must not be dropped like a redraw can be.
-		up.h.reqs <- request{kind: reqRestart}
+		up.h.reqs <- request{kind: reqRestart} // not dropped, as a redraw can be
 	}()
+}
+
+// restart runs the release that is in place. It waits for the UI goroutine.
+func (up *updater) restart() {
+	up.set(func() { up.step = updRestarting })
+	up.h.reqs <- request{kind: reqRestart}
 }
 
 // restart starts the updated executable and quits. The new process waits
 // for this one to exit, which lets go of the single-instance lock. Without
-// a window open it starts in the background too.
+// a window open it starts in the background too. The headless mode's Run
+// does it by itself, once everything is closed.
 func (h *host) restart() bool {
+	if h.o.Headless != nil {
+		h.headless.say("Restarting to run the new version.")
+		h.again = true
+		return true
+	}
 	args := append(append([]string(nil), h.o.Relaunch...), "-wait-pid", strconv.Itoa(os.Getpid()))
 	if h.win == nil {
 		args = append(args, "-background")
@@ -224,64 +256,123 @@ func (h *host) restart() bool {
 	return h.handle(request{kind: reqQuit})
 }
 
-// updateRows are the Help page's rows about this version and updates.
+// updateRows are the Help page's rows about this version and updates, or
+// those of the computer the open account is on.
 func (u *UI) updateRows() []settingRow {
-	h := u.host
-	if h == nil || h.o.Version == "" {
-		return []settingRow{{key: "version", kind: setInfo, title: "Version", sub: "Development build"}}
+	if r, ok := u.farOf(); ok {
+		return append(u.farUpdateRows(r), u.ownUpdateRows()...)
 	}
-	rows := []settingRow{u.settingInfoRow("version", "Version", h.o.Version)}
-	if !h.canUpdate() {
-		return rows
+	st, act := u.ownUpdate()
+	return updateRowsOf(st, "", act)
+}
+
+// wire is where the update stands, as another computer is told.
+func (up *updater) wire() wire.Update {
+	step, rel, done, total, err := up.state()
+	w := wire.Update{Step: string(step), Done: done, Total: total}
+	if rel != nil {
+		w.Version, w.Size, w.Page = rel.Version, rel.Size(), rel.Page
+	}
+	if err != nil {
+		w.Err = updateError(err, up.exe)
+	}
+	return w
+}
+
+// ownUpdate is the update of the app here, and what its rows do.
+func (u *UI) ownUpdate() (wire.Update, func(what string)) {
+	h := u.host
+	if h == nil {
+		return wire.Update{}, nil
 	}
 	up := &h.upd
-	step, rel, done, total, err := up.state()
-	r := settingRow{key: "update", ic: icRefresh, title: "Check for updates", run: up.check}
-	switch step {
-	case updChecking:
-		r.title, r.run = "Checking for updates…", nil
-	case updLatest:
-		r.title, r.sub = appName+" is up to date", "Check again"
-	case updAvailable:
-		r.ic, r.title = icDownload, "Update to "+rel.Version
-		r.sub = "Download and restart"
-		if n := rel.Size(); n > 0 {
-			r.sub = "Download (" + formatSize(n) + ") and restart"
-		}
-		r.run = up.install
-	case updDownloading:
-		r.ic, r.title, r.run = icDownload, "Downloading "+rel.Version+"…", nil
-		if total > 0 {
-			r.sub = strconv.Itoa(int(done*100/total)) + "% of " + formatSize(total)
-		}
-	case updRestarting:
-		r.title, r.run = "Restarting…", nil
-	case updFailed:
-		r.title, r.sub = "Couldn't check for updates", updateError(err, up.exe)+" · Try again"
-		if rel != nil {
-			r.title, r.run = "Couldn't update to "+rel.Version, up.install
-		}
-	case updReady:
-		r.title, r.sub = "Restart to update to "+rel.Version, "It's downloaded and runs next time "+appName+" starts"
-		r.run = func() {
-			up.set(func() { up.step = updRestarting })
-			// The restart must not be dropped, and the UI goroutine can't
-			// wait for its own queue.
-			go func() { h.reqs <- request{kind: reqRestart} }()
+	w := up.wire()
+	w.Current, w.Able, w.Auto = h.o.Version, h.canUpdate(), prefOn(u.backend, prefAutoUpdate)
+	return w, func(what string) {
+		switch what {
+		case "check":
+			up.check()
+		case "install":
+			up.install()
+		case "restart":
+			// The UI goroutine can't wait for its own queue.
+			go up.restart()
+		case "auto", "manual":
+			setPref(u.backend, prefAutoUpdate, what == "auto")
 		}
 	}
+}
+
+// updateRowsOf are the rows of the update st of the app on the computer at,
+// "" when there's no doubt which one. act does what they say (Control.Update).
+func updateRowsOf(st wire.Update, at string, act func(what string)) []settingRow {
+	on, app := "", appName
+	if at != "" {
+		on = " on " + at
+		app += on
+	}
+	rows := []settingRow{{key: "version", kind: setInfo, title: "Version" + on, sub: cmp.Or(st.Current, "Development build")}}
+	if !st.Able {
+		return rows
+	}
+	do := func(what string) func() { return func() { act(what) } }
+	// "Update to v1" here, "Update vps to v1" elsewhere.
+	name := func(verb string) string { return strings.TrimSpace(verb + " " + at) }
+	r := settingRow{key: "update", ic: icRefresh, title: "Check for updates" + on, run: do("check")}
+	step := updateStep(st.Step)
+	switch step {
+	case updChecking:
+		r.title, r.run = "Checking for updates"+on+"…", nil
+	case updLatest:
+		r.title, r.sub = app+" is up to date", "Check again"
+	case updAvailable:
+		r.ic, r.title = icDownload, name("Update")+" to "+st.Version
+		r.sub = "Download and restart"
+		if st.Size > 0 {
+			r.sub = "Download (" + formatSize(st.Size) + ") and restart"
+		}
+		if at != "" {
+			r.sub += " " + appName + " there"
+		}
+		r.run = do("install")
+	case updDownloading:
+		r.ic, r.title, r.run = icDownload, "Downloading "+st.Version+on+"…", nil
+		if st.Total > 0 {
+			r.sub = strconv.Itoa(int(st.Done*100/st.Total)) + "% of " + formatSize(st.Total)
+		}
+	case updRestarting:
+		r.title, r.run = name("Restarting")+"…", nil
+	case updFailed:
+		r.title, r.sub = "Couldn't check for updates"+on, st.Err+" · Try again"
+		if st.Version != "" {
+			r.title, r.run = name("Couldn't update")+" to "+st.Version, do("install")
+		}
+	case updReady:
+		r.title, r.sub = name("Restart")+" to update to "+st.Version, "It's downloaded and runs next time "+appName+" starts"
+		r.run = do("restart")
+	}
 	rows = append(rows, r)
-	auto := prefOn(u.backend, prefAutoUpdate)
-	rows = append(rows, settingRow{key: prefAutoUpdate, kind: setToggle, on: auto, title: "Automatic updates",
-		sub: "Download new versions in the background and install them when " + appName + " restarts",
-		run: func() { setPref(u.backend, prefAutoUpdate, !auto) }})
-	if rel != nil && step != updLatest {
-		page := rel.Page
-		rows = append(rows, settingRow{key: "whatsnew", ic: icInfo, title: "What's new in " + rel.Version,
+	auto := settingRow{key: prefAutoUpdate, kind: setToggle, on: st.Auto, title: "Automatic updates" + on,
+		sub: "Download new versions in the background and install them when " + appName + " restarts", run: do("auto")}
+	if at != "" {
+		auto.sub = "Download new versions in the background, and restart to run them while no window is open there"
+	}
+	if st.Auto {
+		auto.run = do("manual")
+	}
+	rows = append(rows, auto)
+	if page := releasePage(st.Page); st.Version != "" && page != "" && step != updLatest {
+		rows = append(rows, settingRow{key: "whatsnew", ic: icInfo, title: "What's new in " + st.Version,
 			sub: "Release notes and downloads", trailing: icOpenInNew, run: func() { openURL(page) }})
 	}
 	return rows
 }
+
+// errNoConnection is what most often goes wrong.
+const errNoConnection = "Check your connection"
+
+// errNotBack is of another computer that restarted and wasn't heard of since.
+var errNotBack = errors.New("It hasn't answered since it restarted")
 
 // updateError says what went wrong in a few words.
 func updateError(err error, exe string) string {
@@ -290,8 +381,10 @@ func updateError(err error, exe string) string {
 		return "There's no build for this system"
 	case errors.Is(err, update.ErrSignature):
 		return "The release isn't signed by " + appName
+	case errors.Is(err, update.ErrDoesntRun):
+		return "The new version doesn't run on that system, so the old one stays"
 	case errors.Is(err, fs.ErrPermission):
 		return "Can't write to " + filepath.Dir(exe) + ". Download it from the release page"
 	}
-	return "Check your connection"
+	return errNoConnection
 }

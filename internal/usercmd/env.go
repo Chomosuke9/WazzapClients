@@ -445,6 +445,14 @@ func crypt(alg string, key, iv, data []byte, back bool, tag, aad []byte, pad boo
 	return data, nil, nil
 }
 
+// PackageMain is the main file a package.json names, as a script's require
+// reads it, or "".
+func PackageMain(src []byte) string {
+	var p struct{ Main string }
+	_ = json.Unmarshal(packageJSON(src), &p)
+	return p.Main
+}
+
 // packageJSON gives a package's description the main file that require is to
 // load: packages for newer Node say it in "exports", which the engine's
 // require doesn't read.

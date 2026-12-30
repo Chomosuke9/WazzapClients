@@ -32,7 +32,7 @@ func (b *Backend) SendWhisper(w model.Whisper) <-chan error {
 	for i, p := range w.Parts {
 		m := &model.Message{ChatID: w.ChatID, FromMe: true, Text: p.Text, Time: b.now(), Receipt: model.Sent, Whisper: names}
 		if i == 0 {
-			m.Quote = quoteOf(w.Reply)
+			m.Quote = model.QuoteOf(w.Reply)
 		}
 		if a := p.File; a != nil {
 			m.Media, m.FileName = a.Media, filepath.Base(a.Path)

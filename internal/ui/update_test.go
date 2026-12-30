@@ -70,7 +70,7 @@ func TestAutoUpdateRows(t *testing.T) {
 	h.b = b
 	h.autoUpdate() // off: it doesn't start a check
 	if step, _, _, _, _ := h.upd.state(); step != updIdle {
-		t.Errorf("with automatic updates off, a tick moved the update to %d", step)
+		t.Errorf("with automatic updates off, a tick moved the update to %q", step)
 	}
 
 	u.settings.stale = true
