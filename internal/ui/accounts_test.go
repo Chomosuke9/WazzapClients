@@ -26,6 +26,7 @@ func newAccountsHost(t *testing.T) *host {
 	h := newHost(b, Options{Accounts: l, Open: open})
 	h.b.Start(h.poke)
 	h.poll(false)
+	t.Cleanup(h.closeAll) // what still writes to root, which goes next
 	return h
 }
 

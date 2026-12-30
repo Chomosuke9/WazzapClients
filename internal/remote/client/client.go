@@ -241,6 +241,9 @@ func (b *Backend) request(ctx context.Context, method, path string, q url.Values
 		return nil, err
 	}
 	r.Header.Set(wire.ClientHeader, b.id)
+	if c.ID != "" {
+		r.Header.Set(wire.AccountHeader, c.ID)
+	}
 	return r, nil
 }
 

@@ -34,6 +34,10 @@ const Proto = 1
 // while it runs.
 const ClientHeader = "X-Wazzap-Client"
 
+// AccountHeader is the ID of the account a call is for, once the client knows
+// it: another one may be linked in its place by the time the call arrives.
+const AccountHeader = "X-Wazzap-Account"
+
 // Account is an account another computer lets use.
 type Account struct {
 	// Dir names it there (accounts.Account.Dir); "" is its first one.

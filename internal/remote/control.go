@@ -491,6 +491,9 @@ func (s *Server) rpc(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// errOther is of a call for an account that isn't the one here any more.
+var errOther = errors.New("another account is linked there now")
+
 // failure is the answer of a call that wasn't done.
 func failure(code int, err error) (int, []byte) {
 	data, _ := wire.Marshal(map[string]string{"error": err.Error()})
@@ -504,8 +507,12 @@ func (s *Server) run(r *http.Request, body []byte) (int, []byte) {
 	if err := wire.Unmarshal(body, &c.args); err != nil {
 		return failure(http.StatusBadRequest, err)
 	}
-	early := false
+	early, other := false, false
 	if err := s.do(func() {
+		is, want := s.accountID(c.dir), r.Header.Get(wire.AccountHeader)
+		if other = is != "" && want != "" && is != want; other {
+			return
+		}
 		h := s.hub(c.dir)
 		if h != nil && name != "BotState" { // which is asked all the time
 			h.asked = time.Now()
@@ -524,6 +531,10 @@ func (s *Server) run(r *http.Request, body []byte) (int, []byte) {
 		}
 	}); err != nil {
 		return undone(err)
+	}
+	if other {
+		// Not done, and not to be: the client's stream tells it too.
+		return failure(http.StatusServiceUnavailable, errOther)
 	}
 	if c.b == nil {
 		return failure(http.StatusServiceUnavailable, errNotRunning)

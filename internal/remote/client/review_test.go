@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -44,11 +45,9 @@ func TestLinkedThenReplaced(t *testing.T) {
 	fast(t)
 	h := newThere(t)
 	h.in(func() { h.id, h.conn = "", model.ConnEvent{State: model.StateQR, QR: "x"} })
-	var cut atomic.Bool
-	var calls atomic.Int32
+	var cut, replaced atomic.Bool
 	c := h.via(t, t.TempDir(), func(w http.ResponseWriter, r *http.Request) bool {
-		if strings.HasPrefix(r.URL.Path, "/v1/rpc/") {
-			calls.Add(1)
+		if strings.HasPrefix(r.URL.Path, "/v1/rpc/") && !replaced.Load() {
 			return away(w) // no call is answered: only the stream tells
 		}
 		return cut.Load() && away(w)
@@ -72,19 +71,43 @@ func TestLinkedThenReplaced(t *testing.T) {
 		t.Fatal("not sent")
 	}
 	h.in(func() { h.id, h.conn = "second@lid", model.ConnEvent{State: model.StateOnline} })
-	calls.Store(0)
+	replaced.Store(true)
 	cut.Store(false)
 	c.wakeRun()
 	state(model.StateError)
 	time.Sleep(200 * time.Millisecond)
-	if n := calls.Load(); n > 0 {
-		t.Errorf("%d calls went to the other account", n)
-	}
 	if h.has("rina", m.ID) != nil {
 		t.Error("the message went out from the other account")
 	}
 	if id := c.Account().ID; id != "first@lid" {
 		t.Errorf("it's the account %q", id)
+	}
+}
+
+// A call that arrives just after another account was linked in the place of
+// the one it's for isn't done.
+func TestCallForOther(t *testing.T) {
+	h := newThere(t)
+	h.in(func() { h.id = "second@lid" })
+	send := func(account, id string) int {
+		t.Helper()
+		data, _ := wire.Args("rina", model.Draft{ID: id, Text: "hello"})
+		r, _ := http.NewRequestWithContext(t.Context(), "POST", "http://127.0.0.1:"+strconv.Itoa(h.port)+"/v1/rpc/Send?account=&id=job-"+id, bytes.NewReader(data))
+		r.Header.Set("Authorization", "Bearer "+token)
+		r.Header.Set(wire.ClientHeader, "X")
+		r.Header.Set(wire.AccountHeader, account)
+		res, err := http.DefaultClient.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		return res.StatusCode
+	}
+	if code := send("first@lid", "AB20"); code != http.StatusServiceUnavailable || h.has("rina", "AB20") != nil {
+		t.Errorf("sent from another account: %d", code)
+	}
+	if code := send("second@lid", "AB21"); code != 200 || h.has("rina", "AB21") == nil {
+		t.Errorf("its own call: %d", code)
 	}
 }
 
