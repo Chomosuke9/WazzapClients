@@ -284,6 +284,7 @@ func newHost(b model.Backend, o Options) *host {
 	h.notes = h.newNotifier(b, dir)
 	h.openNotes(h.notes)
 	h.linkedConn()
+	h.loadWindow()
 	return h
 }
 
@@ -301,6 +302,7 @@ func (h *host) linkedConn() {
 
 // closeAll closes every account's backend as the app quits, together.
 func (h *host) closeAll() {
+	h.saveWindow()
 	var wg sync.WaitGroup
 	stop := func(b model.Backend) {
 		wg.Add(1)
@@ -365,7 +367,7 @@ type host struct {
 	// The size the next window opens at.
 	size      image.Point // in dp; zero for the default
 	maximized bool
-	pxPerDp   float32
+	windowed  bool // the window is neither maximized nor minimized
 
 	queue    []model.Event         // backend events for u
 	conn     model.ConnEvent       // the latest state, for new windows
@@ -834,15 +836,25 @@ func (h *host) windowEvent(e event.Event) (closed bool, err error) {
 		}
 		switch e.Config.Mode {
 		case app.Windowed:
-			h.maximized = false
-			if h.pxPerDp > 0 {
-				h.size = image.Pt(int(float32(e.Config.Size.X)/h.pxPerDp+.5), int(float32(e.Config.Size.Y)/h.pxPerDp+.5))
+			// On Windows a minimized window says it's this, at the size it
+			// had before: it stays what it was.
+			if h.windowed = !desktop.Minimized(h.hwnd); h.windowed {
+				h.maximized = false
 			}
 		case app.Maximized:
-			h.maximized = true
+			h.maximized, h.windowed = true, false
+		default:
+			h.windowed = false
+		}
+		if !e.Config.Focused {
+			h.saveWindow() // now, as the system may end the app without a word
 		}
 	case app.FrameEvent:
-		h.pxPerDp = e.Metric.PxPerDp
+		if s := e.Metric.PxPerDp; h.windowed && s > 0 {
+			// Of the frame, whose size and scale belong together: on another
+			// monitor the window has its new size before its new scale.
+			h.size = image.Pt(int(float32(e.Size.X)/s+.5), int(float32(e.Size.Y)/s+.5))
+		}
 		gtx := app.NewContext(&h.ops, e)
 		gtx.Now = h.clock.next(gtx.Now)
 		u.Layout(gtx)
@@ -886,6 +898,8 @@ func (h *host) enableDrop(hwnd uintptr) {
 func (h *host) closeWindow() {
 	h.idle.Stop()
 	h.away.Stop()
+	h.saveWindow()
+	h.windowed = false
 	h.u.stashDraft() // the open chat's composer, for the next window
 	h.u.shutdown()
 	h.win, h.u, h.events, h.ack, h.queue = nil, nil, nil, nil, nil

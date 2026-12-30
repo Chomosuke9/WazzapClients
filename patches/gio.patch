@@ -241,7 +241,7 @@ index 4db5b0b..ac09f1e 100644
 +	.preferred_scale = gio_onFractionalScalePreferred,
 +};
 diff --git a/app/os_wayland.go b/app/os_wayland.go
-index 3c893a7..c92cdf2 100644
+index 3c893a7..ea5364c 100644
 --- a/app/os_wayland.go
 +++ b/app/os_wayland.go
 @@ -14,8 +14,10 @@ import (
@@ -605,7 +605,18 @@ index 3c893a7..c92cdf2 100644
  		e := transfer.DataEvent{
  			Type: "application/text",
  			Open: func() io.ReadCloser {
-@@ -1117,20 +1299,20 @@ func (w *window) Configure(options []Option) {
+@@ -1109,7 +1291,9 @@ func (w *window) Configure(options []Option) {
+ 		case Minimized, Fullscreen:
+ 		default:
+ 			w.config.Mode = Maximized
+-			w.wsize = w.config.Size
++			// WazzapClients patch: a size given with it is the one the
++			// window goes back to; upstream used the one it had.
++			w.wsize = cnf.Size
+ 			C.xdg_toplevel_set_maximized(w.topLvl)
+ 			w.setTitle(prev, cnf)
+ 		}
+@@ -1117,20 +1301,20 @@ func (w *window) Configure(options []Option) {
  		switch prev.Mode {
  		case Fullscreen:
  			w.config.Mode = Windowed
@@ -630,7 +641,7 @@ index 3c893a7..c92cdf2 100644
  		}
  		w.config.MinSize = cnf.MinSize
  		w.config.MaxSize = cnf.MaxSize
-@@ -1141,10 +1323,10 @@ func (w *window) Configure(options []Option) {
+@@ -1141,10 +1325,10 @@ func (w *window) Configure(options []Option) {
  
  func (w *window) setWindowConstraints() {
  	decoHeight := w.decoHeight()
@@ -643,7 +654,7 @@ index 3c893a7..c92cdf2 100644
  		C.xdg_toplevel_set_max_size(w.topLvl, C.int32_t(scaled.X), C.int32_t(scaled.Y+decoHeight))
  	}
  }
-@@ -1174,10 +1356,48 @@ func (w *window) Perform(actions system.Action) {
+@@ -1174,10 +1358,48 @@ func (w *window) Perform(actions system.Action) {
  		switch action {
  		case system.ActionClose:
  			w.requestClose()
@@ -692,7 +703,7 @@ index 3c893a7..c92cdf2 100644
  func (w *window) move(serial C.uint32_t) {
  	s := w.disp.seat
  	if w.inCompositor || s.pointerFocus != w {
-@@ -1393,10 +1613,104 @@ func (r *repeatState) Repeat(d *wlDisplay) {
+@@ -1393,10 +1615,104 @@ func (r *repeatState) Repeat(d *wlDisplay) {
  func gio_onFrameDone(data unsafe.Pointer, callback *C.struct_wl_callback, t C.uint32_t) {
  	C.wl_callback_destroy(callback)
  	w := callbackLoad(data).(*window)
@@ -780,7 +791,7 @@ index 3c893a7..c92cdf2 100644
 +func (w *window) beforePresent() bool {
 +	if w.surf == nil {
 +		return true
- 	}
++	}
 +	if !uncapped.Load() && !w.waitFrame() {
 +		// Not shown: draw again once the callback comes.
 +		w.stalled = true
@@ -793,12 +804,12 @@ index 3c893a7..c92cdf2 100644
 +		C.wl_proxy_set_queue((*C.struct_wl_proxy)(unsafe.Pointer(w.lastFrameCallback)), w.disp.frameQueue)
 +		// Use the surface as listener data for gio_onFrameDone.
 +		C.wl_callback_add_listener(w.lastFrameCallback, &C.gio_callback_listener, unsafe.Pointer(w.surf))
-+	}
+ 	}
 +	return true
  }
  
  func (w *window) close(err error) {
-@@ -1418,6 +1732,10 @@ func (w *window) dispatch() {
+@@ -1418,6 +1734,10 @@ func (w *window) dispatch() {
  		return
  	}
  	select {
@@ -809,7 +820,7 @@ index 3c893a7..c92cdf2 100644
  	case e := <-w.clipReads:
  		w.disp.readClipClose = nil
  		w.ProcessEvent(e)
-@@ -1425,6 +1743,15 @@ func (w *window) dispatch() {
+@@ -1425,6 +1745,15 @@ func (w *window) dispatch() {
  		w.w.Invalidate()
  	default:
  	}
@@ -825,7 +836,7 @@ index 3c893a7..c92cdf2 100644
  }
  
  func (w *window) ProcessEvent(e event.Event) {
-@@ -1478,6 +1805,16 @@ func (w *window) Run(f func()) {
+@@ -1478,6 +1807,16 @@ func (w *window) Run(f func()) {
  
  func (w *window) Frame(frame *op.Ops) {
  	w.w.ProcessFrame(frame, nil)
@@ -842,7 +853,7 @@ index 3c893a7..c92cdf2 100644
  }
  
  // bindDataDevice initializes the dataDev field if and only if both
-@@ -1505,6 +1842,9 @@ func (d *wlDisplay) dispatch() error {
+@@ -1505,6 +1844,9 @@ func (d *wlDisplay) dispatch() error {
  		syscall.PollFd{Fd: int32(dispfd), Events: syscall.POLLIN | syscall.POLLERR},
  		syscall.PollFd{Fd: int32(d.notify.read), Events: syscall.POLLIN | syscall.POLLERR},
  	)
@@ -852,7 +863,7 @@ index 3c893a7..c92cdf2 100644
  	for C.wl_display_prepare_read(d.disp) != 0 {
  		C.wl_display_dispatch_pending(d.disp)
  	}
-@@ -1531,6 +1871,7 @@ func (d *wlDisplay) dispatch() error {
+@@ -1531,6 +1873,7 @@ func (d *wlDisplay) dispatch() error {
  			return fmt.Errorf("wayland: wl_display_read_events failed: %v", err)
  		}
  		C.wl_display_dispatch_pending(d.disp)
@@ -860,7 +871,7 @@ index 3c893a7..c92cdf2 100644
  	} else {
  		C.wl_display_cancel_read(d.disp)
  	}
-@@ -1579,6 +1920,13 @@ func (w *window) destroy() {
+@@ -1579,6 +1922,13 @@ func (w *window) destroy() {
  	if w.cursor.theme != nil {
  		C.wl_cursor_theme_destroy(w.cursor.theme)
  	}
@@ -874,7 +885,7 @@ index 3c893a7..c92cdf2 100644
  	if w.topLvl != nil {
  		C.xdg_toplevel_destroy(w.topLvl)
  	}
-@@ -1653,7 +2001,7 @@ func (s *wlSeat) sendCursorRectangle(w *window) {
+@@ -1653,7 +2003,7 @@ func (s *wlSeat) sendCursorRectangle(w *window) {
  	sel := w.w.EditorState().Selection
  	top := sel.Transform.Transform(sel.Caret.Pos.Sub(f32.Pt(0, sel.Caret.Ascent)))
  	bottom := sel.Transform.Transform(sel.Caret.Pos.Add(f32.Pt(0, sel.Caret.Descent)))
@@ -883,7 +894,7 @@ index 3c893a7..c92cdf2 100644
  	minX, maxX := min(top.X, bottom.X)/scale, max(top.X, bottom.X)/scale
  	minY, maxY := min(top.Y, bottom.Y)/scale, max(top.Y, bottom.Y)/scale
  	x, y := math.Floor(float64(minX)), math.Floor(float64(minY))
-@@ -1823,21 +2171,34 @@ func gio_onDataSourceAction(data unsafe.Pointer, source *C.struct_wl_data_source
+@@ -1823,21 +2173,34 @@ func gio_onDataSourceAction(data unsafe.Pointer, source *C.struct_wl_data_source
  
  func (w *window) flushScroll() {
  	var fling f32.Point
@@ -927,7 +938,7 @@ index 3c893a7..c92cdf2 100644
  	if total == (f32.Point{}) {
  		return
  	}
-@@ -1855,7 +2216,7 @@ func (w *window) flushScroll() {
+@@ -1855,7 +2218,7 @@ func (w *window) flushScroll() {
  		Buttons:   w.pointerBtns,
  		Position:  w.lastPos,
  		Scroll:    total,
@@ -936,7 +947,7 @@ index 3c893a7..c92cdf2 100644
  		Modifiers: w.disp.xkb.Modifiers(),
  	})
  }
-@@ -1863,8 +2224,8 @@ func (w *window) flushScroll() {
+@@ -1863,8 +2226,8 @@ func (w *window) flushScroll() {
  func (w *window) onPointerMotion(x, y C.wl_fixed_t, t C.uint32_t) {
  	w.flushScroll()
  	w.lastPos = f32.Point{
@@ -947,7 +958,7 @@ index 3c893a7..c92cdf2 100644
  	}
  	w.ProcessEvent(pointer.Event{
  		Kind:      pointer.Move,
-@@ -1941,7 +2302,9 @@ func (w *window) updateOutputs() {
+@@ -1941,7 +2304,9 @@ func (w *window) updateOutputs() {
  	}
  	if found && scale != w.scale {
  		w.scale = scale
@@ -958,7 +969,7 @@ index 3c893a7..c92cdf2 100644
  		w.draw(true)
  	}
  	if found {
-@@ -1950,13 +2313,63 @@ func (w *window) updateOutputs() {
+@@ -1950,11 +2315,61 @@ func (w *window) updateOutputs() {
  }
  
  func (w *window) getConfig() (image.Point, unit.Metric) {
@@ -970,9 +981,9 @@ index 3c893a7..c92cdf2 100644
 -		PxPerSp: w.ppsp * float32(w.scale),
 +		PxPerDp: w.ppdp * scale,
 +		PxPerSp: w.ppsp * scale,
- 	}
- }
- 
++	}
++}
++
 +// bufScale is the number of buffer pixels per surface unit: the
 +// compositor's preferred fractional scale, or else the outputs' integer
 +// one (WazzapClients patch).
@@ -1017,15 +1028,13 @@ index 3c893a7..c92cdf2 100644
 +	w := callbackLoad(data).(*window)
 +	if int(scale) == w.fracScale || scale == 0 {
 +		return
-+	}
+ 	}
 +	w.fracScale = int(scale)
 +	w.draw(true)
-+}
-+
+ }
+ 
  func (w *window) draw(sync bool) {
- 	if !w.configured {
- 		return
-@@ -1966,20 +2379,54 @@ func (w *window) draw(sync bool) {
+@@ -1966,20 +2381,54 @@ func (w *window) draw(sync bool) {
  	if cfg == (unit.Metric{}) {
  		return
  	}
@@ -1088,7 +1097,7 @@ index 3c893a7..c92cdf2 100644
  	}
  	w.ProcessEvent(frameEvent{
  		FrameEvent: FrameEvent{
-@@ -2145,6 +2592,7 @@ func newWLDisplay() (*wlDisplay, error) {
+@@ -2145,6 +2594,7 @@ func newWLDisplay() (*wlDisplay, error) {
  		return nil, fmt.Errorf("wayland: wl_display_connect failed: %v", err)
  	}
  	callbackMap.Store(unsafe.Pointer(d.disp), d)
@@ -1096,7 +1105,7 @@ index 3c893a7..c92cdf2 100644
  	d.reg = C.wl_display_get_registry(d.disp)
  	if d.reg == nil {
  		d.destroy()
-@@ -2186,6 +2634,13 @@ func (d *wlDisplay) destroy() {
+@@ -2186,6 +2636,13 @@ func (d *wlDisplay) destroy() {
  	if d.imm != nil {
  		C.zwp_text_input_manager_v3_destroy(d.imm)
  	}
@@ -1110,7 +1119,7 @@ index 3c893a7..c92cdf2 100644
  	if d.decor != nil {
  		C.zxdg_decoration_manager_v1_destroy(d.decor)
  	}
-@@ -2204,6 +2659,10 @@ func (d *wlDisplay) destroy() {
+@@ -2204,6 +2661,10 @@ func (d *wlDisplay) destroy() {
  	if d.reg != nil {
  		C.wl_registry_destroy(d.reg)
  	}
@@ -1121,6 +1130,61 @@ index 3c893a7..c92cdf2 100644
  	if d.disp != nil {
  		C.wl_display_disconnect(d.disp)
  		callbackDelete(unsafe.Pointer(d.disp))
+diff --git a/app/os_windows.go b/app/os_windows.go
+index a356f27..a32065c 100644
+--- a/app/os_windows.go
++++ b/app/os_windows.go
+@@ -890,7 +890,13 @@ func (w *window) Configure(options []Option) {
+ 
+ 	case Maximized:
+ 		style |= winStyle
+-		swpStyle |= windows.SWP_NOMOVE | windows.SWP_NOSIZE
++		// WazzapClients patch: a size given with it is the one the window
++		// goes back to; upstream ignored it.
++		if cnf.Size != w.config.Size && !cnf.Decorated {
++			x, y, width, height = w.placeOnScreen(cnf.Size)
++		} else {
++			swpStyle |= windows.SWP_NOMOVE | windows.SWP_NOSIZE
++		}
+ 		showMode = windows.SW_SHOWMAXIMIZED
+ 
+ 	case Windowed:
+@@ -914,6 +920,10 @@ func (w *window) Configure(options []Option) {
+ 			width = r.Right - r.Left
+ 			height = r.Bottom - r.Top
+ 		} else {
++			// WazzapClients patch: a new size stays on the screen.
++			if cnf.Size != w.config.Size {
++				x, y, width, height = w.placeOnScreen(cnf.Size)
++			}
+ 			// Enable drop shadows when we draw decorations.
+ 			windows.DwmExtendFrameIntoClientArea(w.hwnd, windows.Margins{-1, -1, -1, -1})
+ 		}
+@@ -939,6 +949,24 @@ func (w *window) Configure(options []Option) {
+ 	windows.ShowWindow(w.hwnd, showMode)
+ }
+ 
++// placeOnScreen returns where the window goes with a new size, for
++// SetWindowPos: where it is, moved so that all of it is on its monitor, and
++// no bigger than that. WazzapClients patch: Windows places a new window
++// without knowing the size it will have.
++func (w *window) placeOnScreen(size image.Point) (x, y, width, height int32) {
++	r := windows.GetWindowRect(w.hwnd)
++	x, y, width, height = r.Left, r.Top, int32(size.X), int32(size.Y)
++	mi, ok := windows.GetMonitorInfo(r, windows.MONITOR_DEFAULTTOPRIMARY)
++	if !ok {
++		return x, y, width, height
++	}
++	a := mi.WorkArea
++	width, height = min(width, a.Right-a.Left), min(height, a.Bottom-a.Top)
++	x = max(a.Left, min(x, a.Right-width))
++	y = max(a.Top, min(y, a.Bottom-height))
++	return x, y, width, height
++}
++
+ func (w *window) WriteClipboard(mime string, s []byte) {
+ 	w.writeClipboard(string(s))
+ }
 diff --git a/app/os_x11.go b/app/os_x11.go
 index c021403..cebc9af 100644
 --- a/app/os_x11.go
