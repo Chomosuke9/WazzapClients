@@ -68,6 +68,11 @@ type Control interface {
 	// Add adds an account, not linked yet, and opens it, for the other
 	// computer to link. It returns its Dir.
 	Add() (dir string, err error)
+	// Update is where the update of the app here stands, once it began what
+	// was asked: to "check" for a newer release, to "install" the one found
+	// and restart, to "restart" into one that is in place, or to update
+	// by itself from now on ("auto") or not ("manual"). "" only asks.
+	Update(what string) wire.Update
 }
 
 const (
@@ -105,6 +110,8 @@ func (s *Server) controlRoutes(mux *http.ServeMux) {
 	s.ctl.hubs, s.ctl.called = map[string]*hub{}, map[string]*called{}
 	mux.HandleFunc("GET /v1/accounts", s.auth(s.accounts))
 	mux.HandleFunc("POST /v1/accounts/{what}", s.auth(s.manage))
+	mux.HandleFunc("GET /v1/update", s.auth(s.update))
+	mux.HandleFunc("POST /v1/update/{what}", s.auth(s.update))
 	mux.HandleFunc("POST /v1/rpc/{method}", s.auth(s.rpc))
 	mux.HandleFunc("GET /v1/stream", s.auth(s.stream))
 	mux.HandleFunc("GET /v1/here", s.auth(s.here))

@@ -1480,7 +1480,8 @@ patches/           go-text, Gio and hypermeow patches and apply.sh, which builds
 ## Window lifecycle and notifications
 
 `-headless` (`Options.Headless`, `internal/ui/headless.go`) runs the same host and loop
-without a window, tray icon, notifications, updates or the emoji font: Smartwatch access
+without a window, tray icon, notifications or the emoji font (and automatic updates only
+once turned on: `prefAutoUpdate` "on"): Smartwatch access
 is on, where `-host`/`-port` say, with `-token` (or `$WAZZAP_TOKEN`) kept as the token, or
 else the one made before (made once, an app preference that outlives logouts). `show`
 does nothing; ConnEvents go to `headlessHost.conn`, which draws QR codes in text
@@ -1587,6 +1588,13 @@ The token gives full access, on purpose (the user's choice): no scopes, nothing 
 - B manages A's accounts on the account's page (`farSection`, `/v1/accounts/{mode,logout,add}`): how
   it runs there (`Account.Background`: a bot of one that's Off stops a minute after B leaves), logging
   it out, and linking another, which A opens for B to show its QR code.
+- Help's update button updates A's app while an account of A is open (`farupdate.go`, `/v1/update`,
+  `remoteControl.Update`; this computer's rows show under it only when they're needed). A does it all by
+  itself, and is asked where it stands every second, also while it restarts: `wire.Update.Run` tells a
+  new run from the old one. `updateRowsOf` draws the rows of both. A headless one runs the new
+  executable in its own place, with the same process ID (`update.Restart`), so systemd sees nothing
+  end. Before a release takes the old one's place it's started with `-h` (`update.Apply`, not on
+  Windows): one that lacks a library there would leave the server off, its bots with it.
 - An account in use from B stays connected on A whatever its mode (`host.inUse`), and is
   online while B's window shows it (`host.inFront`). B's own modes for it are Off and Always:
   a check would need a list of what came since. A doesn't offer accounts that are themselves

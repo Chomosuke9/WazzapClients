@@ -240,6 +240,7 @@ type UI struct {
 	// memberTag is the Add member tag dialog (membertag.go).
 	memberTag memberTagState
 	far       map[string]*farAccounts // of other computers, by the Dir here
+	farUpd    farUpdate               // of the computer the open account is on
 	connect   connectState            // using another computer's account (elsewhere.go)
 
 	// Overlays: context menu, modal dialog, emoji picker, media viewer, toast.

@@ -331,10 +331,43 @@ func Manage(ctx context.Context, address, token, what, dir string, mode int) (*w
 }
 
 func accounts(ctx context.Context, address, token, method, path string, q url.Values) (*wire.Computer, error) {
+	out := new(wire.Computer)
+	if err := askComputer(ctx, address, token, method, path, q, out); err != nil {
+		return nil, err
+	}
+	switch out.Proto {
+	case 0:
+		return nil, errNotOurs
+	case wire.Proto:
+		return out, nil
+	}
+	return nil, errOtherVersion
+}
+
+// Update asks a computer where the update of its app stands, once it began
+// what (remote.Control.Update), "" for nothing.
+func Update(ctx context.Context, address, token, what string) (*wire.Update, error) {
+	method, path := http.MethodGet, "/v1/update"
+	if what != "" {
+		method, path = http.MethodPost, path+"/"+what
+	}
+	out := new(wire.Update)
+	if err := askComputer(ctx, address, token, method, path, url.Values{}, out); err != nil {
+		return nil, err
+	}
+	if out.Run == "" {
+		return nil, errNotOurs
+	}
+	return out, nil
+}
+
+// askComputer asks a computer for something that isn't about one account,
+// and reads its answer into out. Its errors are the user's to read.
+func askComputer(ctx context.Context, address, token, method, path string, q url.Values, out any) error {
 	c := Config{URL: address, Token: token}
 	r, err := c.request(ctx, method, path, q, nil)
 	if err != nil {
-		return nil, errors.New("That address isn't valid.")
+		return errors.New("That address isn't valid.")
 	}
 	hc := httpClient()
 	defer hc.CloseIdleConnections()
@@ -342,25 +375,23 @@ func accounts(ctx context.Context, address, token, method, path string, q url.Va
 	var e *callError
 	switch {
 	case errors.As(err, &e) && e.code == http.StatusUnauthorized:
-		return nil, errors.New("The other computer didn't take that token.")
+		return errors.New("The other computer didn't take that token.")
 	case errors.As(err, &e) && (e.code == http.StatusNotFound || e.code == http.StatusMethodNotAllowed):
-		return nil, errors.New("The WazzapClients there is too old for this. Update it first.")
+		return errors.New("The WazzapClients there is too old for this. Update it first.")
 	case errors.As(err, &e):
-		return nil, fmt.Errorf("The other computer said: %s", e.msg)
+		return fmt.Errorf("The other computer said: %s", e.msg)
 	case err != nil:
-		return nil, errors.New("Couldn't reach the other computer. Check the address, and that its Smartwatch access is on.")
+		return errors.New("Couldn't reach the other computer. Check the address, and that its Smartwatch access is on.")
 	}
 	defer res.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(res.Body, 16<<20))
-	out := new(wire.Computer)
-	if err != nil || wire.Unmarshal(data, out) != nil || out.Proto == 0 {
-		return nil, errors.New("Something else than WazzapClients answered there.")
+	if err != nil || wire.Unmarshal(data, out) != nil {
+		return errNotOurs
 	}
-	if out.Proto != wire.Proto {
-		return nil, errOtherVersion
-	}
-	return out, nil
+	return nil
 }
+
+var errNotOurs = errors.New("Something else than WazzapClients answered there.")
 
 var errOtherVersion = errors.New("The two computers' versions of WazzapClients don't fit each other. Update both.")
 

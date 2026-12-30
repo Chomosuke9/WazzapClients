@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -32,6 +33,7 @@ import (
 	"github.com/chomosuke9/wazzapclients/internal/transcribe"
 	"github.com/chomosuke9/wazzapclients/internal/translate"
 	"github.com/chomosuke9/wazzapclients/internal/ui/icon"
+	"github.com/chomosuke9/wazzapclients/internal/update"
 	"github.com/chomosuke9/wazzapclients/internal/usercmd"
 )
 
@@ -108,7 +110,7 @@ type Options struct {
 //
 // The accounts that aren't open run in the background as their modes say
 // (background.go), whether a window is open or not.
-func Run(b model.Backend, o Options) error {
+func Run(b model.Backend, o Options) (err error) {
 	if o.EmojiDir != "" {
 		emojiStore = emojiset.New(o.EmojiDir)
 		// The 2D font, or its download; windows load it when it arrives
@@ -130,6 +132,11 @@ func Run(b model.Backend, o Options) error {
 	if exe, err := os.Executable(); err == nil {
 		h.upd.exe = exe
 	}
+	defer func() { // the last one: everything is closed by then
+		if h.again && err == nil {
+			err = update.Restart(h.upd.exe, o.Relaunch)
+		}
+	}()
 	var quit <-chan os.Signal // the headless mode's Ctrl+C
 	if o.Headless != nil {
 		// No window, tray icon or notifications: the watch's server.
@@ -285,6 +292,7 @@ func newHost(b model.Backend, o Options) *host {
 	h.openNotes(h.notes)
 	h.linkedConn()
 	h.loadWindow()
+	h.run = strconv.FormatInt(time.Now().UnixNano(), 36)
 	return h
 }
 
@@ -363,6 +371,9 @@ type host struct {
 	idle     *time.Timer // memory trims, see idleTrim
 	away     *time.Timer
 	bgTrim   *time.Timer // the trim while there is no window
+
+	run   string // this run of the app, for other computers (wire.Update)
+	again bool   // Run starts the app again once it ended: an update
 
 	// The size the next window opens at.
 	size      image.Point // in dp; zero for the default

@@ -178,6 +178,15 @@ func main() {
 			desktop.RegisterLinks(opts.Relaunch)
 		}
 	}
+	if *headless && opts.Relaunch != nil {
+		// An update starts it again as it was started.
+		opts.Relaunch = []string{}
+		flag.Visit(func(f *flag.Flag) {
+			if f.Name != "wait-pid" {
+				opts.Relaunch = append(opts.Relaunch, "-"+f.Name+"="+f.Value.String())
+			}
+		})
+	}
 	backend, err := ui.OpenAccount(list, list.Active, open)
 	if err != nil {
 		log.Fatal(err)

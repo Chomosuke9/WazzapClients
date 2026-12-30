@@ -60,6 +60,25 @@ type Computer struct {
 	Added string
 }
 
+// Update is what GET /v1/update answers: the version of the app there and
+// where its update stands.
+type Update struct {
+	Current string // the version that runs, "" for a development build
+	Able    bool   // it updates itself
+	// Run is another one each time the app starts.
+	Run string
+	// Step is "", "checking", "latest", "available", "downloading",
+	// "restarting", "failed" or "ready" (in place, for the next start).
+	Step string
+	// Version, Size and Page are the newer release's.
+	Version     string
+	Size        int64
+	Page        string
+	Done, Total int64  // of the download
+	Err         string // why it failed
+	Auto        bool   // it updates without being asked
+}
+
 // Hello is the first line of a stream.
 type Hello struct {
 	Proto int

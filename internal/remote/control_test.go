@@ -50,6 +50,7 @@ func (c *frontControl) Changed(string, string)      {}
 func (c *frontControl) SetMode(string, int)         {}
 func (c *frontControl) Logout(string)               {}
 func (c *frontControl) Add() (string, error)        { return "", nil }
+func (c *frontControl) Update(string) wire.Update   { return wire.Update{} }
 
 // TestSilentClient checks that a client that sleeps, its connection open
 // still, doesn't have the account show as online.

@@ -156,6 +156,7 @@ func (c control) Changed(dir, key string)           {}
 func (c control) SetMode(string, int)               {}
 func (c control) Logout(string)                     {}
 func (c control) Add() (string, error)              { return "", errors.New("no") }
+func (c control) Update(what string) wire.Update    { return wire.Update{Run: "1", Step: what} }
 
 // here is this computer's end, and the events it got.
 type here struct {

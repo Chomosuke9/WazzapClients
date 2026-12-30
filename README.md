@@ -313,6 +313,10 @@ it. *Settings > Account* then opens the account's page, where you choose whether
 the first computer, link more accounts there by scanning their QR code from yours, or log it out: a
 headless server needs no terminal after it's started.
 
+*Settings > Help and feedback > Check for updates* is then about the first computer too: it downloads
+the new version, checks that it's signed and that it runs there, and restarts, and the page shows how
+far it has got. A headless server updates by itself only if you turn on *Automatic updates* there.
+
 Whoever has the connection code can use all the accounts on that computer and read its files,
 so give it only to people you trust. The API itself isn't encrypted: Tailscale encrypts it, and
 other networks don't.
