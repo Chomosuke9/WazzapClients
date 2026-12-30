@@ -34,9 +34,11 @@ type Bots struct {
 	kept  keptBots
 	doing map[string]bot.Doing
 	logs  map[string]*botLog
-	at    int64  // the changes this has
-	gen   int    // counts the changes made here
-	bad   string // why there are none
+	at    int64 // the changes this has
+	gen   int   // counts the changes made here
+	// making counts the changes that show already and aren't in the queue yet.
+	making int
+	bad    string // why there are none
 	// locals are the files of this computer that a call takes there, by the
 	// call's ID, for each bot it saves.
 	locals map[string][][]string
@@ -144,6 +146,12 @@ func (x *Bots) kick() {
 
 // waiting reports whether a change made here isn't there yet.
 func (x *Bots) waiting() bool {
+	x.mu.Lock() // first: a change is counted until it's in one of the two
+	making := x.making > 0
+	x.mu.Unlock()
+	if making {
+		return true
+	}
 	p, q := &x.b.posts, &x.b.queue
 	p.mu.Lock() // first: a call goes from there to the queue
 	on := slices.ContainsFunc(p.list, func(y *post) bool { return isBots(y.Method) })
@@ -160,6 +168,9 @@ func (x *Bots) waiting() bool {
 func (x *Bots) run() {
 	b := x.b
 	for b.ctx.Err() == nil {
+		x.mu.Lock()
+		gen := x.gen // before waiting: a change made since is told by either
+		x.mu.Unlock()
 		pending := x.waiting()
 		x.mu.Lock()
 		looks := !x.read.IsZero() && (!x.read.Before(x.told) || time.Since(x.told) < unread)
@@ -173,7 +184,7 @@ func (x *Bots) run() {
 			continue
 		}
 		x.asleep = false
-		have, wait, gen := bot.Have{At: x.at, List: x.kept.Rev, Logs: map[string]int64{}}, x.at != 0 && !x.soon && !pending, x.gen
+		have, wait := bot.Have{At: x.at, List: x.kept.Rev, Logs: map[string]int64{}}, x.at != 0 && !x.soon && !pending
 		for id, l := range x.logs {
 			if time.Since(l.wanted) < logShown {
 				have.Logs[id] = l.next
@@ -422,19 +433,27 @@ func (x *Bots) ahead() bool {
 	return slices.ContainsFunc(p.list, func(y *post) bool { return isBots(y.Method) })
 }
 
-// change shows a change made here.
-func (x *Bots) change(f func(k *keptBots)) {
+// change shows a change made here, and then has tell send it there. A list
+// that comes in between is older than the change, though nothing waits yet.
+func (x *Bots) change(f func(k *keptBots), tell func()) {
 	x.mu.Lock()
 	x.gen++
+	x.making++
 	f(&x.kept)
+	x.kept.Rev = 0 // it's no list of theirs: one is asked for in any case, if they refuse it too
 	x.save()
 	x.mu.Unlock()
+	defer func() {
+		x.mu.Lock()
+		x.making--
+		x.mu.Unlock()
+	}()
+	tell()
 }
 
 // SetEnabled implements bot.Control.
 func (x *Bots) SetEnabled(on bool) {
-	x.change(func(k *keptBots) { k.On, k.Chosen = on, true })
-	x.tell("BotsOn", on)
+	x.change(func(k *keptBots) { k.On, k.Chosen = on, true }, func() { x.tell("BotsOn", on) })
 }
 
 // SetOn implements bot.Control.
@@ -449,8 +468,7 @@ func (x *Bots) SetOn(id string, on bool) error {
 			return err
 		}
 	}
-	x.change(func(k *keptBots) { x.put(k, &c) })
-	x.tell("BotOn", id, on)
+	x.change(func(k *keptBots) { x.put(k, &c) }, func() { x.tell("BotOn", id, on) })
 	return nil
 }
 
@@ -476,8 +494,7 @@ func (x *Bots) Remove(id string) {
 		k.Bots = slices.DeleteFunc(slices.Clone(k.Bots), func(b *bot.Bot) bool { return b.ID == id })
 		delete(k.Origins, id)
 		delete(x.logs, id)
-	})
-	x.tell("BotRemove", id)
+	}, func() { x.tell("BotRemove", id) })
 }
 
 // Save implements bot.Control. The bot's files go with it.
@@ -560,24 +577,27 @@ func (x *Bots) send(bots []*bot.Bot) error {
 			}
 			x.put(k, c)
 		}
+	}, func() {
+		args := func() []any { return []any{made} }
+		if len(paths) == 0 && !x.ahead() {
+			x.b.do("BotSave", args()...)
+			return
+		}
+		what := "save the bot"
+		if len(bots) > 1 {
+			what = "save the bots"
+		}
+		id := randomID()
+		x.mu.Lock()
+		x.locals[id] = locals // before it goes: it can be done at once
+		x.mu.Unlock()
+		if !x.b.postAs(id, what, "BotSave", paths, args) {
+			x.mu.Lock()
+			delete(x.locals, id)
+			x.mu.Unlock()
+			defer x.kick() // it shows as it is there again
+		}
 	})
-	args := func() []any { return []any{made} }
-	if len(paths) == 0 && !x.ahead() {
-		x.b.do("BotSave", args()...)
-		return nil
-	}
-	what := "save the bot"
-	if len(bots) > 1 {
-		what = "save the bots"
-	}
-	id := x.b.post(what, "BotSave", paths, args)
-	if id == "" {
-		x.kick() // it shows as it is there again
-		return nil
-	}
-	x.mu.Lock()
-	x.locals[id] = locals
-	x.mu.Unlock()
 	return nil
 }
 

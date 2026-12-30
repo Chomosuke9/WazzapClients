@@ -188,7 +188,12 @@ func (s *Server) Close() {
 		}
 	}
 	s.ctl.mu.Unlock()
+	// srv knows only those that Serve has got to: the port must be free
+	// when this returns, for a server started in its place.
 	s.mu.Lock()
+	for _, ln := range s.lns {
+		ln.Close()
+	}
 	clear(s.lns)
 	s.mu.Unlock()
 }

@@ -96,13 +96,22 @@ func (x *post) clean() {
 // copies the files before it returns, since they may be gone after. It returns
 // the call's ID, or "" when it can't be made.
 func (b *Backend) post(what, method string, paths []*string, args func() []any) string {
-	x := &post{ID: randomID(), Method: method, What: what}
+	id := randomID()
+	if !b.postAs(id, what, method, paths, args) {
+		return ""
+	}
+	return id
+}
+
+// postAs is post with the call's ID given, and reports whether it's made.
+func (b *Backend) postAs(id, what, method string, paths []*string, args func() []any) bool {
+	x := &post{ID: id, Method: method, What: what}
 	for _, p := range paths {
 		at, own, err := b.media.take(*p)
 		if err != nil {
 			x.clean()
 			b.notice("Couldn't " + what + ": " + filepath.Base(*p) + " can't be read.")
-			return ""
+			return false
 		}
 		f := postFile{Mark: "wazzap-file-" + randomID(), Path: at, Own: own}
 		x.Files = append(x.Files, f)
@@ -112,7 +121,7 @@ func (b *Backend) post(what, method string, paths []*string, args func() []any) 
 	if x.Args, err = wire.Args(args()...); err != nil {
 		x.clean()
 		b.notice("Couldn't " + what + ": " + err.Error())
-		return ""
+		return false
 	}
 	p := &b.posts
 	p.mu.Lock()
@@ -120,7 +129,7 @@ func (b *Backend) post(what, method string, paths []*string, args func() []any) 
 	p.save()
 	p.mu.Unlock()
 	p.wake()
-	return x.ID
+	return true
 }
 
 // run makes the calls, one after another.
