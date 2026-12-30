@@ -238,6 +238,9 @@ func (q *queue) run() {
 // ended says what became of a job: that it failed, and of a message that
 // it won't go.
 func (b *Backend) ended(j *job, m *model.Message) {
+	if isBots(j.Method) {
+		b.bots.ended(j)
+	}
 	if j.err != nil {
 		b.notice("Couldn't do that on " + b.Computer() + ": " + j.err.Error())
 	}
@@ -276,7 +279,7 @@ var dirty = map[string][]string{
 }
 
 // failing are the calls whose last result is an error.
-var failing = []string{"Schedule", "ScheduleFile", "SendSnippet", "SendPayload", "DeleteGroupStatus"}
+var failing = []string{"BotSave", "BotOn", "Schedule", "ScheduleFile", "SendSnippet", "SendPayload", "DeleteGroupStatus"}
 
 // passed are the calls that aren't kept over a restart: they ask for what
 // the window shows now.

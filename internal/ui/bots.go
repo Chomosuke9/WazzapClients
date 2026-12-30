@@ -16,9 +16,11 @@ import (
 	"gioui.org/layout"
 	"gioui.org/op"
 
+	"github.com/chomosuke9/wazzapclients/internal/accounts"
 	"github.com/chomosuke9/wazzapclients/internal/bot"
 	"github.com/chomosuke9/wazzapclients/internal/daytime"
 	"github.com/chomosuke9/wazzapclients/internal/filepick"
+	"github.com/chomosuke9/wazzapclients/internal/remote/client"
 	"github.com/chomosuke9/wazzapclients/internal/ui/icon"
 	"github.com/chomosuke9/wazzapclients/internal/usercmd"
 )
@@ -69,7 +71,7 @@ func botAbout(b *bot.Bot) string {
 	}
 	if b.Rule == nil {
 		if b.Path != "" {
-			return "JavaScript, from " + filepath.Base(b.Path)
+			return "JavaScript, from " + bot.Base(b.Path)
 		}
 		return "JavaScript"
 	}
@@ -128,14 +130,31 @@ func (u *UI) setBots(on bool) {
 func (u *UI) botSettings() []settingsSection {
 	b := u.bots
 	if b == nil {
-		if at := u.elsewhere(); at != "" {
-			return []settingsSection{{rows: []settingRow{{key: "bots:elsewhere", ic: icDevices, title: "Bots run on " + at,
-				sub: "This account is linked there. Make and change its bots in " + appName + " on that computer"}}}}
-		}
 		return nil
 	}
+	var secs []settingsSection
+	at := u.elsewhere()
+	if at != "" {
+		row := settingRow{key: "bots:elsewhere", ic: icDevices, title: "These bots run on " + at,
+			sub: "With this computer off too. What you change here changes there"}
+		if x, ok := b.(*client.Bots); ok && x.Problem() != "" {
+			row.sub = x.Problem()
+			return []settingsSection{{rows: []settingRow{row}}}
+		}
+		if i := slices.IndexFunc(u.accounts, func(a accountRow) bool { return a.active }); i >= 0 {
+			dir := u.accounts[i].Dir
+			row.trailing, row.run = icChevronRight, func() { u.openSettings(settingAccount); u.openSettingsSub("acct:" + dir) }
+			if x, _ := u.farAccount(&u.accounts[i]); x != nil && !x.Open && x.Background != int(accounts.Always) {
+				row.sub = "Only while you use this account here. Choose Always connected there to have them go on"
+			}
+		}
+		if !clientOf(u.backend).Reached() {
+			row.sub = "It can't be reached now. What you change goes there once it's back"
+		}
+		secs = append(secs, settingsSection{rows: []settingRow{row}})
+	}
 	on := b.Enabled()
-	secs := []settingsSection{
+	secs = append(secs, []settingsSection{
 		{rows: []settingRow{{key: bot.PrefOn, kind: setToggle, on: on, title: "Run bots",
 			sub: "Let the bots below answer from your account, with the window closed too",
 			run: func() { u.setBots(!on) }}}},
@@ -150,7 +169,7 @@ func (u *UI) botSettings() []settingsSection {
 			{key: "bot:import", ic: icDownload, title: "Import code", sub: "From a JavaScript file, such as a bot written for Baileys", run: u.pickBot},
 			{key: "bot:import:flow", ic: icFork, title: "Import flows", sub: "From " + bot.FlowExt + " files, or a zip of them", run: u.pickFlows},
 		}, note: u.botNote},
-	}
+	}...)
 	if list := b.List(); len(list) > 0 {
 		sec := settingsSection{title: "Your bots"}
 		for _, x := range list {
@@ -161,7 +180,7 @@ func (u *UI) botSettings() []settingsSection {
 		}
 		secs = append(secs, sec)
 	}
-	ex := settingsSection{title: "Examples", note: "Bots run on this computer while the app does, and answer from your account. " +
+	ex := settingsSection{title: "Examples", note: "Bots run on " + u.botPlace() + " while the app does, and answer from your account. " +
 		"WhatsApp can restrict accounts that send a lot of automatic messages, so keep them to people who expect an answer."}
 	for i, e := range bot.Examples {
 		ex.rows = append(ex.rows, settingRow{key: "bot:ex:" + itoa(i), ic: botIcon(&e.Bot), title: e.Title, sub: e.Doc, run: func() {
@@ -257,7 +276,7 @@ func readBot(path string) (string, error) {
 // offerBot says what code can do before adding a file's.
 func (u *UI) offerBot(path, src string) {
 	name := filepath.Base(path)
-	u.confirm("Add "+name+"?", "A bot isn't held back by anything: it can read and send all your messages, read and change files on this computer, "+
+	u.confirm("Add "+name+"?", "A bot isn't held back by anything: it can read and send all your messages, read and change files on "+u.botPlace()+", "+
 		"use the internet and run other programs.\n\nLook inside its file first, and only add code you trust.",
 		dialogButton{label: "Add and run", primary: true, run: func() {
 			id, err := u.saveBot(bot.Bot{Name: name, Source: src, Path: path, On: true})
@@ -267,7 +286,15 @@ func (u *UI) offerBot(path, src string) {
 			}
 			u.openBotNext = id // once this dialog is gone
 		}})
-	u.dialog.agreement = "I trust this code with my account and this computer."
+	u.dialog.agreement = "I trust this code with my account and " + u.botPlace() + "."
+}
+
+// botPlace is where the bots run, in a sentence.
+func (u *UI) botPlace() string {
+	if at := u.elsewhere(); at != "" {
+		return at
+	}
+	return "this computer"
 }
 
 // pickFlows asks for flows' files, or zips of them, and offers to add them.
@@ -344,7 +371,7 @@ func (u *UI) offerFlows(flows []bot.Shared) {
 		body += it + " can " + listed(powers[:len(powers)-more], more) + ".\n\n"
 	}
 	if code {
-		body += "JavaScript can read and send all your messages, and read and change files on this computer. Only add flows you trust.\n\n"
+		body += "JavaScript can read and send all your messages, and read and change files on " + u.botPlace() + ". Only add flows you trust.\n\n"
 	}
 	if n > 1 {
 		body += "They come switched off: open one to look at it and try it, then turn it on."
@@ -373,7 +400,7 @@ func (u *UI) offerFlows(flows []bot.Shared) {
 		}
 	}})
 	if code {
-		u.dialog.agreement = "I trust this code with my account and this computer."
+		u.dialog.agreement = "I trust this code with my account and " + u.botPlace() + "."
 	}
 }
 
@@ -435,7 +462,7 @@ func (u *UI) saveBot(x bot.Bot) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	first := x.On && u.bots.Pref(bot.PrefOn) == ""
+	first := x.On && !u.bots.Chosen()
 	if first {
 		u.bots.SetEnabled(true)
 	}

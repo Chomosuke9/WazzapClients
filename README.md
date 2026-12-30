@@ -304,8 +304,14 @@ It uses the same address and token as the watch, and WhatsApp sees one linked de
    (or *Use an account linked on another computer* on the login screen) and paste it.
 
 Chats, files, statuses, channels and settings work as if the account was linked there. Chats
-you've read open without a connection too, and what you send waits until there is one. Bots and
-`/afk` keep running on the first computer. The first computer has to be on, with the app running.
+you've read open without a connection too, and what you send waits until there is one. The first
+computer has to be on, with the app running.
+
+[Bots](docs/bots.md) and `/afk` run on the first computer, also while yours is off, and you make,
+change, try and switch bots from yours with the same Bot builder. The files a bot sends go there with
+it. *Settings > Account* then opens the account's page, where you choose whether it stays connected on
+the first computer, link more accounts there by scanning their QR code from yours, or log it out: a
+headless server needs no terminal after it's started.
 
 Whoever has the connection code can use all the accounts on that computer and read its files,
 so give it only to people you trust. The API itself isn't encrypted: Tailscale encrypts it, and

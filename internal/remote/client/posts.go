@@ -93,15 +93,16 @@ func (x *post) clean() {
 
 // post makes a call once its files are on the other computer. paths point
 // at their paths in what args gives, which post calls after it set them. It
-// copies the files before it returns, since they may be gone after.
-func (b *Backend) post(what, method string, paths []*string, args func() []any) {
+// copies the files before it returns, since they may be gone after. It returns
+// the call's ID, or "" when it can't be made.
+func (b *Backend) post(what, method string, paths []*string, args func() []any) string {
 	x := &post{ID: randomID(), Method: method, What: what}
 	for _, p := range paths {
 		at, own, err := b.media.take(*p)
 		if err != nil {
 			x.clean()
 			b.notice("Couldn't " + what + ": " + filepath.Base(*p) + " can't be read.")
-			return
+			return ""
 		}
 		f := postFile{Mark: "wazzap-file-" + randomID(), Path: at, Own: own}
 		x.Files = append(x.Files, f)
@@ -111,7 +112,7 @@ func (b *Backend) post(what, method string, paths []*string, args func() []any) 
 	if x.Args, err = wire.Args(args()...); err != nil {
 		x.clean()
 		b.notice("Couldn't " + what + ": " + err.Error())
-		return
+		return ""
 	}
 	p := &b.posts
 	p.mu.Lock()
@@ -119,6 +120,7 @@ func (b *Backend) post(what, method string, paths []*string, args func() []any) 
 	p.save()
 	p.mu.Unlock()
 	p.wake()
+	return x.ID
 }
 
 // run makes the calls, one after another.

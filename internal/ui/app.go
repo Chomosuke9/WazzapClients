@@ -106,7 +106,7 @@ type UI struct {
 	auto *auto.Backend
 	// bots are the account's bots (bots.go), and botDrafts their forms
 	// closed without saving, by ID.
-	bots      *bot.Backend
+	bots      bot.Control // nil when the account has none
 	botDrafts map[string]*botForm
 	botNote   string // under the Bot builder page's New bot
 	// flows is the flow editor's, the host's (flowpanel.go).
@@ -239,7 +239,8 @@ type UI struct {
 	pollAdd pollAddState
 	// memberTag is the Add member tag dialog (membertag.go).
 	memberTag memberTagState
-	connect   connectState // using another computer's account (elsewhere.go)
+	far       map[string]*farAccounts // of other computers, by the Dir here
+	connect   connectState            // using another computer's account (elsewhere.go)
 
 	// Overlays: context menu, modal dialog, emoji picker, media viewer, toast.
 	ctx                     ctxMenu
@@ -1651,6 +1652,8 @@ func (u *UI) applyEvents() {
 			}
 		case model.ChatLockEvent:
 			u.chatLock.read = false
+		case model.BotsEvent:
+			u.settings.stale = true
 		case model.PrefsEvent:
 			u.loadShared()
 			u.settings.stale = true

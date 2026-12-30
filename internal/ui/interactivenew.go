@@ -20,6 +20,7 @@ import (
 	"gioui.org/unit"
 	"gioui.org/widget"
 
+	"github.com/chomosuke9/wazzapclients/internal/bot"
 	"github.com/chomosuke9/wazzapclients/internal/filepick"
 	"github.com/chomosuke9/wazzapclients/internal/model"
 	"github.com/chomosuke9/wazzapclients/internal/ui/icon"
@@ -693,7 +694,7 @@ func (u *UI) ixFormRows(ix *ixState, d *model.InteractiveDraft, problems []model
 	case model.IxHeaderImage, model.IxHeaderVideo, model.IxHeaderDocument:
 		label := "Choose " + strings.ToLower(ix.header.Label()) + "…"
 		if ix.file != "" {
-			label = filepath.Base(ix.file)
+			label = bot.Base(ix.file)
 		}
 		if ix.picking {
 			label = "Choosing…"
@@ -1383,7 +1384,7 @@ func (u *UI) ixCardBlock(gtx C, ix *ixState, i int, problems []model.IxProblem) 
 	}
 	file := "Choose " + strings.ToLower(c.header.Label()) + "…"
 	if c.file != "" {
-		file = filepath.Base(c.file)
+		file = bot.Base(c.file)
 	}
 	parts := []layout.Widget{
 		func(gtx C) D {

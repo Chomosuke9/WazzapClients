@@ -5,6 +5,10 @@ code. It answers from your own account, on this computer, while the app runs (wi
 closed too). Find it in **Settings > Extra features > Bot builder**. Nothing runs until **Run
 bots** is on; saving your first bot turns it on.
 
+With an account that is [linked on another computer](../README.md#use-it-from-another-computer), such
+as a headless server, the Bot builder makes and changes the bots of that computer, which is where they
+run, their code included. See [Bots on another computer](#bots-on-another-computer).
+
 There are three kinds:
 
 - a **rule** is a form, without code;
@@ -360,6 +364,19 @@ These fail: `logout` and `requestPairingCode` on purpose, and the rest because t
 
 Not there: native modules (`sharp`, `canvas`, `better-sqlite3`), raw sockets (`net`, `ws`), workers, async generators
 (`async function*`) and TypeScript. A program can stand in for some, run with `child_process`, such as `ffmpeg` or `python`.
+
+### Bots on another computer
+
+- What you change while the other computer can't be reached goes there once it's back.
+- The files a rule or a flow sends go there with it, into the bot's folder.
+- An imported script goes there with the files it loads with `require("./…")` or `import`, from its own
+  folder and those in it. Files it reads itself, and its `node_modules`, have to be there already;
+  [the packages the app has](#what-it-has-of-node) are.
+- **Reload file** reads the script from your computer again and sends it.
+- **Download its files** in the console saves a zip of what the bot keeps to your Downloads.
+- **Try it** runs a flow's code on the other computer too, and still sends nothing.
+- The bots go on without you as long as the account is connected there: the one open there is, and for
+  the others choose *Always connected* on the account's page in *Settings > Account*.
 
 ### Limits
 

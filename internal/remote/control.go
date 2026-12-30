@@ -15,6 +15,7 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -28,6 +29,8 @@ import (
 // model.Backend (package client) is this one's over the network.
 //
 //	GET  /v1/accounts                       this computer and its accounts
+//	POST /v1/accounts/mode?account=<dir>&mode=<n>, /logout?account=<dir>, /add
+//	                                        changes them, and answers like the above
 //	POST /v1/rpc/<method>?account=<dir>&id=<n>  calls a method of the account's Backend
 //	GET  /v1/stream?account=<dir>&cursor=<c>    its events, a line each, as they come
 //	PUT  /v1/files?name=<name>              puts a file here, for a call to name its path
@@ -56,6 +59,14 @@ type Control interface {
 	Read(dir, chatID string)
 	// Changed says that a preference of it changed from elsewhere.
 	Changed(dir, key string)
+	// SetMode sets an account's Background (wire.Account).
+	SetMode(dir string, mode int)
+	// Logout unlinks an account from WhatsApp here, and takes it off the
+	// list if there are others.
+	Logout(dir string)
+	// Add adds an account, not linked yet, and opens it, for the other
+	// computer to link. It returns its Dir.
+	Add() (dir string, err error)
 }
 
 const (
@@ -91,6 +102,7 @@ type called struct {
 func (s *Server) controlRoutes(mux *http.ServeMux) {
 	s.ctl.hubs, s.ctl.called = map[string]*hub{}, map[string]*called{}
 	mux.HandleFunc("GET /v1/accounts", s.auth(s.accounts))
+	mux.HandleFunc("POST /v1/accounts/{what}", s.auth(s.manage))
 	mux.HandleFunc("POST /v1/rpc/{method}", s.auth(s.rpc))
 	mux.HandleFunc("GET /v1/stream", s.auth(s.stream))
 	mux.HandleFunc("GET /v1/here", s.auth(s.here))
@@ -162,14 +174,58 @@ func (s *Server) hub(dir string) *hub {
 	return s.ctl.hubs[dir]
 }
 
-func (s *Server) accounts(w http.ResponseWriter, r *http.Request) {
+func (s *Server) accounts(w http.ResponseWriter, r *http.Request) { s.answerAccounts(w, r, "") }
+
+func (s *Server) answerAccounts(w http.ResponseWriter, r *http.Request, added string) {
 	host, _ := os.Hostname()
-	c := wire.Computer{Proto: wire.Proto, Name: host, Version: s.o.Version}
+	c := wire.Computer{Proto: wire.Proto, Name: host, Version: s.o.Version, Added: added}
 	if err := s.do(func() { c.Accounts = s.o.Control.Accounts() }); err != nil {
 		fail(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
 	answer(w, r, http.StatusOK, c)
+}
+
+// manage changes the accounts here.
+func (s *Server) manage(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	dir, added := q.Get("account"), ""
+	var f func() error
+	switch r.PathValue("what") {
+	case "mode":
+		m, err := strconv.Atoi(q.Get("mode"))
+		if err != nil {
+			fail(w, http.StatusBadRequest, "that isn't a mode")
+			return
+		}
+		f = func() error { s.o.Control.SetMode(dir, m); return nil }
+	case "logout":
+		f = func() error { s.o.Control.Logout(dir); return nil }
+	case "add":
+		f = func() (err error) { added, err = s.o.Control.Add(); return err }
+	default:
+		fail(w, http.StatusNotFound, "the version there can't do that")
+		return
+	}
+	var bad error
+	if err := s.do(func() { bad = f() }); err != nil {
+		fail(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	if bad != nil {
+		fail(w, http.StatusBadRequest, bad.Error())
+		return
+	}
+	// It opens there first: until then it isn't one of the accounts.
+	for end := time.Now().Add(10 * time.Second); r.PathValue("what") == "add" && time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+		there := false
+		if s.do(func() {
+			there = slices.ContainsFunc(s.o.Control.Accounts(), func(a wire.Account) bool { return a.Dir == added })
+		}) == nil && there {
+			break
+		}
+	}
+	s.answerAccounts(w, r, added)
 }
 
 // answer writes v as package wire does.
@@ -254,6 +310,9 @@ type call struct {
 // calls are the methods that need a way of their own. They run off the UI
 // goroutine.
 var calls map[string]func(c *call) ([]any, error)
+
+// ownCalls are those that aren't of model.Backend (bots.go).
+var ownCalls = map[string]func(c *call) ([]any, error){}
 
 func init() {
 	calls = map[string]func(c *call) ([]any, error){
@@ -409,7 +468,7 @@ func (s *Server) run(r *http.Request, body []byte) (int, []byte) {
 	early := false
 	if err := s.do(func() {
 		h := s.hub(c.dir)
-		if h != nil {
+		if h != nil && name != "BotState" { // which is asked all the time
 			h.asked = time.Now()
 		}
 		var at wire.Hello
@@ -434,7 +493,11 @@ func (s *Server) run(r *http.Request, body []byte) (int, []byte) {
 		// WhatsApp would take nothing yet: the client's queue asks again.
 		return failure(http.StatusServiceUnavailable, errNotRunning)
 	}
-	if own := calls[name]; own != nil {
+	own := calls[name]
+	if own == nil {
+		own = ownCalls[name]
+	}
+	if own != nil {
 		out, err := own(c)
 		if errors.Is(err, errBusy) || errors.Is(err, errPanicked) {
 			return undone(err)

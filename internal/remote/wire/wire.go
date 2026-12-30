@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/chomosuke9/wazzapclients/internal/auto"
+	"github.com/chomosuke9/wazzapclients/internal/bot"
 	"github.com/chomosuke9/wazzapclients/internal/model"
 )
 
@@ -42,6 +43,10 @@ type Account struct {
 	Phone string
 	// Open is set on the one in that computer's window.
 	Open bool
+	// Background is how it runs there while another one is open
+	// (accounts.Mode): it stays connected, and its bots run, only if it's
+	// -1 or the account is Open.
+	Background int
 }
 
 // Computer is what GET /v1/accounts answers.
@@ -51,6 +56,8 @@ type Computer struct {
 	Version string // of the app there
 	// Accounts can be used from elsewhere, the open one first.
 	Accounts []Account
+	// Added is the Dir of the account just added there.
+	Added string
 }
 
 // Hello is the first line of a stream.
@@ -90,6 +97,40 @@ type Line struct {
 
 // Pref is a preference's value.
 type Pref struct{ Key, Value string }
+
+// Try has the other computer run a block of a flow for Try it, or tell more
+// of the run under way when there's no Block.
+type Try struct {
+	Session string // of a flow editor's
+	Run     int    // counts its blocks
+	After   int    // how many events it has of this one
+	Bot     string // the flow's ID, "" for one not saved
+	Chat    model.Chat
+	Me      string
+	Block   *bot.Block
+	Vars    map[string]string
+	In      *model.Message
+}
+
+// Tried is what it did since: Next counts the events so far, and the rest is
+// there once it's Done.
+type Tried struct {
+	Events []TryEvent
+	Next   int
+	Done   bool
+	Port   int
+	Err    string
+	Vars   map[string]string
+}
+
+// TryEvent is a message a trial would send, one shown before that reads
+// otherwise now (Again), or what else it would do.
+type TryEvent struct {
+	Msg   *model.Message
+	Again bool
+	Text  string
+	Bad   bool
+}
 
 // SharedPrefs are the preferences that say what the account does, so they
 // are its computer's. The rest, how the app looks and notifies, stay with
@@ -176,6 +217,7 @@ var events = func() map[string]reflect.Type {
 		model.StickerPackEvent{}, model.DeletedEvent{}, model.SearchEvent{}, model.ListsEvent{},
 		model.GalleryEvent{}, model.MediaSummaryEvent{}, model.SecurityCodeEvent{}, model.AccountEvent{},
 		model.GroupEvent{}, model.InviteEvent{}, model.JoinedEvent{}, model.ChatThemeEvent{},
+		model.BotsEvent{},
 	} {
 		t := reflect.TypeOf(e)
 		m[t.Name()] = t

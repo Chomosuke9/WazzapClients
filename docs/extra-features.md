@@ -99,7 +99,7 @@ Replay view once.
   sticker's effect, which is part of its file.
 - **Smartwatch access and remote control** serves the API for
   [WazzapWatch](https://github.com/Chomosuke9/WazzapWatch), and lets WazzapClients on another computer
-  use the accounts of this one. See [the README](../README.md#use-it-from-another-computer).
+  use the accounts of this one, their bots included. See [the README](../README.md#use-it-from-another-computer).
 
 ## Ethically gray features
 

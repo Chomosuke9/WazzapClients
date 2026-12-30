@@ -7,6 +7,7 @@ import (
 	"errors"
 	"image"
 	"image/jpeg"
+	"math/rand/v2"
 	"net"
 	"os"
 	"path/filepath"
@@ -45,12 +46,7 @@ var accountGone func() bool
 const token = "secret"
 
 func newThere(t *testing.T) *there {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	h := &there{t: t, b: mock.New(), port: l.Addr().(*net.TCPAddr).Port, do: make(chan func()), wake: make(chan struct{}, 1), quit: make(chan struct{})}
-	l.Close()
+	h := &there{t: t, b: mock.New(), port: freePort(t), do: make(chan func()), wake: make(chan struct{}, 1), quit: make(chan struct{})}
 	h.wg.Go(h.run)
 	h.in(func() { h.b.Start(h.poke) })
 	h.serve()
@@ -60,6 +56,20 @@ func newThere(t *testing.T) *there {
 		h.wg.Wait()
 	})
 	return h
+}
+
+// freePort is a port nobody listens on, below those that connections get:
+// one of these could take it while the server restarts.
+func freePort(t *testing.T) int {
+	for range 100 {
+		l, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(20000+rand.IntN(10000)))
+		if err == nil {
+			defer l.Close()
+			return l.Addr().(*net.TCPAddr).Port
+		}
+	}
+	t.Fatal("no free port")
+	return 0
 }
 
 func (h *there) poke() {
@@ -142,6 +152,9 @@ func (c control) Front(dir string, on bool)         { c.h.front = on }
 func (c control) Sent(dir string, m *model.Message) { c.h.Sent(m) }
 func (c control) Read(dir, id string)               { c.h.Read(id) }
 func (c control) Changed(dir, key string)           {}
+func (c control) SetMode(string, int)               {}
+func (c control) Logout(string)                     {}
+func (c control) Add() (string, error)              { return "", errors.New("no") }
 
 // here is this computer's end, and the events it got.
 type here struct {

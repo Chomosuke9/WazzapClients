@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/chomosuke9/wazzapclients/internal/accounts"
+	"github.com/chomosuke9/wazzapclients/internal/bot"
 	"github.com/chomosuke9/wazzapclients/internal/model"
 	"github.com/chomosuke9/wazzapclients/internal/remote/client"
 )
@@ -53,7 +54,7 @@ func newFarHost(t *testing.T) *farHost {
 		}
 	}()
 	t.Cleanup(func() {
-		h.stopRemote()
+		f.in(h.stopRemote)
 		close(quit)
 		<-done
 	})
@@ -102,7 +103,7 @@ func TestAccountElsewhere(t *testing.T) {
 	if l.Active != "accounts/2" || l.Current().Name != "Work" || l.Current().Remote == nil {
 		t.Fatalf("open: %+v", l.Current())
 	}
-	if bot := botsOf(h.b); bot != nil {
+	if _, own := botsOf(h.b).(*bot.Backend); own {
 		t.Error("its bots run here too")
 	}
 	// It runs there although its mode is off, and shows as online.

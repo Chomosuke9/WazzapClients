@@ -1572,6 +1572,13 @@ type PrefsEvent struct{}
 
 func (PrefsEvent) isEvent() {}
 
+// BotsEvent says that the account's bots changed (package bot): one was
+// saved, removed or switched, maybe on another computer. From an account of
+// another computer it also says that they did something.
+type BotsEvent struct{}
+
+func (BotsEvent) isEvent() {}
+
 // MessageEvent inserts or updates a message (matched by ID).
 type MessageEvent struct {
 	Msg *Message

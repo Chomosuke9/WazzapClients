@@ -341,38 +341,12 @@ func (f *Flow) RunsCode() bool {
 // ones. One that's here already under its name, but for what's chosen again,
 // is left out; another flow of that name gets a number.
 func (b *Backend) Import(flows []Shared) (ids []string, err error) {
-	same := func(f *Flow) string { d, _ := json.Marshal(f.apart()); return string(d) }
-	here := map[string]string{}
-	for _, x := range b.bots {
-		here[x.Name] = ""
-		if x.Flow != nil {
-			here[x.Name] = same(x.Flow)
-		}
-	}
-	bots := slices.Clone(b.bots)
-	for _, x := range flows {
-		is := same(x.Flow)
-		name, taken := x.Name, false
-		for i := 2; ; i++ {
-			had, ok := here[name]
-			if !ok {
-				break
-			}
-			if taken = had == is; taken {
-				break
-			}
-			name = fmt.Sprintf("%s (%d)", x.Name, i)
-		}
-		if taken {
-			continue
-		}
-		here[name] = is
-		id := newID()
-		bots = append(bots, &Bot{ID: id, Name: name, Flow: x.Flow})
-		ids = append(ids, id)
-	}
-	if len(ids) == 0 {
+	added := Added(b.bots, flows)
+	if len(added) == 0 {
 		return nil, nil
 	}
-	return ids, b.keep(bots)
+	for _, x := range added {
+		ids = append(ids, x.ID)
+	}
+	return ids, b.keep(append(slices.Clone(b.bots), added...))
 }

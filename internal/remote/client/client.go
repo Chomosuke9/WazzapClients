@@ -37,6 +37,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -104,6 +105,7 @@ type Backend struct {
 	queue queue
 	media media
 	posts posts
+	bots  Bots
 }
 
 // Open opens the account c names, whose copy is kept in dir. It doesn't
@@ -131,6 +133,7 @@ func Open(dir string, c Config) (*Backend, error) {
 	b.posts.open(b)
 	b.media.open(b)
 	b.queue.open(b)
+	b.bots.open(b)
 	return b, nil
 }
 
@@ -307,8 +310,19 @@ func (b *Backend) Computer() string {
 
 // Look asks a computer for its accounts.
 func Look(ctx context.Context, address, token string) (*wire.Computer, error) {
+	return accounts(ctx, address, token, http.MethodGet, "/v1/accounts", url.Values{})
+}
+
+// Manage changes a computer's accounts, and returns them: "mode" sets how
+// the one with dir runs in the background there (wire.Account), "logout"
+// unlinks it, and "add" adds one to link.
+func Manage(ctx context.Context, address, token, what, dir string, mode int) (*wire.Computer, error) {
+	return accounts(ctx, address, token, http.MethodPost, "/v1/accounts/"+what, url.Values{"account": {dir}, "mode": {strconv.Itoa(mode)}})
+}
+
+func accounts(ctx context.Context, address, token, method, path string, q url.Values) (*wire.Computer, error) {
 	c := Config{URL: address, Token: token}
-	r, err := c.request(ctx, http.MethodGet, "/v1/accounts", url.Values{}, nil)
+	r, err := c.request(ctx, method, path, q, nil)
 	if err != nil {
 		return nil, errors.New("That address isn't valid.")
 	}
@@ -319,7 +333,7 @@ func Look(ctx context.Context, address, token string) (*wire.Computer, error) {
 	switch {
 	case errors.As(err, &e) && e.code == http.StatusUnauthorized:
 		return nil, errors.New("The other computer didn't take that token.")
-	case errors.As(err, &e) && e.code == http.StatusNotFound:
+	case errors.As(err, &e) && (e.code == http.StatusNotFound || e.code == http.StatusMethodNotAllowed):
 		return nil, errors.New("The WazzapClients there is too old for this. Update it first.")
 	case errors.As(err, &e):
 		return nil, fmt.Errorf("The other computer said: %s", e.msg)
@@ -358,6 +372,7 @@ func (b *Backend) Start(notify func()) {
 	b.goWork(b.media.run)
 	b.goWork(b.posts.run)
 	b.goWork(b.stay)
+	b.goWork(b.bots.run)
 	b.goWork(func() { b.prefs.run(b.ctx.Done()) })
 }
 
@@ -636,6 +651,7 @@ func (b *Backend) hello(h *wire.Hello) {
 	}
 	if !bg {
 		b.goWork(b.tellFront)
+		b.bots.touch()
 		b.ahead("", "Account", "ChatLock", "Lists", "Statuses", "Channels", "Communities", "Contacts")
 	}
 	b.setConn(h.Conn)
@@ -643,6 +659,7 @@ func (b *Backend) hello(h *wire.Hello) {
 	b.queue.wake()
 	b.media.wake()
 	b.posts.wake()
+	b.bots.kick()
 	if h.Reset {
 		b.goWork(b.listen)
 		b.goWork(b.reload)
@@ -751,6 +768,9 @@ func (b *Backend) line(l wire.Line) {
 		}
 	case model.AvatarEvent:
 		b.media.dropAvatar(e.ID)
+	case model.BotsEvent:
+		b.bots.kick() // told once they're here
+		return
 	case model.TransferEvent:
 		if e.End && b.media.moving()[e.ChatID+"/"+e.MsgID] {
 			return // the other computer has it; it's on its way here

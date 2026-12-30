@@ -171,6 +171,120 @@ func parseAddress(s string) (address, token string, err error) {
 	return u.Scheme + "://" + host + path, token, nil
 }
 
+// farAccounts are the accounts on another computer, as an account's page
+// here shows and changes them (farSection).
+type farAccounts struct {
+	c    *wire.Computer
+	at   time.Time
+	busy bool
+	err  string
+}
+
+// farFor is how long they count as new while their page is drawn anew.
+const farFor = 15 * time.Second
+
+// manageFar is client.Manage, or Look for ""; tests replace it.
+var manageFar = func(ctx context.Context, r *accounts.Remote, what string, mode int) (*wire.Computer, error) {
+	if what == "" {
+		return client.Look(ctx, r.URL, r.Token)
+	}
+	return client.Manage(ctx, r.URL, r.Token, what, r.Dir, mode)
+}
+
+// farAccount is the account a as its own computer has it, nil while that
+// isn't known: it's asked for then.
+func (u *UI) farAccount(a *accountRow) (*wire.Account, *farAccounts) {
+	f := u.far[a.Dir]
+	if f == nil {
+		f = &farAccounts{}
+		if u.far == nil {
+			u.far = map[string]*farAccounts{}
+		}
+		u.far[a.Dir] = f
+	}
+	if !f.busy && u.now().Sub(f.at) > farFor {
+		u.doFar(a, "", 0, nil)
+	}
+	if f.c != nil {
+		for i := range f.c.Accounts {
+			if x := &f.c.Accounts[i]; x.Dir == a.Remote.Dir {
+				return x, f
+			}
+		}
+	}
+	return nil, f
+}
+
+// doFar asks for the accounts there, or changes them (client.Manage), and
+// calls done once it did.
+func (u *UI) doFar(a *accountRow, what string, mode int, done func(c *wire.Computer)) {
+	f, r := u.far[a.Dir], *a.Remote
+	f.busy = true
+	u.slashDo(func() func() {
+		ctx, cancel := context.WithTimeout(context.Background(), lookTimeout)
+		defer cancel()
+		c, err := manageFar(ctx, &r, what, mode)
+		return func() {
+			f.busy, f.at = false, u.now()
+			u.settings.stale = true
+			if err != nil {
+				if f.err = err.Error(); what != "" {
+					u.toast(f.err)
+				}
+				return
+			}
+			f.c, f.err = c, ""
+			if done != nil {
+				done(c)
+			}
+		}
+	})
+}
+
+// farSection is how an account of another computer runs there, on its page:
+// nobody may be at that computer (cmd/wazzap -headless).
+func (u *UI) farSection(a *accountRow) []settingsSection {
+	x, f := u.farAccount(a)
+	at, name := a.Remote.Computer, u.accountName(a)
+	sec := settingsSection{title: "On " + at}
+	switch {
+	case x == nil && f.err != "":
+		sec.rows = []settingRow{{key: "far:err", ic: icInfo, title: "Couldn't ask " + at, sub: f.err}}
+		return []settingsSection{sec}
+	case x == nil && f.c != nil:
+		return nil // it isn't there any more
+	case x == nil:
+		sec.rows = []settingRow{{key: "far:wait", ic: icDevices, title: "Asking " + at + "…"}}
+		return []settingsSection{sec}
+	}
+	mode := accounts.Mode(x.Background)
+	sec.note = "How " + name + " runs on " + at + " while no other computer uses it and another account is open there. " +
+		"Its bots answer only while it's connected."
+	for _, m := range append(append([]accounts.Mode{accounts.Off}, accounts.Checks...), accounts.Always) {
+		sec.rows = append(sec.rows, settingRow{key: "far:mode:" + strconv.Itoa(int(m)), kind: setRadio, title: m.String(), on: mode == m,
+			run: func() { u.doFar(a, "mode", int(m), nil) }})
+	}
+	return []settingsSection{sec, {rows: []settingRow{
+		{key: "far:add", ic: icPersonAdd, title: "Link another account on " + at, sub: "Scan its QR code here; it stays connected there", run: func() {
+			u.confirm("Link another account on "+at+"?", at+" opens a new account, whose QR code shows here to scan with your phone. The one open there now goes on in the background.",
+				dialogButton{label: "Link", primary: true, run: func() {
+					u.doFar(a, "add", 0, func(c *wire.Computer) {
+						if r := *a.Remote; u.host != nil {
+							r.Dir = c.Added
+							u.host.useElsewhere(r, wire.Account{Dir: c.Added})
+						}
+					})
+				}})
+		}},
+		{key: "far:logout", ic: icLogout, title: "Log out on " + at, danger: true, sub: "Unlinks it from WhatsApp there, for every computer that uses it", run: func() {
+			u.confirm("Log out of "+name+" on "+at+"?", "It's unlinked from WhatsApp there, and "+at+" deletes its messages and stops its bots. To use it again, link it with your phone.",
+				dialogButton{label: "Log out", primary: true, danger: true, run: func() {
+					u.doFar(a, "logout", 0, func(*wire.Computer) { u.toast("Logged out on " + at) })
+				}})
+		}},
+	}}}
+}
+
 // connectState is the Connect to another computer dialog's.
 type connectState struct {
 	addr, token widget.Editor

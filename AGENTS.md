@@ -1124,7 +1124,7 @@ internal/ui/       Gio UI: login/QR, nav rail, pages (chats, status, channels, c
                    for the watch app and other computers, its token, address and connection code on the Extra
                    features' Smartwatch and remote page) in remote.go, what other computers do with the accounts
                    here in control.go, and using another computer's account here (Connect to another computer, in the
-                   switcher and on the login screen) in elsewhere.go;
+                   switcher and on the login screen), and that computer's accounts on the account's page, in elsewhere.go;
                    the Performance settings (switches for animations, smooth scrolling and
                    GIF/sticker autoplay, full-resolution photo previews, and an Advanced page of memory and CPU knobs with
                    live memory numbers; app prefs kept in the package's `perf`) in perf.go;
@@ -1566,7 +1566,19 @@ The token gives full access, on purpose (the user's choice): no scopes, nothing 
   which are the account's: a new one that changes what the account does goes there.
   A `PrefsEvent` has the window read them again (`loadShared`).
 - Bots, /afk's replies and schedules of earlier versions run on A alone: on B `withAuto`
-  gives `auto.Follow`, which only shows and sets them, and `u.bots` is nil.
+  gives `auto.Follow`, which only shows and sets the last two. B controls everything of the bots,
+  on purpose (the user's choice: a headless A has no window): `u.bots` is a `bot.Control`, which is
+  A's `bot.Backend` or, on B, `client.Bots`. What the Bot builder needs of the bots goes in that
+  interface, with a call in `internal/remote/bots.go`. B has a copy (`bots.json`), read by a long
+  poll only while the window reads it (`BotState`, `bot.Report`: what changed since). A change shows
+  at once and goes through the queue; while one waits, A's list is ignored, or it would undo it.
+  One with files goes through `posts`, and those after it too, to keep their order. A's paths are
+  known by being in A's list (`theirs`); any other that exists here is B's and uploaded, and `Take`
+  moves it into the bot's folder. Name such a path with `bot.Base`: A may be Windows. Try it's code
+  runs on A (`BotTry`).
+- B manages A's accounts on the account's page (`farSection`, `/v1/accounts/{mode,logout,add}`): how
+  it runs there (`Account.Background`: a bot of one that's Off stops a minute after B leaves), logging
+  it out, and linking another, which A opens for B to show its QR code.
 - An account in use from B stays connected on A whatever its mode (`host.inUse`), and is
   online while B's window shows it (`host.inFront`). B's own modes for it are Off and Always:
   a check would need a list of what came since. A doesn't offer accounts that are themselves

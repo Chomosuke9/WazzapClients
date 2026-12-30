@@ -921,13 +921,19 @@ func withAuto(b model.Backend) (model.Backend, *auto.Backend) {
 	return bot.Wrap(a, botFolder(), now), a
 }
 
-// botsOf is the bots of a backend withAuto gave, or nil.
-func botsOf(b model.Backend) *bot.Backend {
+// botsOf is the bots of a backend withAuto gave, those of another computer's
+// account included, or nil.
+func botsOf(b model.Backend) bot.Control {
 	if hb, ok := b.(hostBackend); ok {
 		b = hb.Backend
 	}
-	x, _ := b.(*bot.Backend)
-	return x
+	if x, ok := b.(*bot.Backend); ok {
+		return x
+	}
+	if c := clientOf(b); c != nil {
+		return c.Bots()
+	}
+	return nil
 }
 
 // hostBackend is the backend as a window's UI sees it: the host started

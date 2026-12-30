@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/chomosuke9/wazzapclients/internal/auto"
@@ -86,9 +87,17 @@ type Backend struct {
 	notify  func()
 	closed  bool
 
-	mu   sync.Mutex
-	todo []func() // for the UI goroutine
-	logs map[string][]Line
+	// What another computer is told (control.go): changes counts all that a
+	// Report has, listed is the count when the bots last changed, and began
+	// where both, and the logs' lines, are counted from.
+	changes atomic.Int64
+	listed  int64
+	began   int64
+
+	mu    sync.Mutex
+	todo  []func() // for the UI goroutine
+	logs  map[string][]Line
+	first map[string]int64 // the number of a log's first line, or began
 }
 
 // step is a rule's or a flow's code that runs: whose it is, and what to
@@ -104,7 +113,10 @@ var Media = func(path string) model.Media { return model.MediaDocument }
 // Wrap returns a with the account's bots. dir is where bots keep files.
 func Wrap(a *auto.Backend, dir string, now func() time.Time) *Backend {
 	b := &Backend{Backend: a, now: now, dir: dir, live: map[string]*live{}, chats: map[string]*model.Chat{}, seen: map[string]bool{},
-		steps: map[*usercmd.Bot]step{}, groups: map[string]func(model.GroupEvent){}, phones: map[string][]func(model.PhoneEvent){}, logs: map[string][]Line{}}
+		steps: map[*usercmd.Bot]step{}, groups: map[string]func(model.GroupEvent){}, phones: map[string][]func(model.PhoneEvent){}, logs: map[string][]Line{}, first: map[string]int64{}}
+	b.began = time.Now().UnixNano()
+	b.changes.Store(b.began)
+	b.listed = b.began
 	_ = json.Unmarshal([]byte(a.Pref(PrefBots)), &b.bots)
 	b.bots = slices.DeleteFunc(b.bots, func(x *Bot) bool { return x == nil || x.ID == "" })
 	b.on = a.Pref(PrefOn) == "on"
@@ -156,6 +168,7 @@ func (b *Backend) SetEnabled(on bool) {
 	for _, x := range b.bots {
 		b.run(x)
 	}
+	b.listChanged()
 }
 
 // List is the bots, in the user's order. They're only to read.
@@ -182,8 +195,10 @@ func (b *Backend) Save(x Bot) (string, error) {
 	}
 	i := slices.IndexFunc(b.bots, func(o *Bot) bool { return o.ID == x.ID })
 	bots := slices.Clone(b.bots)
-	if x.ID == "" || i < 0 {
-		x.ID = newID()
+	if i < 0 {
+		if !validID(x.ID) {
+			x.ID = newID()
+		}
 		bots = append(bots, &x)
 	} else {
 		bots[i] = &x
@@ -223,6 +238,7 @@ func (b *Backend) Remove(id string) {
 	_ = b.keep(slices.DeleteFunc(slices.Clone(b.bots), func(o *Bot) bool { return o == x }))
 	b.mu.Lock()
 	delete(b.logs, id)
+	delete(b.first, id)
 	b.mu.Unlock()
 	if b.dir != "" && validID(id) {
 		_ = os.RemoveAll(b.folder(id))
@@ -244,6 +260,7 @@ func (b *Backend) keep(bots []*Bot) error {
 	}
 	b.bots = bots
 	b.SetPref(PrefBots, string(s))
+	b.listChanged()
 	return nil
 }
 
@@ -275,17 +292,21 @@ func (b *Backend) Log(id string) []Line {
 func (b *Backend) ClearLog(id string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.first[id] = b.firstLine(id) + int64(len(b.logs[id]))
 	delete(b.logs, id)
+	b.changes.Add(1)
 }
 
 // say adds to a bot's log, on any goroutine.
 func (b *Backend) say(id, text string, bad bool) {
 	b.mu.Lock()
 	l := append(b.logs[id], Line{At: b.now(), Text: text, Bad: bad})
-	if len(l) > maxLog {
-		l = slices.Clone(l[len(l)-maxLog:])
+	if n := len(l) - maxLog; n > 0 {
+		b.first[id] = b.firstLine(id) + int64(n)
+		l = slices.Clone(l[n:])
 	}
 	b.logs[id] = l
+	b.changes.Add(1)
 	b.mu.Unlock()
 	b.wake()
 }
@@ -327,6 +348,7 @@ func (b *Backend) stop(id string) {
 // run starts a bot afresh, or stops one that's off.
 func (b *Backend) run(x *Bot) {
 	b.stop(x.ID)
+	defer b.changes.Add(1)
 	l := b.live[x.ID]
 	if l == nil {
 		l = &live{rest: map[string]time.Time{}}
@@ -360,6 +382,7 @@ func (b *Backend) run(x *Bot) {
 			l.state = Failed
 			b.say(x.ID, err.Error(), true)
 		}
+		b.changes.Add(1)
 	}
 	s = usercmd.StartBot(o)
 	l.script = s
@@ -591,6 +614,7 @@ func (b *Backend) mayRun(id, chat string, cooldown int) bool {
 	l.rest[chat] = now
 	l.runs++
 	l.last = now
+	b.changes.Add(1)
 	return true
 }
 

@@ -31,6 +31,8 @@ type Trial struct {
 	// what else it would do, or what it printed.
 	Show func(m *model.Message)
 	Note func(text string, bad bool)
+	// Edited says that a message shown reads otherwise now. It may be nil.
+	Edited func(m *model.Message)
 
 	mu    sync.Mutex
 	lines []Line // printed, and not noted yet
@@ -299,7 +301,12 @@ func (b *trialBackend) Forward(ms []*model.Message, chats []string) {
 	}
 }
 func (b *trialBackend) React(_ *model.Message, emoji string) { b.t.Note("Reacts with "+emoji, false) }
-func (b *trialBackend) Edit(m *model.Message, d model.Draft) { m.Text, m.Edited = d.Text, time.Now() }
+func (b *trialBackend) Edit(m *model.Message, d model.Draft) {
+	m.Text, m.Edited = d.Text, time.Now()
+	if b.t.Edited != nil {
+		b.t.Edited(m)
+	}
+}
 func (b *trialBackend) PinMessage(*model.Message, time.Duration) {
 	b.t.Note("Pins or unpins a message", false)
 }

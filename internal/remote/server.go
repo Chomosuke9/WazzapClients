@@ -109,7 +109,8 @@ type Server struct {
 	// Requests waiting for a backend event (images.go). UI goroutine only.
 	waiters []*waiter
 
-	ctl control // the computers that use the accounts here (control.go)
+	ctl   control // the computers that use the accounts here (control.go)
+	tries tries   // of their flow editors (bots.go)
 }
 
 // Status is what the settings page shows about a server.
@@ -178,6 +179,7 @@ func newServer(o Options) *Server {
 // Close stops the server and drops its connections.
 func (s *Server) Close() {
 	close(s.stop)
+	s.endTries()
 	s.srv.Close()
 	s.ctl.mu.Lock()
 	for _, h := range s.ctl.hubs {

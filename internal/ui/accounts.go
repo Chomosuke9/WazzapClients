@@ -1058,7 +1058,7 @@ func (u *UI) accountTitle(a *accountRow) string {
 // this computer, each opening its own page (accountPage), when there is
 // more than one.
 func (u *UI) accountsSection() []settingsSection {
-	if len(u.accounts) < 2 {
+	if len(u.accounts) < 2 && !slices.ContainsFunc(u.accounts, func(a accountRow) bool { return a.Remote != nil }) {
 		return nil
 	}
 	sec := settingsSection{title: "Your accounts",
@@ -1105,6 +1105,12 @@ func (u *UI) accountPage(dir string) []settingsSection {
 	}
 	add(accounts.Always, "Notifies at once")
 	secs = append(secs, modes)
+	if a.Remote != nil {
+		if len(u.accounts) < 2 {
+			secs = nil // there's no other to open here
+		}
+		secs = append(secs, u.farSection(a)...)
+	}
 	if a.active {
 		return secs // logged out from the Settings list
 	}

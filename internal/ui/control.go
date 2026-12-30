@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"errors"
+
 	"github.com/chomosuke9/wazzapclients/internal/accounts"
 	"github.com/chomosuke9/wazzapclients/internal/model"
 	"github.com/chomosuke9/wazzapclients/internal/remote/wire"
@@ -26,7 +28,7 @@ func (c remoteControl) Accounts() []wire.Account {
 	var out []wire.Account
 	add := func(a accounts.Account) {
 		if a.Remote == nil {
-			out = append(out, wire.Account{Dir: a.Dir, ID: a.ID, Name: a.Name, Phone: a.Phone, Open: a.Dir == l.Active})
+			out = append(out, wire.Account{Dir: a.Dir, ID: a.ID, Name: a.Name, Phone: a.Phone, Open: a.Dir == l.Active, Background: int(a.Background)})
 		}
 	}
 	if a := l.Current(); a != nil {
@@ -91,6 +93,7 @@ func (c remoteControl) Use(dir string, on bool) {
 		h.inUse[dir] = true
 	} else {
 		delete(h.inUse, dir)
+		h.abandoned(dir)
 	}
 	if l := h.o.Accounts; l != nil && dir != l.Active && l.Find(dir) != nil {
 		h.applyMode(dir)
@@ -143,6 +146,49 @@ func (c remoteControl) Changed(dir, key string) {
 	if h := c.h; dir == h.openDir() && h.u != nil {
 		h.u.settings.stale = true
 		h.win.Invalidate()
+	}
+}
+
+// SetMode implements remote.Control.
+func (c remoteControl) SetMode(dir string, mode int) { c.h.setBackgroundMode(dir, accounts.Mode(mode)) }
+
+// Logout implements remote.Control.
+func (c remoteControl) Logout(dir string) { c.h.logoutAccount(dir) }
+
+// Add implements remote.Control. The account that was open goes on
+// connected: nobody asked here to have it, and its bots, stop.
+func (c remoteControl) Add() (string, error) {
+	h := c.h
+	l := h.o.Accounts
+	if l == nil || h.o.Open == nil || h.switching != nil {
+		return "", errors.New("it can't add an account now")
+	}
+	if a := l.Current(); a != nil {
+		if !a.Linked() {
+			return a.Dir, nil // it waits to be linked already
+		}
+		if a.Remote == nil {
+			a.Background = accounts.Always
+		}
+	}
+	dir, err := l.Add()
+	if err != nil {
+		return "", err
+	}
+	h.switchAccount(dir)
+	return dir, nil
+}
+
+// abandoned goes back to an account that is linked once the last computer
+// leaves one that was added from elsewhere and never linked. A window shows
+// its QR code, and stays on it; headless there's nobody to.
+func (h *host) abandoned(dir string) {
+	l := h.o.Accounts
+	if l == nil || h.headless == nil || h.quitting || dir != l.Active || l.Current().Linked() || h.b.Account().ID != "" {
+		return
+	}
+	if others := l.Others(); len(others) > 0 {
+		h.switchAccount(others[0].Dir)
 	}
 }
 

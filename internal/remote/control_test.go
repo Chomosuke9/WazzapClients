@@ -47,6 +47,9 @@ func (c *frontControl) Front(_ string, on bool)     { c.front.Store(on) }
 func (c *frontControl) Sent(string, *model.Message) {}
 func (c *frontControl) Read(string, string)         {}
 func (c *frontControl) Changed(string, string)      {}
+func (c *frontControl) SetMode(string, int)         {}
+func (c *frontControl) Logout(string)               {}
+func (c *frontControl) Add() (string, error)        { return "", nil }
 
 // TestSilentClient checks that a client that sleeps, its connection open
 // still, doesn't have the account show as online.
