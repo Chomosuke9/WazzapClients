@@ -215,7 +215,7 @@ func (b *Backend) fetchTheme(ctx context.Context, chat string) {
 	var err error
 	switch {
 	case want.Stock != "":
-		data, err = httpGet(ctx, stockWallURL+url.QueryEscape("wallpaper-"+want.Stock+"_web_2400"))
+		data, err = b.httpGet(ctx, stockWallURL+url.QueryEscape("wallpaper-"+want.Stock+"_web_2400"))
 	case len(want.Image) > 0:
 		data, err = b.fetchThemeImage(ctx, want.Image)
 	default:

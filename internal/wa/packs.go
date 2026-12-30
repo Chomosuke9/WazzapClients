@@ -486,7 +486,7 @@ type storePack struct {
 // store, as WhatsApp Web's fetchFirstPartyStickerPack does, and stores it.
 func (b *Backend) fetchStorePack(ctx context.Context, id string) (*model.StickerPack, error) {
 	q := url.Values{"cat": {"sticker_pack_data"}, "id": {id}, "lg": {"en"}, "lottie": {"1"}, "premium": {"1"}}
-	data, err := httpGet(ctx, stickerStoreURL+"?"+q.Encode())
+	data, err := b.httpGet(ctx, stickerStoreURL+"?"+q.Encode())
 	if err != nil {
 		if strings.Contains(err.Error(), "404") {
 			return nil, fmt.Errorf("%w: %v", errPackGone, err)
@@ -532,7 +532,7 @@ func (b *Backend) fetchStorePack(ctx context.Context, id string) (*model.Sticker
 	p.Count = len(stickers)
 	var tray []byte
 	if sp.TrayImageID != "" {
-		tray, _ = httpGet(ctx, stickerStoreURL+"?"+url.Values{"img": {sp.TrayImageID}}.Encode())
+		tray, _ = b.httpGet(ctx, stickerStoreURL+"?"+url.Values{"img": {sp.TrayImageID}}.Encode())
 	}
 	if err := b.store.putPack(ctx, p, nil, tray, stickers, b.now()); err != nil {
 		return nil, err

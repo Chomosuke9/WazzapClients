@@ -1,9 +1,12 @@
 package wa
 
 import (
+	"context"
 	"os"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/polymorfa/hypermeow/proto/waCompanionReg"
 	"github.com/polymorfa/hypermeow/store"
@@ -75,5 +78,36 @@ func TestLinkPropsPerAccount(t *testing.T) {
 	wg.Wait()
 	if !proto.Equal(shared, store.DeviceProps) {
 		t.Error("linking changed the properties every account shares")
+	}
+}
+
+// A code is asked for after the first QR code, or once the connection has
+// been up a while without one: a server may link by code alone.
+func TestPairReady(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		up, qr   time.Duration // when it connects and shows a QR code; 0 never
+		min, max time.Duration
+		ok       bool
+	}{
+		{"QR code", 100 * time.Millisecond, time.Second, time.Second, time.Second, true},
+		{"no QR code", 5 * time.Second, 0, 5*time.Second + noQRWait - time.Second, 6*time.Second + noQRWait, true},
+		{"never connected", 0, 0, pairWait, pairWait, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				at := &pairAttempt{ready: make(chan struct{})}
+				if c.qr > 0 {
+					time.AfterFunc(c.qr, func() { close(at.ready) })
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), pairWait)
+				defer cancel()
+				err := at.wait(ctx, func() bool { return c.up > 0 && time.Since(start) >= c.up })
+				if took := time.Since(start); (err == nil) != c.ok || took < c.min || took > c.max {
+					t.Errorf("after %v: %v", took, err)
+				}
+			})
+		})
 	}
 }

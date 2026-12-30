@@ -6,9 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -170,7 +168,7 @@ func (b *Backend) fetchAvatar(id string) {
 		b.log.Debugf("profile picture of %s: %v", id, err)
 		return
 	}
-	data, err := httpGet(ctx, info.URL)
+	data, err := b.httpGet(ctx, info.URL)
 	if err != nil {
 		b.log.Debugf("download profile picture of %s: %v", id, err)
 		return
@@ -218,7 +216,7 @@ func (b *Backend) ProfilePhoto(id string) []byte {
 		}
 		return b.Avatar(id)
 	}
-	data, err := httpGet(ctx, info.URL)
+	data, err := b.httpGet(ctx, info.URL)
 	if err != nil {
 		b.log.Debugf("download full profile picture of %s: %v", id, err)
 		return b.Avatar(id)
@@ -285,22 +283,6 @@ func (b *Backend) channelPictureInfo(ctx context.Context, jid types.JID) (*types
 		return nil, whatsmeow.ErrProfilePictureNotSet
 	}
 	return &types.ProfilePictureInfo{URL: url}, nil
-}
-
-func httpGet(ctx context.Context, url string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %s", resp.Status)
-	}
-	return io.ReadAll(io.LimitReader(resp.Body, 10<<20))
 }
 
 func (b *Backend) mediaPath(chatID, msgID string) string {

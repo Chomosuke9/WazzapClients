@@ -942,6 +942,21 @@ Gotchas already found in the pinned version (v0.10.x):
   `internal/wa/paircode.go`). A device linked before keeps its name until it links again.
   `store.DeviceProps` is shared by every account, so each link sends a copy of its own
   (`linkProps`, `useLinkProps`).
+- A pairing code (`PairPhone`, `internal/wa/paircode.go`) is asked for on a client that is
+  linking already, after its first QR code, or after 3 s connected without one: a server may
+  link by code alone. Linking that starts over (Retry, another history choice) makes the
+  code on screen worthless, so the login screen drops it.
+- `server.json` in an account's data directory has it connect to another server that
+  speaks WhatsApp's protocol (a private one, for tests) instead of WhatsApp
+  (`internal/wa/server.go`): `url` (ws or wss), `ca` (the public key that signs its Noise
+  certificate, 64 hex digits; PrivWa gives it as `ca_root_public` at `/api/noise`),
+  `media` (host:port that stands for every `*.whatsapp.net` and `*.whatsapp.com` host,
+  `url`'s by default) and `cert` (a PEM file of TLS certificates to trust). It's a file
+  and not a flag or a setting because an account belongs to its server: on another it
+  counts as logged out, which deletes its data. So `sameServer` keeps an account from
+  opening with another server's file, or without its own, and a wrong file is an error,
+  never WhatsApp instead. Whatever reaches WhatsApp over HTTP goes through `b.httpGet` or
+  the client's media client, or a test's account would ask WhatsApp.
 - A connected client that sends presence "available" shows you online and stops the
   phone from notifying. The open account sends it as it connects (`sendPresence`); a
   background account sends "unavailable" (`SetBackground`).
@@ -1048,7 +1063,8 @@ installer/         the Windows installer (Inno Setup), per user in %LocalAppData
                    which the .desktop file's name and StartupWMClass match
 internal/model/    Chat/Message/Event types and the Backend interface the UI talks to
 internal/ui/       Gio UI: login/QR, nav rail, pages (chats, status, channels, communities,
-                   settings), conversation and composer (an album's pictures as one grid in
+                   settings), linking with a phone number instead of the QR code
+                   (loginphone.go), conversation and composer (an album's pictures as one grid in
                    album.go), contact/group info panel (a person's
                    or business's sections in contactinfo.go), and the
                    overlays: context menus (popup.go), dialogs and toasts (dialog.go), emoji
@@ -1327,6 +1343,7 @@ internal/sticker/  turns a picture into a 512x512 sticker, with meme text in the
                    GIFs and animated WebP become animated stickers through the system's
                    ffmpeg (anim.go), when there is one, and so does a sticker's sound (sound.go)
 internal/wa/       hypermeow backend: pairing, events, SQLite message store, name resolution;
+                   server.json, which connects an account to another server than WhatsApp's, in server.go;
                    what a stored message shows, read from its payload (raw_payload, which
                    /catch shows, and edit_payload), in payload.go;
                    what's on its way and whether it went, for scripts, in outgoing.go; what their messages need encrypted
@@ -1717,6 +1734,8 @@ go run ./cmd/wazzap -background  # start in the tray, without a window
 # Headless: no window, tray or notifications, only the watch's server. Links from the
 # terminal (QR code in text, or a number typed for a pairing code), -phone, or /login:
 go run ./cmd/wazzap -headless -host localhost,tailscale -port 8642 -token <token>
+# On a private server, for tests: a folder with its server.json (internal/wa/server.go):
+go run ./cmd/wazzap -headless -data <folder> -phone 628123456789
 go run ./cmd/screenshot        # render preview PNGs into ./docs/
 # Every screenshot in README.md (the list is readmeShots in cmd/screenshot/readme.go):
 go run ./cmd/screenshot -readme -w 1600 -h 1000 -scale 1 -out docs/screenshots
@@ -1744,7 +1763,7 @@ go run ./cmd/screenshot -compare shot.webp -crop 0,0,2000,1250 -scale 1.22 -view
 # A crop of the right edge of a 2560x1600 window, with the info panel scrolled:
 go run ./cmd/screenshot -compare info.png -crop 0,0,795,1597 -win 2560,1600 -right \
     -scale 1.5616 -view info -infoscroll 7 -infooffset 40
-# Render one overlay with demo data (menu, albummenu (-ochat family), accounts, connect, connectwrong and connectaccounts (Connect to another computer), loginaccounts, acctmode (an account's background modes, over the switcher: -at 1170,455), slash, slashkick, slashcalc, slashrun, scheduled (scheduled messages' notes and the AFK bar), schedpanel (the Scheduled messages panel), formatting (the composer drawing formatting), catchup (missed messages being counted), syncbar (the history sync's banner), syncing, syncwaiting, syncdone and syncstopped (its dialog), sendmenu (the send button's menu: -at 1858,1078 with -ochat work), schedule (Schedule message), interactive and interactivedemo, interactivelist, interactiveoffer, interactiveflow, interactiveform, interactivesteps, interactivepayment, interactiveways, interactivepix, interactiverequest, interactiveupdate, interactivereminder, interactivecarousel (the Interactive message builder, for each type), bots, botnew, botrule, botsteps and botcode (the Bot builder: its page, a new rule, a rule, its steps, a script), flow, flowempty, flowtodo, flowtry, flowimport (what importing a zip asks), flowmany, flowmenu, flowmessage, flowform, flowbuilder and flow-<kind> (the flow editor: its example, an empty canvas, blocks that need something, its chat, 100 blocks, the menu of blocks, an Interactive message block, a form being filled in its chat, its message in the builder, and the form of a kind of block, such as flow-choose), interactivesent (a carousel in the chat), interactiveemoji (the emoji picker over it), ghost (/ghost; open a
+# Render one overlay with demo data (menu, albummenu (-ochat family), accounts, connect, connectwrong and connectaccounts (Connect to another computer), loginaccounts, loginphone, loginphonewrong, logincode and logincodegone (linking with a phone number: the form, a wrong number, the code, and it run out), acctmode (an account's background modes, over the switcher: -at 1170,455), slash, slashkick, slashcalc, slashrun, scheduled (scheduled messages' notes and the AFK bar), schedpanel (the Scheduled messages panel), formatting (the composer drawing formatting), catchup (missed messages being counted), syncbar (the history sync's banner), syncing, syncwaiting, syncdone and syncstopped (its dialog), sendmenu (the send button's menu: -at 1858,1078 with -ochat work), schedule (Schedule message), interactive and interactivedemo, interactivelist, interactiveoffer, interactiveflow, interactiveform, interactivesteps, interactivepayment, interactiveways, interactivepix, interactiverequest, interactiveupdate, interactivereminder, interactivecarousel (the Interactive message builder, for each type), bots, botnew, botrule, botsteps and botcode (the Bot builder: its page, a new rule, a rule, its steps, a script), flow, flowempty, flowtodo, flowtry, flowimport (what importing a zip asks), flowmany, flowmenu, flowmessage, flowform, flowbuilder and flow-<kind> (the flow editor: its example, an empty canvas, blocks that need something, its chat, 100 blocks, the menu of blocks, an Interactive message block, a form being filled in its chat, its message in the builder, and the form of a kind of block, such as flow-choose), interactivesent (a carousel in the chat), interactiveemoji (the emoji picker over it), ghost (/ghost; open a
 # group: -ochat work), membertag, membertagtyped and membertaginfo (your member tag's dialog, empty
 # and with one typed, and the member list with tags: -ochat work), statusviews (your status's Viewed by sheet), statusshared and statussharedphoto (a channel's post shared to your status: its card), statusmention and statusmentioned (a status mention's card, and the status it opens: -ochat work), chatmenu, mute, lists, msgmenu, stickermenu, emoji, sticker, gifs (the GIF tab with demo results), viewer, forward, forwardpick (two chats picked), reply, replyphoto, linkpreview, linkloading (its card while it loads), invite,
 # delete, select, edit, edits, recording, recordingpaused (a voice message being recorded, paused), reactions (who reacted: -ochat work), replies (an announcement's: -ochat work-ann), stickerreact (sticker reactions on the chat's last messages), stickerring (20 of them around a bubble), stickerreactors (who gave them), stickersound (stickers with a sound, and reactions: -ochat work), soundpicker (the picker with some), reactpicker (the reaction picker under the reaction bar, with its Sticker tab), reactstickers (its Sticker tab), transfers (files uploading and downloading: -ochat mom -h 2400), mention, mentioned, shortcode (the :emoji: picker), votes (a poll's or event's votes: -ochat design or family), search (WAZZAP_DEMO_SEARCH=<query>), membersearch, listsearch (the chat list's search, the same variable), listchip, newlist, selectchats, applock, applockon, lockscreen, linkbar (the bar asking to open WhatsApp links here), pack and packtab (a sticker pack's dialog, and the picker with the chat's packs added: -ochat clara), mypacks and mypacksdrag (Your stickers with them, and its first pack dragged), channellink (a channel's link, to follow), sharelink (a share link's chat picker), zoombubble, zoommenu, privacy (also

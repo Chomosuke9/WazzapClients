@@ -94,7 +94,7 @@ func (b *Backend) invitePicture(ctx context.Context, cli *whatsmeow.Client, jid 
 		b.log.Debugf("picture of invite %s: %v", code, err)
 		return
 	default:
-		if data, err = httpGet(ctx, info.URL); err != nil {
+		if data, err = b.httpGet(ctx, info.URL); err != nil {
 			b.log.Debugf("download picture of invite %s: %v", code, err)
 			return
 		}

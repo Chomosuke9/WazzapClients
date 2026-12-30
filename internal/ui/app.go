@@ -184,6 +184,7 @@ type UI struct {
 		// history is model.PrefHistorySync ("" until read), and recent
 		// the last number of days picked, for the "Recent messages" row.
 		history, recent string
+		phone           loginPhone // linking with a phone number (loginphone.go)
 	}
 
 	// accounts lists the linked accounts, from the host; nil when there
@@ -941,8 +942,14 @@ func (u *UI) layoutWindow(gtx C) D {
 			if !ok {
 				break
 			}
-			if e, ok := ev.(key.Event); ok && e.State == key.Press && (u.dialog.isOpen() || u.acctMenu.open) {
+			if e, ok := ev.(key.Event); !ok || e.State != key.Press {
+				continue
+			}
+			switch {
+			case u.dialog.isOpen() || u.acctMenu.open:
 				u.escape()
+			case u.login.phone.on:
+				u.setLoginPhone(false)
 			}
 		}
 		u.updateLogin(gtx)
@@ -1905,7 +1912,8 @@ func (u *UI) applyReceipt(e model.ReceiptEvent) {
 // Font size "zoommenu"; or the New chat panel:
 // "newchat", "newnumber" (a typed phone number), "newmembers" (Create a similar group of the
 // open chat) or "newgroup"; the ⋮ menu "menu", its account switcher "accounts", or the
-// switcher on the login screen "loginaccounts", its Starred messages "starredall"; slash commands in a group: the
+// switcher on the login screen "loginaccounts", linking with a phone number "loginphone", "loginphonewrong",
+// "logincode" and "logincodegone", its Starred messages "starredall"; slash commands in a group: the
 // picker "slash", /kick's options "slashkick", /calc's answer as you type "slashcalc", the
 // notes of commands run "slashrun", scheduled messages and the AFK bar "scheduled", or ghost
 // mode turned on with /ghost "ghost". The send button's menu "sendmenu" (-at the button) and
@@ -2006,6 +2014,24 @@ func (u *UI) ShowOverlay(name string, x, y int) {
 		u.acctMenu.open = name != "menu"
 		if name == "acctmode" {
 			u.ctx = ctxMenu{kind: ctxAcctMode, chatID: u.accounts[1].Dir, at: image.Pt(x, y)}
+		}
+	case "loginphone", "loginphonewrong", "logincode", "logincodegone":
+		// Linking with a phone number: its form, with what's wrong with the
+		// number, its code, and the code once it ran out.
+		u.me = ""
+		u.conn = model.ConnEvent{State: model.StateQR, QR: "2@demo-qr-code"}
+		u.setLoginPhone(true)
+		s := &u.login.phone
+		switch name {
+		case "loginphonewrong":
+			s.number.SetText("0812 3456 7890")
+			u.askLoginCode()
+		case "logincode", "logincodegone":
+			s.number.SetText("+62 812 3456 7890")
+			s.code, s.sentTo = "WAZZ-DEMO", "6281234567890"
+			if name == "logincodegone" {
+				u.conn = model.ConnEvent{State: model.StateQRExpired}
+			}
 		}
 	case "connect", "connectwrong", "connectaccounts":
 		// Connect to another computer: its form, with what went wrong, and
