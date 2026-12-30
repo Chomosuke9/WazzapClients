@@ -269,6 +269,7 @@ func newHost(b model.Backend, o Options) *host {
 		reqs:     make(chan request, 16),
 		drafts:   make(map[string]*chatDraft),
 		bg:       make(map[string]*bgAccount),
+		sending:  make(map[string]bool),
 		bgOpen:   make(chan bgOpened, 8),
 		switched: make(chan switchOpened, 1),
 		bgDue:    make(chan struct{}, 1),
@@ -418,6 +419,13 @@ type host struct {
 	inUse, inFront map[string]bool
 	// usedUp are those in use only until what they send went.
 	usedUp map[string]bool
+	// sending are the open account's messages that are on their way: the
+	// account isn't closed before they went if another computer sent them
+	// and it goes to the background.
+	sending map[string]bool
+	// forget are the accounts of other computers, by Dir, that leave the
+	// list once their backends have opened (forgetElsewhere).
+	forget map[string]bool
 	// headless is set in the headless mode (headless.go).
 	headless *headlessHost
 }
@@ -503,6 +511,7 @@ func (h *host) poll(invalidate bool) {
 		case model.CatchUpEvent:
 			h.catchUp = e
 		}
+		noteSending(h.sending, ev)
 		h.notes.event(ev)
 		if h.remote != nil {
 			h.remote.Event(ev)

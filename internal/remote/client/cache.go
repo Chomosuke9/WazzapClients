@@ -161,7 +161,22 @@ func (e *entry) lateEvent() model.Event {
 
 func (c *cache) open(b *Backend) {
 	c.b, c.m = b, map[string]*entry{}
-	go sweep(filepath.Join(b.dir, "cache"), diskBytes)
+	b.sweeping("cache", diskBytes)
+}
+
+// sweeping keeps a folder of the account's from growing past max bytes: it
+// may be open for weeks.
+func (b *Backend) sweeping(folder string, max int64) {
+	b.goWork(func() {
+		for {
+			sweep(filepath.Join(b.dir, folder), max)
+			select {
+			case <-time.After(time.Hour):
+			case <-b.ctx.Done():
+				return
+			}
+		}
+	})
 }
 
 // sweep deletes a folder's files that were written longest ago, down to
@@ -219,6 +234,9 @@ func (c *cache) entry(method, chat string, about *model.Message, args []byte) *e
 		}
 		c.m[key] = e
 	}
+	if e.known && e.data == nil && !exists(e.path(c.b)) {
+		e.known, e.fresh = false, false // its file was swept
+	}
 	e.args, e.used = args, time.Now()
 	if about != nil {
 		m := *about
@@ -233,21 +251,26 @@ func (c *cache) answer(e *entry) []byte {
 	if e.data != nil || !e.known {
 		return e.data
 	}
-	f, err := os.Open(e.path(c.b))
+	data, err := readAnswer(e.path(c.b))
 	if err != nil {
-		return nil
-	}
-	defer f.Close()
-	z, err := gzip.NewReader(f)
-	if err != nil {
-		return nil
-	}
-	data, err := io.ReadAll(z)
-	if err != nil {
+		e.known, e.fresh = false, false // it's asked for again
 		return nil
 	}
 	c.hold(e, data)
 	return data
+}
+
+func readAnswer(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	z, err := gzip.NewReader(f)
+	if err != nil {
+		return nil, err
+	}
+	return io.ReadAll(z)
 }
 
 // hold keeps e's answer in memory, unless it's big, and lets go of the
@@ -311,7 +334,11 @@ func (c *cache) read(e *entry) <-chan struct{} {
 		c.hold(e, data)
 		e.known, e.at, e.fresh = true, time.Now(), e.gen == gen
 		if changed && slices.Contains(kept, e.method) {
-			_ = keepAnswer(e.path(c.b), data)
+			if keepAnswer(e.path(c.b), data) != nil && e.data == nil {
+				// No room on the disk: a big one stays in memory.
+				e.data = data
+				c.size += len(data)
+			}
 		}
 		if e.missed {
 			e.missed = false

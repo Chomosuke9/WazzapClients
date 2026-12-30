@@ -228,6 +228,9 @@ func zipFolder(dir, path string) error {
 type tries struct {
 	mu sync.Mutex
 	m  map[string]*trying
+	// ending are those that are over but not closed yet: the UI goroutine
+	// was busy.
+	ending map[*trying]bool
 }
 
 // trying is a Try it: its bot.Trial, used on the UI goroutine only, and what
@@ -304,23 +307,58 @@ func (s *Server) endTry(key string) {
 	s.tries.mu.Lock()
 	y := s.tries.m[key]
 	delete(s.tries.m, key)
+	if y != nil {
+		if s.tries.ending == nil {
+			s.tries.ending = map[*trying]bool{}
+		}
+		s.tries.ending[y] = true
+	}
 	s.tries.mu.Unlock()
 	if y == nil {
 		return
 	}
 	y.idle.Stop()
 	y.tell(func() { y.over = true })
-	_ = s.do(y.t.Close)
+	shut := func() bool {
+		if errors.Is(s.do(y.t.Close), errBusy) {
+			return false
+		}
+		s.tries.mu.Lock()
+		delete(s.tries.ending, y)
+		s.tries.mu.Unlock()
+		return true
+	}
+	if shut() {
+		return
+	}
+	go func() {
+		for {
+			select {
+			case <-time.After(botLook):
+			case <-s.stop:
+				return // endTries closes it
+			}
+			if shut() {
+				return
+			}
+		}
+	}()
 }
 
 // endTries stops them all, as the server closes. Call it on the UI
 // goroutine.
 func (s *Server) endTries() {
 	s.tries.mu.Lock()
-	m := s.tries.m
-	s.tries.m = nil
+	ys := s.tries.ending
+	if ys == nil {
+		ys = map[*trying]bool{}
+	}
+	for _, y := range s.tries.m {
+		ys[y] = true
+	}
+	s.tries.m, s.tries.ending = nil, nil
 	s.tries.mu.Unlock()
-	for _, y := range m {
+	for y := range ys {
 		y.idle.Stop()
 		y.tell(func() { y.over = true })
 		y.t.Close()
@@ -336,10 +374,10 @@ func (c *call) botTry() ([]any, error) {
 	if x.Block != nil {
 		err := c.bots(func(b *bot.Backend) {
 			y.mu.Lock()
-			again := y.run == x.Run
+			again, over := y.run == x.Run, y.over
 			y.mu.Unlock()
-			if again {
-				return // its answer got lost
+			if again || over {
+				return // its answer got lost, or it was closed meanwhile
 			}
 			if y.t.Chat, y.t.Me, y.t.Dir = x.Chat, x.Me, ""; b.Find(x.Bot) != nil {
 				y.t.Dir, _ = b.Folder(x.Bot)

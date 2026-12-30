@@ -4,6 +4,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
+	"math/big"
 	"reflect"
 	"strconv"
 
@@ -18,6 +19,7 @@ import (
 const (
 	tagBytes  = "$bytes"
 	tagInt    = "$int"
+	tagBig    = "$big" // a whole number of any size, as text
 	tagFields = "$fields"
 	tagNode   = "$node"
 	tagNodes  = "$nodes"
@@ -41,6 +43,11 @@ func tagged(v any) (any, error) {
 		return float64(v), nil
 	case []byte:
 		return map[string]any{tagBytes: v}, nil
+	case *big.Int:
+		if v == nil {
+			return nil, nil
+		}
+		return map[string]any{tagBig: v.String()}, nil
 	case model.Fields:
 		l, err := taggedList(v)
 		return map[string]any{tagFields: l}, err
@@ -169,6 +176,13 @@ func untagged(v any) (any, error) {
 						return n, nil
 					}
 					return strconv.ParseUint(s, 10, 64)
+				case tagBig:
+					s, _ := x.(string)
+					n, ok := new(big.Int).SetString(s, 10)
+					if !ok {
+						return nil, fmt.Errorf("%q isn't a whole number", s)
+					}
+					return n, nil
 				case tagFields:
 					l, _ := x.([]any)
 					l, err := untaggedList(l)

@@ -871,8 +871,12 @@ func QuoteOf(r *Message) *Quote {
 		q.Text, q.Media = r.Whole.Text()
 		return q
 	}
-	return &Quote{ID: r.ID, Sender: name, SenderID: r.SenderID, Text: r.Text, Media: r.Media, Round: r.Round,
+	q := &Quote{ID: r.ID, Sender: name, SenderID: r.SenderID, Text: r.Text, Media: r.Media, Round: r.Round,
 		Status: r.ChatID == "status@broadcast"}
+	if r.Kind == KindViewOnce {
+		q.Text, q.ViewOnce = "", true
+	}
+	return q
 }
 
 // Shown is the draft's text as it shows in the chat once sent, the names

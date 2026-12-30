@@ -1,6 +1,7 @@
 package client
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -671,18 +672,45 @@ func codeFiles(path string) []bot.CodeFile {
 			continue
 		}
 		for _, m := range requires.FindAllSubmatch(src, -1) {
-			p := filepath.Join(filepath.Dir(at), filepath.FromSlash(string(m[1])))
-			for _, end := range []string{"", ".js", ".json", ".cjs", ".mjs", string(filepath.Separator) + "index.js"} {
-				if !exists(p + end) {
-					continue
+			for _, p := range required(filepath.Join(filepath.Dir(at), filepath.FromSlash(string(m[1])))) {
+				rel, err := filepath.Rel(root, p)
+				if err == nil && filepath.IsLocal(rel) && !slices.ContainsFunc(out, func(f bot.CodeFile) bool { return f.Path == p }) {
+					out = append(out, bot.CodeFile{Name: filepath.ToSlash(rel), Path: p})
 				}
-				rel, err := filepath.Rel(root, p+end)
-				if err == nil && filepath.IsLocal(rel) && !slices.ContainsFunc(out, func(f bot.CodeFile) bool { return f.Path == p+end }) {
-					out = append(out, bot.CodeFile{Name: filepath.ToSlash(rel), Path: p + end})
-				}
-				break
 			}
 		}
+	}
+	return out
+}
+
+// required are the files a require of p loads: a file, or a folder's
+// package.json and the main file it names, or else its index.js.
+func required(p string) []string {
+	file := func(p string) string {
+		for _, end := range []string{"", ".js", ".json", ".cjs", ".mjs"} {
+			if exists(p + end) {
+				return p + end
+			}
+		}
+		return ""
+	}
+	index := func(p string) string { return file(filepath.Join(p, "index")) }
+	if f := file(p); f != "" {
+		return []string{f}
+	}
+	var out []string
+	pack := filepath.Join(p, "package.json")
+	if src, err := os.ReadFile(pack); err == nil {
+		out = append(out, pack)
+		if m := usercmd.PackageMain(src); m != "" {
+			at := filepath.Join(p, filepath.FromSlash(m))
+			if f := cmp.Or(file(at), index(at)); f != "" {
+				return append(out, f)
+			}
+		}
+	}
+	if f := index(p); f != "" {
+		out = append(out, f)
 	}
 	return out
 }

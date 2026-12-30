@@ -237,8 +237,10 @@ func (b *Backend) Remove(id string) {
 	delete(b.live, id)
 	_ = b.keep(slices.DeleteFunc(slices.Clone(b.bots), func(o *Bot) bool { return o == x }))
 	b.mu.Lock()
+	// Counted on, as ClearLog does: one saved again under this ID goes on
+	// after what others read of it.
+	b.first[id] = b.firstLine(id) + int64(len(b.logs[id]))
 	delete(b.logs, id)
-	delete(b.first, id)
 	b.mu.Unlock()
 	if b.dir != "" && validID(id) {
 		_ = os.RemoveAll(b.folder(id))

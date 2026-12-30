@@ -98,3 +98,25 @@ func TestOthersAnswers(t *testing.T) {
 		t.Errorf("the window went from %q to %q", was, at())
 	}
 }
+
+// The account another computer sends from goes to the background, and that
+// computer leaves, while the message is on its way.
+func TestLeaveWhileSendingOpen(t *testing.T) {
+	bt := newBgTest(t, accounts.Off)
+	h := bt.h
+	h.switchAccount(workDir)
+	h.settle()
+	remoteControl{h}.Use(workDir, true)
+	m := &model.Message{ID: "video", ChatID: "rina", FromMe: true, Receipt: model.Pending, Time: testNow()}
+	noteSending(h.sending, model.ChatEvent{Chat: &model.Chat{ID: "rina", Last: m}})
+	h.switchAccount("")
+	h.settle()
+	if h.bg[workDir] == nil || !h.bg[workDir].sending["video"] {
+		t.Fatal("the message on its way is forgotten")
+	}
+	remoteControl{h}.Use(workDir, false)
+	h.awaitClosed(workDir)
+	if bt.work.Closed() {
+		t.Error("the account closed while the message was on its way")
+	}
+}

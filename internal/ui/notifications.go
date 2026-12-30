@@ -158,6 +158,7 @@ type notifier struct {
 
 	meID    string
 	chats   map[string]chatInfo
+	listed  time.Time        // when the last list of them came
 	pending []*model.Message // new messages waiting for flush
 	flushAt time.Time        // when pending flushes; zero while none wait
 	shown   map[string]int   // chats with a notification: messages it counts
@@ -205,13 +206,22 @@ func infoOf(c *model.Chat) chatInfo {
 }
 
 func (n *notifier) setChats(chats []*model.Chat) {
-	had := maps.Clone(n.chats)
+	had, since := maps.Clone(n.chats), n.listed
 	clear(n.chats)
 	for _, c := range chats {
 		n.chats[c.ID] = infoOf(c)
-		if old, ok := had[c.ID]; ok && n.late {
-			n.missed(old, c)
+		if !n.late {
+			continue
 		}
+		if old, ok := had[c.ID]; ok {
+			n.missed(old, c)
+		} else if !since.IsZero() && c.Last != nil && c.Last.Time.After(since) {
+			// It began meanwhile. An older one came with the history.
+			n.missed(chatInfo{}, c)
+		}
+	}
+	if len(chats) > 0 {
+		n.listed = n.now()
 	}
 	for id := range n.shown {
 		if n.chats[id].unread == 0 {

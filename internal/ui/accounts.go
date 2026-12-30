@@ -55,7 +55,7 @@ func (h *host) accountRows() []accountRow {
 	}
 	rows := make([]accountRow, 0, len(l.Accounts))
 	for _, a := range l.Accounts {
-		if a.Dir == l.Active || a.Linked() {
+		if (a.Dir == l.Active || a.Linked()) && !h.forget[a.Dir] {
 			rows = append(rows, accountRow{Account: a, active: a.Dir == l.Active, pic: l.PicturePath(a.Dir),
 				bg: h.bgView(a.Dir)})
 		}
@@ -194,7 +194,7 @@ func (h *host) switchAccount(dir string) {
 		return
 	}
 	l := h.o.Accounts
-	if l == nil || h.o.Open == nil || l.Find(dir) == nil {
+	if l == nil || h.o.Open == nil || l.Find(dir) == nil || h.forget[dir] {
 		h.leaving = false
 		return
 	}
@@ -272,10 +272,13 @@ func readSeed(b model.Backend) *uiSeed {
 // switcher, there too.
 func (h *host) openSwitch(s *acctSwitch) {
 	l := h.o.Accounts
-	if l.Find(s.dir) == nil {
-		// It left the list meanwhile.
+	if l.Find(s.dir) == nil || h.forget[s.dir] {
+		// It left the list meanwhile, or does now.
 		h.switching = nil
 		s.note.Stop()
+		if h.forget[s.dir] {
+			h.forgetNow(s.dir)
+		}
 		h.afterSwitch(s, false)
 		return
 	}
@@ -367,6 +370,20 @@ func (h *host) switchOpened(o switchOpened) {
 	h.switching = nil
 	s.note.Stop()
 	l := h.o.Accounts
+	if h.forget[s.dir] {
+		// Disconnected meanwhile (forgetElsewhere): it stayed on the list
+		// until now, so no other account got its directory.
+		h.leaving = false
+		if o.b != nil {
+			o.b.Close()
+		}
+		if s.bg != nil && s.bg.notes != nil {
+			s.bg.notes.clear()
+		}
+		h.forgetNow(s.dir)
+		h.afterSwitch(s, false)
+		return
+	}
 	if o.err != nil {
 		h.leaving = false
 		if a := l.Find(s.dir); a != nil && !a.Linked() {
@@ -383,17 +400,7 @@ func (h *host) switchOpened(o switchOpened) {
 		h.afterSwitch(s, false)
 		return
 	}
-	if l.Find(s.dir) == nil {
-		// It left the list meanwhile (forgetElsewhere).
-		h.leaving = false
-		o.b.Close()
-		_ = os.RemoveAll(l.Path(s.dir))
-		if s.bg != nil && s.bg.notes != nil {
-			s.bg.notes.clear()
-		}
-		h.afterSwitch(s, false)
-		return
-	}
+	h.freshen(s.dir, o.b)
 	h.closeAccount(o.b)
 	l.Active = s.dir
 	h.saveAccounts()
@@ -495,7 +502,7 @@ func (h *host) closeAccount(next model.Backend) {
 // toBackground keeps the open account's backend running in the
 // background as the next one opens, with its notifier.
 func (h *host) toBackground(dir string) {
-	bg := &bgAccount{dir: dir, b: h.b, notes: h.notes, conn: h.conn, sync: h.sync, catchUp: h.catchUp, sending: map[string]bool{}}
+	bg := &bgAccount{dir: dir, b: h.b, notes: h.notes, conn: h.conn, sync: h.sync, catchUp: h.catchUp, sending: h.sending}
 	h.bg[dir] = bg
 	h.setHidden(bg)
 	h.backgroundNotes(bg.notes, dir)
@@ -511,7 +518,10 @@ func (h *host) useBackend(b model.Backend, bg *bgAccount, seed *uiSeed) {
 	loadPerf(b)
 	running := bg != nil && bg.b != nil
 	h.conn, h.queue, h.later = model.ConnEvent{}, nil, nil
-	h.sync, h.catchUp = model.SyncEvent{}, model.CatchUpEvent{}
+	h.sync, h.catchUp, h.sending = model.SyncEvent{}, model.CatchUpEvent{}, map[string]bool{}
+	if running && bg.sending != nil {
+		h.sending = bg.sending
+	}
 	if h.linkedConn(); running {
 		h.conn, h.sync, h.catchUp = bg.conn, bg.sync, bg.catchUp
 	}

@@ -283,6 +283,13 @@ func (h *host) bgOpened(o bgOpened) {
 		return
 	}
 	bg.opening = false
+	if s := h.switching; h.forget[o.dir] && (s == nil || s.dir != o.dir) {
+		if o.err == nil {
+			o.b.Close()
+		}
+		h.forgetNow(o.dir) // disconnected meanwhile
+		return
+	}
 	if o.err != nil {
 		log.Printf("open account %s: %v", o.dir, o.err)
 		bg.failed, bg.checking = true, false
@@ -300,6 +307,7 @@ func (h *host) bgOpened(o bgOpened) {
 // startBg starts the backend of a background account, which chats are
 // the chats of.
 func (h *host) startBg(bg *bgAccount, b model.Backend, chats []*model.Chat) {
+	h.freshen(bg.dir, b)
 	b, _ = withAuto(b)
 	bg.b = b
 	h.setHidden(bg)
@@ -419,6 +427,33 @@ func (h *host) pollBackground() {
 	}
 }
 
+// noteSending keeps in ids an account's own messages that are on their way.
+func noteSending(ids map[string]bool, ev model.Event) {
+	switch e := ev.(type) {
+	case model.MessageEvent:
+		if m := e.Msg; m != nil && m.FromMe {
+			if m.Receipt == model.Pending {
+				ids[m.ID] = true
+			} else {
+				delete(ids, m.ID)
+			}
+		}
+	case model.ChatEvent:
+		// How wa tells of a message as it starts sending it.
+		if c := e.Chat; c != nil && c.Last != nil && c.Last.FromMe && c.Last.Receipt == model.Pending {
+			ids[c.Last.ID] = true
+		}
+	case model.DeletedEvent:
+		for _, id := range e.IDs {
+			delete(ids, id)
+		}
+	case model.ReceiptEvent:
+		for _, id := range e.IDs {
+			delete(ids, id)
+		}
+	}
+}
+
 // bgEvents takes in the events of a background account's backend.
 func (h *host) bgEvents(bg *bgAccount, evs []model.Event) {
 	state := bg.conn.State
@@ -452,30 +487,10 @@ func (h *host) bgEvents(bg *bgAccount, evs []model.Event) {
 			bg.catchUp = e
 		case model.CaughtUpEvent:
 			bg.caughtUp = timeNow()
-		case model.MessageEvent:
-			if m := e.Msg; m != nil && m.FromMe {
-				if m.Receipt == model.Pending {
-					bg.sending[m.ID] = true
-				} else {
-					delete(bg.sending, m.ID)
-				}
-			}
-		case model.ChatEvent:
-			// How wa tells of a message as it starts sending it.
-			if c := e.Chat; c != nil && c.Last != nil && c.Last.FromMe && c.Last.Receipt == model.Pending {
-				bg.sending[c.Last.ID] = true
-			}
-		case model.DeletedEvent:
-			for _, id := range e.IDs {
-				delete(bg.sending, id)
-			}
-		case model.ReceiptEvent:
-			for _, id := range e.IDs {
-				delete(bg.sending, id)
-			}
 		case model.NoticeEvent:
 			h.toast(h.accountLabel(bg.dir) + ": " + e.Text)
 		}
+		noteSending(bg.sending, ev)
 		bg.notes.event(ev)
 		h.tellRemote(bg.dir, bg.b, ev)
 	}

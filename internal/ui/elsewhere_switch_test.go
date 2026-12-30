@@ -244,3 +244,51 @@ func (h *host) me() *mock.Backend {
 	_, a := withAuto(h.b)
 	return a.Backend.(*mock.Backend)
 }
+
+// An account is disconnected while it's being opened, and another one added
+// at once: it gets another directory, and the first one's backend isn't
+// taken for it.
+func TestForgetThenAdd(t *testing.T) {
+	far := newFarHost(t)
+	h, r, a := joinFar(t, far, 0)
+	l := h.o.Accounts
+	h.switchAccount("")
+	until(t, h, "switch back", func() bool { return l.Active == "" })
+	other := filepath.Join(l.Path(""), "accounts", "9")
+	if err := os.MkdirAll(other, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	h.switchAccount("accounts/2")
+	h.logoutAccount("accounts/2")
+	for _, x := range h.accountRows() {
+		if x.Dir == "accounts/2" {
+			t.Error("it's still in the switcher")
+		}
+	}
+	h.useElsewhere(r, a) // the same one, connected again
+	until(t, h, "connection", func() bool { return l.Active == "accounts/3" && h.conn.State == model.StateOnline })
+	if l.Find("accounts/2") != nil {
+		t.Error("the one disconnected is still on the list")
+	}
+	if _, err := os.Stat(l.Path("accounts/2")); err == nil {
+		t.Error("what it kept is still there")
+	}
+	if _, err := os.Stat(other); err != nil {
+		t.Error("another account's files are gone")
+	}
+}
+
+// The other computer's token is typed anew while the account opens with the
+// old one.
+func TestNewTokenWhileOpening(t *testing.T) {
+	far := newFarHost(t)
+	h, r, a := joinFar(t, far, 1)
+	l := h.o.Accounts
+	h.switchAccount("")
+	until(t, h, "switch back", func() bool { return l.Active == "" })
+	h.awaitClosed("accounts/2")
+	l.Find("accounts/2").Remote.Token = "old"
+	h.switchAccount("accounts/2")
+	h.useElsewhere(r, a)
+	until(t, h, "connection", func() bool { return l.Active == "accounts/2" && h.conn.State == model.StateOnline })
+}

@@ -49,7 +49,7 @@ var filterNames = [...]string{"All", "Unread", "Favourites", "Groups", "Communit
 // It is only touched from the window goroutine; backend updates arrive
 // through Backend.Poll.
 type UI struct {
-	joining string // the invite code Join was clicked for
+	joining map[string]bool // the invite codes Join was clicked for
 	// seed is what Start shows first, read already as the account opened
 	// (the host's openSwitch), or nil.
 	seed *uiSeed

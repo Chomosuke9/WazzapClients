@@ -1558,6 +1558,9 @@ The token gives full access, on purpose (the user's choice): no scopes, nothing 
   that sends must be in `control.go`'s `sends`, which also holds it while the account
   connects.
 - An account is told by its `Hello.ID`, not its Dir alone: another may be linked in its place.
+- On B an account's directory is its own, never the root (`List.AddApart`): deleting it is what
+  forgets the account. One disconnected while its backend opens stays on the list until that's
+  done (`host.forget`), or a new account would get its directory, and its backend.
 - In `remote/client`, never take `b.mu` and then the media's `x.mu`: they're taken the other way
   round, and the window hung for good.
 - Several windows can have one account: act on an event that answers a request (a joined

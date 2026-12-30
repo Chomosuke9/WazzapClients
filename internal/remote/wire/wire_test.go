@@ -1,6 +1,7 @@
 package wire
 
 import (
+	"math/big"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -109,5 +110,21 @@ func TestAny(t *testing.T) {
 	var back model.PayloadOptions
 	if err := Unmarshal(data, &back); err != nil || !reflect.DeepEqual(back, o) {
 		t.Errorf("came as %+v: %v", back, err)
+	}
+}
+
+// A script's BigInt keeps all its digits.
+func TestBigInt(t *testing.T) {
+	want, _ := new(big.Int).SetString("-123456789012345678901234567890", 10)
+	data, err := MarshalAny(map[string]any{"id": want})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := UnmarshalAny(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := v.(map[string]any)["id"].(*big.Int); !ok || got.Cmp(want) != 0 {
+		t.Errorf("%s came as %v", want, v)
 	}
 }

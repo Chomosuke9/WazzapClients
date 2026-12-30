@@ -183,10 +183,23 @@ func (l *List) Others() []Account {
 // directory, and returns its Dir. Leftovers of a removed account in that
 // directory are deleted first.
 func (l *List) Add() (string, error) {
+	if l.Find("") == nil {
+		return l.add("")
+	}
+	return l.AddApart()
+}
+
+// AddApart is Add for an account of another computer, which never gets the
+// root: what it keeps goes with its directory, and nothing else wipes it.
+func (l *List) AddApart() (string, error) {
 	dir := ""
-	for n := 2; l.Find(dir) != nil; n++ {
+	for n := 2; dir == "" || l.Find(dir) != nil; n++ {
 		dir = path.Join("accounts", strconv.Itoa(n))
 	}
+	return l.add(dir)
+}
+
+func (l *List) add(dir string) (string, error) {
 	if dir != "" {
 		if err := os.RemoveAll(l.Path(dir)); err != nil {
 			return "", err

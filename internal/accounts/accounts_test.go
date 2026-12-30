@@ -113,3 +113,27 @@ func TestBackgroundMode(t *testing.T) {
 		t.Error("an account that isn't linked runs in the background")
 	}
 }
+
+// An account of another computer never gets the root, whose files outlive
+// it, and its directory goes with it.
+func TestAddApart(t *testing.T) {
+	l := Load(t.TempDir())
+	l.Accounts = []Account{{Dir: "accounts/2", ID: "x"}}
+	l.Active = "accounts/2"
+	dir, err := l.AddApart()
+	if err != nil || dir != "accounts/3" {
+		t.Fatalf("it got %q, %v", dir, err)
+	}
+	if err := os.MkdirAll(l.Path(dir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(l.Path(dir)); err == nil {
+		t.Error("what it kept is still there")
+	}
+	if dir, _ := l.Add(); dir != "" {
+		t.Errorf("one linked here got %q, though the root is free", dir)
+	}
+}

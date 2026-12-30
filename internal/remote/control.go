@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/subtle"
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
@@ -89,6 +90,7 @@ type control struct {
 	hubs   map[string]*hub // by account
 	called map[string]*called
 	order  []string
+	kept   int // the calls in callsFile
 }
 
 // called is a call and its answer, for the client asking again when the
@@ -335,8 +337,10 @@ var sends = []string{"Send", "SendFile", "SendSticker", "SendNewSticker", "SendC
 	"PressButton", "SendSnippet", "SendPayload", "SendWhisper", "Forward", "SendReply", "Schedule", "ScheduleFile", "PostStatus",
 	"ReshareStatus", "NewAlbum", "CreateGroup", "CreateChannel", "CreateList", "ManageGroup", "React", "ReactSticker", "AddPollOption", "VotePoll", "Edit", "Delete"}
 
-// holdMax is the longest those wait for an account that's connecting: this
-// computer may have no network.
+// holdMax is the longest those wait for an account that isn't connected to
+// WhatsApp, which it mostly is again soon. After it they fail, as they do
+// here: the client's other calls wait behind them, and this computer may have
+// no network.
 const holdMax = 30 * time.Second
 
 // keptCall is the answer of one of sends in the file that keeps the last
@@ -361,17 +365,31 @@ func (s *Server) keepCall(key string, body []byte) {
 	}
 	_, _ = f.Write(append(data, '\n'))
 	_ = f.Close()
+	if s.ctl.kept++; s.ctl.kept > 2*calledKept {
+		s.trimCalls()
+	}
 }
 
-// loadCalls reads the calls kept, and writes the file anew without the
-// oldest.
-func (s *Server) loadCalls() {
+// trimCalls writes the file of the calls kept anew without the oldest, and
+// returns the others.
+func (s *Server) trimCalls() [][]byte {
 	data, err := os.ReadFile(s.callsFile())
 	if err != nil {
-		return
+		return nil
 	}
 	lines := bytes.Split(bytes.TrimSpace(data), []byte("\n"))
 	lines = lines[max(0, len(lines)-calledKept/2):]
+	s.ctl.kept = len(lines)
+	part := s.callsFile() + ".new"
+	if os.WriteFile(part, append(bytes.Join(lines, []byte("\n")), '\n'), 0o600) != nil || os.Rename(part, s.callsFile()) != nil {
+		_ = os.Remove(part)
+	}
+	return lines
+}
+
+// loadCalls reads the calls kept.
+func (s *Server) loadCalls() {
+	lines := s.trimCalls()
 	done := make(chan struct{})
 	close(done)
 	for _, l := range lines {
@@ -381,7 +399,6 @@ func (s *Server) loadCalls() {
 			s.ctl.order = append(s.ctl.order, k.Key)
 		}
 	}
-	_ = os.WriteFile(s.callsFile(), append(bytes.Join(lines, []byte("\n")), '\n'), 0o600)
 }
 
 // errNotRunning is of an account whose backend isn't open (yet).
@@ -473,7 +490,7 @@ func (s *Server) run(r *http.Request, body []byte) (int, []byte) {
 		}
 		var at wire.Hello
 		c.b, at = s.o.Control.Account(c.dir)
-		if at.Conn.State != model.StateConnecting {
+		if at.Conn.State != model.StateConnecting && at.Conn.State != model.StateOffline {
 			if h != nil {
 				h.held = time.Time{}
 			}
@@ -757,8 +774,15 @@ func (c *call) setBackground() ([]any, error) {
 		return nil, err
 	}
 	return []any{}, c.s.do(func() {
-		if h := c.s.hub(c.dir); h != nil {
-			c.s.front(c.dir, h, c.r.Header.Get(wire.ClientHeader), !on)
+		h, client := c.s.hub(c.dir), c.r.Header.Get(wire.ClientHeader)
+		if h == nil {
+			return
+		}
+		c.s.ctl.mu.Lock()
+		there := h.clients[client] > 0
+		c.s.ctl.mu.Unlock()
+		if on || there { // else it left before this came
+			c.s.front(c.dir, h, client, !on)
 		}
 	})
 }
@@ -830,8 +854,12 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	s.mu.Lock()
-	retoken := s.retoken
+	retoken, token := s.retoken, s.token
 	s.mu.Unlock()
+	if got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "); subtle.ConstantTimeCompare([]byte(got), []byte(token)) != 1 {
+		fail(w, http.StatusUnauthorized, "that isn't the token any more") // it changed since auth
+		return
+	}
 	go func() {
 		select {
 		case <-s.stop:

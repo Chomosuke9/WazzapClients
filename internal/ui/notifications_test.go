@@ -2,6 +2,7 @@ package ui
 
 import (
 	"testing"
+	"time"
 
 	"github.com/chomosuke9/wazzapclients/internal/mock"
 	"github.com/chomosuke9/wazzapclients/internal/model"
@@ -227,5 +228,29 @@ func TestNotifyReactions(t *testing.T) {
 	nt.n.event(model.ReactionNoticeEvent{ChatID: statusChatID, MsgID: "s1", Status: true, From: "Ana", Emoji: "😂", Time: testNow()})
 	if len(nt.shown) != 0 {
 		t.Fatal("status off still notified")
+	}
+}
+
+// A chat that began while the other computer was away notifies, but not
+// those that come with the history, nor the first list.
+func TestNotifyNewChatAfterAway(t *testing.T) {
+	nt := newNotifyTest(t)
+	now := testNow()
+	nt.n.late, nt.n.now = true, func() time.Time { return now }
+	chat := func(id string, at time.Time) *model.Chat {
+		return &model.Chat{ID: id, Name: id, Unread: 1, Last: &model.Message{ID: "m" + id, ChatID: id, Text: "hi", Time: at}}
+	}
+	nt.n.listed, nt.n.chats = time.Time{}, map[string]chatInfo{}
+	nt.n.setChats(nil)
+	first := chat("first@lid", now.Add(-time.Minute))
+	nt.n.setChats([]*model.Chat{first})
+	if n := len(nt.flush(t)); n != 0 {
+		t.Fatalf("the first list notified %d times", n)
+	}
+	now = now.Add(time.Hour)
+	list := []*model.Chat{first, chat("new@lid", now.Add(-time.Minute)), chat("old@lid", now.Add(-48*time.Hour))}
+	nt.n.setChats(list)
+	if s := nt.flush(t); len(s) != 1 || s[0].Title != "new@lid" {
+		t.Errorf("it notified %+v", s)
 	}
 }

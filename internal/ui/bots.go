@@ -205,7 +205,9 @@ func (u *UI) layoutBotRow(gtx C, id string) D {
 		if err := u.bots.SetOn(id, !b.On); err != nil {
 			u.toast(err.Error())
 		}
-		b = u.bots.Find(id)
+		if b = u.bots.Find(id); b == nil {
+			return D{} // removed on its own computer meanwhile
+		}
 	}
 	if row.Clicked(gtx) {
 		u.openBot(*b)

@@ -299,7 +299,11 @@ func (b *Backend) slowly(method string, args ...any) error {
 	b.queue.settled(b.ctx)
 	id := randomID()
 	for {
-		out, err := b.call(b.ctx, method, id, data)
+		// Each try ends with its stream: one on a dead connection would go
+		// on waiting. The same ID gets the same call's answer.
+		ctx, cancel := b.living(24 * time.Hour)
+		out, err := b.call(ctx, method, id, data)
+		cancel()
 		if passing(err) && b.ctx.Err() == nil {
 			select {
 			case <-time.After(retryMin):
@@ -352,7 +356,9 @@ func (b *Backend) ScheduleFile(chatID string, a model.Attachment, d model.Draft,
 	if _, err := os.Stat(a.Path); err != nil {
 		return err
 	}
-	b.post("schedule the file", "ScheduleFile", []*string{&a.Path}, func() []any { return []any{chatID, a, d, shown, at} })
+	if b.post("schedule the file", "ScheduleFile", []*string{&a.Path}, func() []any { return []any{chatID, a, d, shown, at} }) == "" {
+		return errors.New("The file couldn't be scheduled.")
+	}
 	return nil
 }
 
@@ -368,7 +374,12 @@ func (b *Backend) Unschedule(chatID, id string) bool {
 		return false
 	}
 	var ok bool
-	return b.do("Unschedule", chatID, id).wait(waitResult, &ok) != nil || ok
+	err := b.do("Unschedule", chatID, id).wait(waitResult, &ok)
+	if errors.Is(err, errLate) {
+		// It may be sent by now: "Send now" mustn't send it again.
+		b.notice(b.Computer() + " hasn't answered yet. The scheduled message is deleted there if it still can be.")
+	}
+	return err == nil && ok
 }
 
 func (b *Backend) NewAlbum(chatID string, photos, videos int) (id string) {

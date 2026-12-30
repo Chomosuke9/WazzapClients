@@ -183,15 +183,20 @@ func inside(dir, path string) bool {
 
 // bring moves a file into dir, under its name, and returns its path there.
 // Another file of that name is replaced if over, and else keeps its name;
-// the same one is used again.
+// the same one is used again. Where it went stays beside where it was, in
+// the folder that's only for a while: the call that brings it may be repeated,
+// after a restart too.
 func bring(from, dir, name string, over bool) (string, error) {
 	to := filepath.Join(dir, name)
 	if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
 		return "", err
 	}
+	went := from + ".went"
 	if _, err := os.Stat(from); err != nil {
-		if _, e := os.Stat(to); e == nil {
-			return to, nil // the call that brought it is repeated
+		if at, e := os.ReadFile(went); e == nil && inside(dir, string(at)) {
+			if _, e := os.Stat(string(at)); e == nil {
+				return string(at), nil // the call that brought it is repeated
+			}
 		}
 		return "", errors.New(filepath.Base(name) + " didn't arrive.")
 	}
@@ -202,10 +207,16 @@ func bring(from, dir, name string, over bool) (string, error) {
 			break
 		}
 		if sameFile(from, to) {
+			if err := os.WriteFile(went, []byte(to), 0o600); err != nil {
+				return "", err
+			}
 			_ = os.Remove(from)
 			return to, nil
 		}
 		to = fmt.Sprintf("%s (%d)%s", stem, i, ext)
+	}
+	if err := os.WriteFile(went, []byte(to), 0o600); err != nil {
+		return "", err
 	}
 	if os.Rename(from, to) == nil {
 		return to, nil

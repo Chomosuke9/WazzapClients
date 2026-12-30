@@ -40,7 +40,8 @@ type postFile struct {
 	Path string // this computer's
 	Own  string // the folder with a copy made for it, to delete after
 
-	there string // its path on the other computer, once it's there
+	there string    // its path on the other computer, once it's there
+	at    time.Time // when it came there
 }
 
 func (p *posts) file() string { return filepath.Join(p.b.dir, "posts.json") }
@@ -191,17 +192,22 @@ func (p *posts) run() {
 // errAgain is of files that can go later.
 var errAgain = errors.New("the other computer is away")
 
-// bring copies the files that aren't there yet.
+// keptThere is how long a file on the other computer is counted on, which
+// deletes it after a day (remote's filesKept).
+const keptThere = 20 * time.Hour
+
+// bring copies the files that aren't there yet, or not any more: another one
+// may have waited for the connection for a day.
 func (x *post) bring(b *Backend) error {
 	for i := range x.Files {
 		f := &x.Files[i]
-		if f.there != "" {
+		if f.there != "" && time.Since(f.at) < keptThere {
 			continue
 		}
 		there, err := b.media.put(b.ctx, f.Path, noTransfer)
 		switch {
 		case err == nil:
-			f.there = there
+			f.there, f.at = there, time.Now()
 		case !readable(f.Path):
 			return errors.New(filepath.Base(f.Path) + " can't be read any more.")
 		case passing(err):

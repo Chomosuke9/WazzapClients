@@ -253,7 +253,8 @@ func (u *UI) layoutSettingsHits(gtx C, q string) D {
 // of the settings on their pages.
 func (u *UI) settingsSearchHits(q string) []settingsHit {
 	var cats, rows []settingsHit
-	for k, it := range settingsItems {
+	for k := range settingsItems {
+		it := u.settingsItem(k) // as the list shows it
 		if strings.Contains(strings.ToLower(it.title+" "+it.sub), q) {
 			cats = append(cats, settingsHit{category: k, title: it.title})
 		}

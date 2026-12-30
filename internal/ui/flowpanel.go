@@ -378,18 +378,19 @@ func (u *UI) flowHeader(gtx C, f *flowForm, list, form bool) D {
 			u.saveFlow(f, !f.on)
 		}
 	}
+	var saved *bot.Bot
 	if f.id != "" && u.bots != nil {
-		if b := u.bots.Find(f.id); b == nil {
+		if saved = u.bots.Find(f.id); saved == nil {
 			delete(u.flows.saved, f.key)
 			f.id, f.key, f.on, f.dirty = "", "", false, true // deleted meanwhile
 			u.flows.form = f
 		} else {
-			f.on = b.On
+			f.on = saved.On
 		}
 	}
 	status, scol := "Not saved", p.AdminBadge
-	if f.id != "" && !f.changed() && u.bots != nil {
-		status, scol = u.botStatus(u.bots.Find(f.id))
+	if saved != nil && !f.changed() {
+		status, scol = u.botStatus(saved)
 	}
 	wide := gtx.Constraints.Max.X >= gtx.Dp(980)
 	if u.btn("flow:new").Clicked(gtx) && len(f.blocks) > 0 {

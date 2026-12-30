@@ -1,6 +1,7 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/jsontext"
 	"errors"
@@ -101,16 +102,7 @@ func (x *media) open(b *Backend) {
 			_ = os.RemoveAll(own)
 		}
 	}
-	b.goWork(func() { // it may run for weeks
-		for {
-			sweep(filepath.Join(b.dir, "media"), mediaBytes)
-			select {
-			case <-time.After(time.Hour):
-			case <-b.ctx.Done():
-				return
-			}
-		}
-	})
+	b.sweeping("media", mediaBytes)
 }
 
 func (x *media) file() string { return filepath.Join(x.b.dir, "uploads.json") }
@@ -192,6 +184,7 @@ func (x *media) arrived(e model.MediaEvent) bool {
 	k := e.ChatID + "/" + e.MsgID
 	x.mu.Lock()
 	defer x.mu.Unlock()
+	waited := len(x.waits[k]) > 0
 	for _, w := range x.waits[k] {
 		w <- !e.Failed
 	}
@@ -199,7 +192,9 @@ func (x *media) arrived(e model.MediaEvent) bool {
 	busy := x.fetches[k] != nil || x.fetches[k+soundKey] != nil
 	if !e.Failed {
 		_ = os.Remove(x.picturePath(e.ChatID, e.MsgID)) // it may be another now (HD)
-		if !busy {
+		if !busy || !waited {
+			// Another file than the one here, or on its way here: that's
+			// got once this one is.
 			x.renew[k] = true
 		}
 	}
@@ -423,10 +418,20 @@ func (x *media) getSome(ctx context.Context, g *getting) error {
 		return err
 	}
 	defer res.Body.Close()
+	stop := x.idle(ctx, res.Body)
+	defer stop()
+	body := io.Reader(res.Body)
 	if res.StatusCode != http.StatusPartialContent {
 		if st, err := os.Stat(g.path); err == nil && st.Size() == res.ContentLength {
-			g.same = true
-			return nil
+			head, err := io.ReadAll(io.LimitReader(body, headBytes))
+			if err != nil {
+				return err
+			}
+			if startsWith(g.path, head) {
+				g.same = true
+				return nil
+			}
+			body = io.MultiReader(bytes.NewReader(head), body)
 		}
 		// All of it: it's the first time, or another file by now.
 		if _, err := g.f.Seek(0, io.SeekStart); err != nil {
@@ -438,11 +443,25 @@ func (x *media) getSome(ctx context.Context, g *getting) error {
 		g.got, g.version = 0, res.Header.Get("Last-Modified")
 	}
 	g.t.Done, g.t.Total = g.got, max(res.ContentLength+g.got, 0)
-	stop := x.idle(ctx, res.Body)
-	defer stop()
-	n, err := io.Copy(local{g.f}, &counted{r: res.Body, t: g.t, tell: x.b.transfer, from: g.got})
+	n, err := io.Copy(local{g.f}, &counted{r: body, t: g.t, tell: x.b.transfer, from: g.got})
 	g.got += n
 	return err
+}
+
+// headBytes is how much of a file as long as the one here tells whether it's
+// the same: another encoding of a video differs from its first index on.
+const headBytes = 256 << 10
+
+// startsWith reports whether a file begins with head.
+func startsWith(path string, head []byte) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	b := make([]byte, len(head))
+	_, err = io.ReadFull(f, b)
+	return err == nil && bytes.Equal(b, head)
 }
 
 // badFile is an error of this computer's disk: trying again doesn't help.
@@ -720,6 +739,7 @@ func (x *media) run() {
 				a := u.File
 				a.Path = there
 				b.doing("SendFile", u.Msg, u.Msg.ChatID, a, u.Draft)
+				b.queue.save() // before it's off this list
 			}
 			x.ups = slices.DeleteFunc(x.ups, func(y *upload) bool { return y == u })
 			x.save()

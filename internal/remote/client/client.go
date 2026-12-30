@@ -210,6 +210,16 @@ func (b *Backend) Reconnect(c Config) {
 	b.wakeRun()
 }
 
+// Moved is Reconnect, unless c is where the account is already.
+func (b *Backend) Moved(c Config) {
+	if c.ID == "" {
+		c.ID = b.config().ID
+	}
+	if c != b.config() {
+		b.Reconnect(c)
+	}
+}
+
 // send sends a request and returns its answer, if it's a good one.
 func (b *Backend) send(ctx context.Context, method, path string, q url.Values, body io.Reader, size int64) (*http.Response, error) {
 	r, err := b.request(ctx, method, path, q, body)
@@ -671,6 +681,35 @@ func (b *Backend) hello(h *wire.Hello) {
 	}
 }
 
+// whose learns which account this is, once it's linked there: a stream says
+// so only as it begins, and by the next one another could be in its place.
+func (b *Backend) whose() {
+	for b.ctx.Err() == nil && b.config().ID == "" {
+		ctx, cancel := b.living(20 * time.Second)
+		var a model.Account
+		err := b.now(ctx, "Account", nil, &a)
+		cancel()
+		if err == nil && a.ID != "" {
+			b.mu.Lock()
+			if b.cfg.ID == "" {
+				b.cfg.ID = a.ID // as wire.Hello has it
+			}
+			b.mu.Unlock()
+			return
+		}
+		b.mu.Lock()
+		over := !b.up || !b.conn.State.LoggedIn()
+		b.mu.Unlock()
+		if over {
+			return // the next stream says it, or it isn't linked any more
+		}
+		select {
+		case <-time.After(retryMin):
+		case <-b.ctx.Done():
+		}
+	}
+}
+
 // living is a context that ends with the stream open now, or after d.
 func (b *Backend) living(d time.Duration) (context.Context, context.CancelFunc) {
 	b.mu.Lock()
@@ -722,6 +761,9 @@ func (b *Backend) reload() {
 func (b *Backend) line(l wire.Line) {
 	switch {
 	case l.Pref != nil:
+		if b.queue.setting(l.Pref.Key) {
+			return // of before it changed here
+		}
 		b.sharedPrefs(map[string]string{l.Pref.Key: l.Pref.Value})
 		return
 	case l.Chats:
@@ -742,6 +784,9 @@ func (b *Backend) line(l wire.Line) {
 			b.cache.stale([]string{"Info"})
 		}
 		b.setConn(e)
+		if e.State.LoggedIn() && b.config().ID == "" {
+			b.goWork(b.whose)
+		}
 		return
 	case model.MessageEvent:
 		if e.Msg == nil {

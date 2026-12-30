@@ -91,7 +91,7 @@ func (h *host) useElsewhere(r accounts.Remote, a wire.Account) {
 	}
 	for i := range l.Accounts {
 		x := &l.Accounts[i]
-		if x.Remote == nil || x.Remote.Dir != r.Dir || x.Remote.Computer != r.Computer || x.ID != a.ID {
+		if x.Remote == nil || h.forget[x.Dir] || x.Remote.Dir != r.Dir || x.Remote.Computer != r.Computer || x.ID != a.ID {
 			continue
 		}
 		x.Remote = &r
@@ -112,7 +112,7 @@ func (h *host) useElsewhere(r accounts.Remote, a wire.Account) {
 		h.switchAccount(x.Dir)
 		return
 	}
-	dir, err := l.Add()
+	dir, err := l.AddApart()
 	if err != nil {
 		h.toast("Couldn't add the account: " + err.Error())
 		return
@@ -123,9 +123,34 @@ func (h *host) useElsewhere(r accounts.Remote, a wire.Account) {
 	h.switchAccount(dir)
 }
 
+// freshen gives b, the backend of the account with dir that just opened,
+// the address and token it has now: they may have changed since it began to
+// open.
+func (h *host) freshen(dir string, b model.Backend) {
+	if a, c := h.o.Accounts.Find(dir), clientOf(b); a != nil && a.Remote != nil && c != nil {
+		c.Moved(clientConfig(*a.Remote, a.ID))
+	}
+}
+
 // forgetElsewhere takes an account of another computer, not the open one,
-// off the list.
+// off the list. While its backend is opening it only leaves the switcher:
+// the rest waits until it has opened, since its directory may go to another
+// account once it's off the list.
 func (h *host) forgetElsewhere(dir string) {
+	bg := h.bg[dir]
+	if s := h.switching; s != nil && s.dir == dir || bg != nil && bg.opening {
+		if h.forget == nil {
+			h.forget = map[string]bool{}
+		}
+		h.forget[dir] = true
+		h.refreshAccounts()
+		return
+	}
+	h.forgetNow(dir)
+}
+
+func (h *host) forgetNow(dir string) {
+	delete(h.forget, dir)
 	label := h.accountLabel(dir)
 	h.stopBg(dir)
 	h.awaitClosed(dir) // its directory goes next
