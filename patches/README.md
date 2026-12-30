@@ -150,6 +150,11 @@ What `gio.patch` does (marked `WazzapClients patch`):
   distance at a buffer scale of 2); the fling isn't rounded to whole
   pixels (`TickFloat`), and its events carry their own time, not the last
   scroll's.
+- `app/os_windows.go`, `app/os_wayland.go`: a size given along with
+  Maximized is the one the window goes back to (upstream ignored it), so a
+  window that opens maximized keeps the size it had before. On Windows a
+  new size also keeps the whole window on its monitor: Windows places a new
+  window before it knows its size, and a big one hung off the edge.
 - `app/os_wayland.go`: fractional scaling. Where the compositor has
   `wp_fractional_scale_v1` and `wp_viewporter` (niri, KDE, Hyprland,
   GNOME), a window draws at the scale it prefers (`preferred_scale`, in

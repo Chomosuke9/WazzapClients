@@ -65,6 +65,7 @@ func (u *UI) galleryTableRow(gtx C, g *galleryState, m *model.Message) D {
 	h := gtx.Dp(72)
 	padX := gtx.Dp(30)
 	x1, x2, x3 := int(float32(w)*galleryCols[0]), int(float32(w)*galleryCols[1]), int(float32(w)*galleryCols[2])
+	x3 = min(x3, w-gtx.Dp(80)) // room for both buttons in a narrow panel
 	gap := gtx.Dp(16)
 	rg := gtx
 	rg.Constraints = layout.Exact(image.Pt(w, h))

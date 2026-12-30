@@ -398,6 +398,11 @@ Gotchas already found in the pinned version (v0.10.x):
   as `desktop.SetWindowIcon` does. `Window.Perform` and `Window.Option` wait for the
   window thread too: outside a frame (a tray or notification request), call them on
   a goroutine of their own, as `host.show` raises the window.
+- The window's size and whether it's maximized are the app preference `window`
+  (`internal/ui/windowsize.go`), read as the host starts and written when the
+  window loses focus or closes, not while it's dragged. Gio says a minimized
+  window on Windows is Windowed at the size it had, maximized or not: ask
+  `desktop.Minimized`.
 - WinRT interfaces are called through vtables (`internal/notify`). Don't trust
   remembered IIDs: one wrong digit is E_NOINTERFACE. Windows PowerShell 5.1 reads the
   real ones and the method order from the system metadata, e.g.
