@@ -13,6 +13,7 @@ import (
 	"gioui.org/op/clip"
 	"gioui.org/op/paint"
 	"gioui.org/text"
+	"gioui.org/unit"
 	"gioui.org/widget"
 
 	"github.com/chomosuke9/wazzapclients/internal/model"
@@ -300,14 +301,22 @@ func (u *UI) layoutGallery(gtx C) {
 	)
 }
 
+// The header's tabs: as wide as galleryTabW, narrower where the title and
+// the buttons leave less, and in a row of their own below galleryTabMinW.
+const (
+	galleryTabW    unit.Dp = 136
+	galleryTabMinW unit.Dp = 64
+)
+
 // galleryHeader is the title, the tabs (or the search field) and the
 // buttons, or the selection's actions in select mode.
 func (u *UI) galleryHeader(gtx C) D {
 	g := &u.gallery
 	p := u.pal
 	gtx.Constraints.Min.X = gtx.Constraints.Max.X
-	h := gtx.Dp(72)
+	h := gtx.Dp(72) // the title's row
 	w := gtx.Constraints.Max.X
+	titleW := min(gtx.Dp(260), w/4)
 	title, sub := "Media", ""
 	for _, t := range galleryTabs {
 		if t.kind == g.tab {
@@ -327,8 +336,21 @@ func (u *UI) galleryHeader(gtx C) D {
 			title = itoa(n) + " selected"
 		}
 	}
+	// The tabs get a row of their own where they don't fit beside the title
+	// at its widest and the most buttons there are (five, for a selection), so
+	// that picking something doesn't move them.
+	n := len(galleryTabs)
+	stacked := !starred || g.searching
+	if stacked {
+		most := w - gtx.Dp(20) - 5*gtx.Dp(52) - gtx.Dp(16)
+		stacked = most-gtx.Dp(30)-titleW-gtx.Dp(16) < n*gtx.Dp(galleryTabMinW)
+	}
+	if stacked {
+		// Nothing but the buttons is beside the title then.
+		titleW = max(0, w-gtx.Dp(30)-gtx.Dp(20)-5*gtx.Dp(52))
+	}
 	tl := record(gtx, func(gtx C) D {
-		gtx.Constraints.Max.X = min(gtx.Dp(260), w/4)
+		gtx.Constraints.Max.X = titleW
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 			layout.Rigid(u.label(17, title, p.Text, labelOpts{weight: font.SemiBold, maxLines: 1}).Layout),
 			layout.Rigid(layout.Spacer{Height: 2}.Layout),
@@ -365,13 +387,22 @@ func (u *UI) galleryHeader(gtx C) D {
 		x -= gtx.Dp(8)
 	}
 
-	// The tabs (or the search field) in the middle.
-	tw := gtx.Dp(136)
-	left := (w - tw*len(galleryTabs)) / 2
-	left = max(left, gtx.Dp(30)+tl.size.X+gtx.Dp(16))
+	// The tabs (or the search field) in the middle, or in the row below:
+	// between from and to across, and top and bottom down.
+	from, to := gtx.Dp(30)+tl.size.X+gtx.Dp(16), x-gtx.Dp(8)
+	top, bottom := 0, h
+	if stacked {
+		from, to = gtx.Dp(12), w-gtx.Dp(12)
+		top, bottom = h-gtx.Dp(8), h+gtx.Dp(44)
+	}
+	tw := max(0, min(gtx.Dp(galleryTabW), (to-from)/n))
+	left := max(from, min((w-tw*n)/2, to-tw*n))
 	if g.searching {
-		sw := min(gtx.Dp(420), x-left-gtx.Dp(16))
-		t := op.Offset(image.Pt(left, (h-gtx.Dp(40))/2)).Push(gtx.Ops)
+		if stacked {
+			left = from
+		}
+		sw := min(gtx.Dp(420), to-left)
+		t := op.Offset(image.Pt(left, (top+bottom-gtx.Dp(40))/2)).Push(gtx.Ops)
 		sg := gtx
 		sg.Constraints = layout.Exact(image.Pt(max(0, sw), gtx.Dp(40)))
 		u.searchField(sg, &g.query, "Search")
@@ -389,9 +420,9 @@ func (u *UI) galleryHeader(gtx C) D {
 				col = p.Text
 			}
 			func() {
-				defer op.Offset(image.Pt(left+i*tw, 0)).Push(gtx.Ops).Pop()
+				defer op.Offset(image.Pt(left+i*tw, top)).Push(gtx.Ops).Pop()
 				tg := gtx
-				tg.Constraints = layout.Exact(image.Pt(tw, h))
+				tg.Constraints = layout.Exact(image.Pt(tw, bottom-top))
 				clickable(tg, c, func(gtx C) D {
 					if a := u.hover(gtx, c); a > 0 {
 						fillRect(gtx, image.Rectangle{Max: gtx.Constraints.Max}, faded(p.Hover, a*0.6))
@@ -401,10 +432,10 @@ func (u *UI) galleryHeader(gtx C) D {
 			}()
 		}
 		ux := g.tabX.step(gtx, float32(left+cur*tw), durSwitch)
-		fillRect(gtx, image.Rect(int(ux), h-gtx.Dp(3), int(ux)+tw, h), p.Green)
+		fillRect(gtx, image.Rect(int(ux), bottom-gtx.Dp(3), int(ux)+tw, bottom), p.Green)
 	}
-	fillRect(gtx, image.Rect(0, h-1, w, h), p.Divider)
-	return D{Size: image.Pt(w, h)}
+	fillRect(gtx, image.Rect(0, bottom-1, w, bottom), p.Divider)
+	return D{Size: image.Pt(w, bottom)}
 }
 
 // galleryLine is a line of the panel's list: a heading, or the messages
@@ -530,7 +561,7 @@ func (u *UI) galleryBody(gtx C) D {
 	}
 	cols := 1
 	if g.tab == model.GalleryMedia {
-		cols = max(2, (sz.X+gtx.Dp(95))/gtx.Dp(190)) // tiles of about 190dp, as WhatsApp's
+		cols = galleryColumns(gtx, sz.X)
 	}
 	lines := g.galleryLines(cols, u.now())
 	gtx.Constraints.Min = sz
@@ -542,6 +573,13 @@ func (u *UI) galleryBody(gtx C) D {
 		)
 	}
 	return u.galleryLinesList(gtx, g, lines, cols)
+}
+
+// galleryColumns is how many tiles go in a row w wide: tiles of about 190dp,
+// as WhatsApp's, but five in a narrow panel too, as on WhatsApp Web (150dp
+// each in one of 760dp), as long as they're no smaller than 120dp.
+func galleryColumns(gtx C, w int) int {
+	return max(2, (w+gtx.Dp(95))/gtx.Dp(190), min(5, w/gtx.Dp(120)))
 }
 
 // galleryLinesList is the panel's scrolling lines: headings, tiles and
