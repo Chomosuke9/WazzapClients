@@ -147,7 +147,7 @@ laid out as in the official app. What isn't is under [Known limitations](#known-
     <td width="50%"><img src="docs/screenshots/group-info.png" alt="Group info panel"></td>
   </tr>
   <tr>
-    <td><b>Link with a QR code</b>, as with WhatsApp Web, and choose how much history to copy from your phone.</td>
+    <td><b>Link with a QR code</b> or your phone number, as with WhatsApp Web, and choose how much history to copy from your phone.</td>
     <td><b>Groups and communities</b>, with an info panel for members, settings, pinned messages and shared media.</td>
   </tr>
   <tr>
@@ -260,7 +260,7 @@ git clone https://github.com/chomosuke9/wazzapclients
 cd wazzapclients
 sh patches/apply.sh            # once after cloning: builds the patched go-text, Gio and hypermeow
 go build ./...
-go run ./cmd/wazzap            # run the app and link it with a QR code
+go run ./cmd/wazzap            # run the app and link it with a QR code or phone number
 ```
 
 | Flag | Effect |

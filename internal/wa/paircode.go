@@ -14,7 +14,7 @@ import (
 // Linking with a phone number: instead of scanning the QR code, the phone
 // takes an 8-character code (WhatsApp > Linked devices > Link a device >
 // Link with phone number instead). WhatsApp wants the request on a client
-// that is linking already, after its first QR code (pair).
+// that is linking already, after its first QR code (pair, pairAttempt.wait).
 
 // pairAttempt is a running pair: its client, and ready, closed once the
 // first QR code came.
@@ -27,13 +27,48 @@ type pairAttempt struct {
 // ErrLinked is PairPhone's error once this device is linked.
 var ErrLinked = errors.New("this device is linked already")
 
-// attempt keeps cli as the running pair's client.
-func (b *Backend) attempt(cli *whatsmeow.Client) *pairAttempt {
-	at := &pairAttempt{cli: cli, ready: make(chan struct{})}
-	b.pairMu.Lock()
-	b.pairing = at
-	b.pairMu.Unlock()
-	return at
+var errNewerCode = errors.New("another code was asked for")
+
+// noQRWait is how long a connection counts as ready without a QR code. A
+// server may link by code alone and send none; WhatsApp's come within a
+// second, and all they say here is that the connection is up.
+var noQRWait = 3 * time.Second
+
+// wait returns once at takes a request for a code: after its first QR
+// code, or noQRWait of being connected without one.
+func (at *pairAttempt) wait(ctx context.Context, connected func() bool) error {
+	const tick = 250 * time.Millisecond
+	t := time.NewTicker(tick)
+	defer t.Stop()
+	for up := time.Duration(0); up < noQRWait; {
+		select {
+		case <-ctx.Done():
+			return codeError(ctx.Err())
+		case <-at.ready:
+			return nil
+		case <-t.C:
+		}
+		if up += tick; !connected() {
+			up = 0
+		}
+	}
+	return nil
+}
+
+// codeError says in words why there's no code.
+func codeError(err error) error {
+	switch {
+	case errors.Is(err, whatsmeow.ErrIQRateOverLimit):
+		return errors.New("too many tries: wait a while, then try again")
+	case errors.Is(err, whatsmeow.ErrIQBadRequest), errors.Is(err, whatsmeow.ErrPhoneNumberTooShort),
+		errors.Is(err, whatsmeow.ErrPhoneNumberIsNotInternational):
+		return errors.New("WhatsApp doesn't take that number: check it and its country code")
+	case errors.Is(err, context.Canceled):
+		return errNewerCode
+	case errors.Is(err, context.DeadlineExceeded):
+		return errors.New("WhatsApp didn't answer in time")
+	}
+	return err
 }
 
 // endAttempt forgets at once its pair loop ended, unless a newer one took
@@ -54,12 +89,24 @@ const pairWait = 30 * time.Second
 // and returns it, "ABCD-EFGH". The phone gets a notification to enter it.
 // When the QR codes ran out it starts linking again first. It blocks on
 // the network: call it from a goroutine of its own, not the UI's.
+//
+// A new call ends the one before: the client knows only the last code it
+// got, so an older request answered later would make the newer code, on
+// screen by then, worthless.
 func (b *Backend) PairPhone(phone string) (string, error) {
 	if b.client().Store.ID != nil {
 		return "", ErrLinked
 	}
 	ctx, cancel := context.WithTimeout(b.ctx, pairWait)
 	defer cancel()
+	b.codeMu.Lock()
+	if b.codeCancel != nil {
+		b.codeCancel()
+	}
+	b.codeCancel = cancel
+	b.codeMu.Unlock()
+	b.codeOne.Lock()
+	defer b.codeOne.Unlock()
 	started := false
 	for {
 		b.pairMu.Lock()
@@ -76,19 +123,20 @@ func (b *Backend) PairPhone(phone string) (string, error) {
 			}
 			select {
 			case <-ctx.Done():
+				if errors.Is(ctx.Err(), context.Canceled) {
+					return "", errNewerCode
+				}
 				return "", errors.New("linking didn't start in time")
 			case <-time.After(200 * time.Millisecond):
 			}
 			continue
 		}
-		select {
-		case <-ctx.Done():
-			return "", errors.New("WhatsApp didn't answer in time")
-		case <-at.ready:
+		if err := at.wait(ctx, at.cli.IsConnected); err != nil {
+			return "", err
 		}
 		code, err := at.cli.PairPhone(ctx, phone, true, whatsmeow.PairClientChrome, pairDisplayName())
 		if err != nil {
-			return "", err
+			return "", codeError(err)
 		}
 		return code, nil
 	}

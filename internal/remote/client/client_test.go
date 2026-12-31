@@ -39,6 +39,7 @@ type there struct {
 	used, front bool
 	sent        []string
 	dir         string // the server's, or a new one
+	files       string // where the running one keeps what clients put there
 }
 
 // accountGone has the account not run for now, while it's set and says so.
@@ -81,8 +82,10 @@ func (h *there) poke() {
 }
 
 func (h *there) serve() {
+	dir := cmp.Or(h.dir, h.t.TempDir())
+	h.files = filepath.Join(dir, "remote-files")
 	s := remote.Start(remote.Options{Port: h.port, Hosts: []string{"localhost"}, Token: token, Version: "test",
-		Do: h.call, Host: h, Control: control{h}, Dir: cmp.Or(h.dir, h.t.TempDir())})
+		Do: h.call, Host: h, Control: control{h}, Dir: dir})
 	h.in(func() { h.s = s })
 	for range 100 {
 		if len(h.s.Status().Addrs) > 0 {

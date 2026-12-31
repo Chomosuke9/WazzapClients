@@ -31,6 +31,7 @@ var historyChoices = []struct{ val, name string }{
 }
 
 func (u *UI) updateLogin(gtx C) {
+	u.updateLoginPhone(gtx)
 	if u.login.retry.Clicked(gtx) {
 		u.backend.Retry()
 	}
@@ -72,7 +73,7 @@ func (u *UI) recentHistory() string {
 }
 
 // setHistory changes how much chat history linking asks for. The phone
-// gets it with the QR code, so a code on screen is replaced.
+// gets it as linking begins, so a code on screen is replaced.
 func (u *UI) setHistory(v string) {
 	old := u.historyPref()
 	if v == old {
@@ -84,6 +85,7 @@ func (u *UI) setHistory(v string) {
 	u.login.history = v
 	u.backend.SetPref(model.PrefHistorySync, v)
 	if u.conn.State == model.StateQR || u.conn.State == model.StateStarting {
+		u.login.phone.drop() // its code was the old attempt's
 		u.backend.Retry()
 	}
 }
@@ -212,7 +214,11 @@ func (u *UI) layoutLoginCard(gtx C) D {
 					layout.Rigid(u.label(28, title, p.Text, labelOpts{weight: font.Light, maxLines: 1}).Layout),
 					layout.Rigid(layout.Spacer{Height: 32}.Layout),
 				}
-				for i, s := range loginSteps {
+				steps := loginSteps
+				if u.login.phone.on {
+					steps = loginPhoneSteps
+				}
+				for i, s := range steps {
 					i, s := i, s
 					children = append(children,
 						layout.Rigid(func(gtx C) D { return u.loginStep(gtx, i+1, s) }),
@@ -233,13 +239,13 @@ func (u *UI) layoutLoginCard(gtx C) D {
 			layout.Rigid(layout.Spacer{Width: 48}.Layout),
 			layout.Rigid(func(gtx C) D {
 				if at == "" {
-					return u.layoutQR(gtx)
+					return u.layoutLoginWay(gtx)
 				}
 				if u.btn("elsewhere:out").Clicked(gtx) {
 					u.confirmLogout()
 				}
 				return layout.Flex{Axis: layout.Vertical, Alignment: layout.Middle}.Layout(gtx,
-					layout.Rigid(u.layoutQR),
+					layout.Rigid(u.layoutLoginWay),
 					layout.Rigid(layout.Spacer{Height: 16}.Layout),
 					layout.Rigid(func(gtx C) D {
 						return u.dialogButton(gtx, "elsewhere:out", dialogButton{label: "Disconnect"})

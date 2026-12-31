@@ -57,6 +57,7 @@ type Backend struct {
 	prefs     map[string]string
 	container *sqlstore.Container
 
+	server *server // server.json's; nil is WhatsApp (server.go)
 	cliMu  sync.Mutex
 	cli    *whatsmeow.Client
 	calls  calls // the calls ringing (calls.go)
@@ -65,6 +66,9 @@ type Backend struct {
 	pairMu     sync.Mutex
 	pairCancel context.CancelFunc // stops the running pair's QR loop
 	pairing    *pairAttempt       // the running pair, for PairPhone (paircode.go)
+	codeMu     sync.Mutex
+	codeCancel context.CancelFunc // stops the last PairPhone
+	codeOne    sync.Mutex         // held by the PairPhone that asks
 
 	mu     sync.Mutex
 	events []model.Event
@@ -192,6 +196,10 @@ func Open(dataDir string, debug bool) (*Backend, error) {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return nil, err
 	}
+	srv, err := loadServer(dataDir)
+	if err != nil {
+		return nil, err
+	}
 	logPath := filepath.Join(dataDir, "wazzap.log")
 	if st, err := os.Stat(logPath); err == nil && st.Size() > 4<<20 {
 		_ = os.Truncate(logPath, 0)
@@ -202,6 +210,7 @@ func Open(dataDir string, debug bool) (*Backend, error) {
 	}
 	b := &Backend{
 		dataDir:     dataDir,
+		server:      srv,
 		log:         newLogger(logf, debug),
 		logf:        logf,
 		avatars:     newFetcher(),
@@ -246,6 +255,11 @@ func Open(dataDir string, debug bool) (*Backend, error) {
 	if err != nil {
 		b.db.Close()
 		return nil, fmt.Errorf("open session: %w", err)
+	}
+	if err := b.sameServer(device); err != nil {
+		b.db.Close()
+		b.logf.Close()
+		return nil, err
 	}
 	b.useDevice(device)
 	return b, nil
@@ -333,7 +347,7 @@ func (b *Backend) goWork(f func()) {
 
 func (b *Backend) useDevice(device *store.Device) {
 	cli := whatsmeow.NewClient(device, b.log.Sub("Client"))
-	cli.SetMediaHTTPClient(mediaClient()) // tells how far files have got (transfer.go)
+	b.server.use(cli)
 	cli.EnableAutoReconnect = true
 	// A first connect that fails (started at login before the network is
 	// up) retries like a lost connection, instead of staying offline.
@@ -418,11 +432,10 @@ func (b *Backend) connect() {
 // pair shows QR codes until the phone links this device, the codes run out,
 // or a newer pair (Retry) takes over.
 func (b *Backend) pair() {
-	ctx, cli, ch, ok := b.startPair()
+	ctx, at, ch, ok := b.startPair()
 	if !ok {
 		return
 	}
-	at := b.attempt(cli)
 	defer b.endAttempt(at)
 	for {
 		var item whatsmeow.QRChannelItem
@@ -444,7 +457,7 @@ func (b *Backend) pair() {
 		case whatsmeow.QRChannelTimeout.Event:
 			b.emit(model.ConnEvent{State: model.StateQRExpired})
 		case whatsmeow.QRChannelEventPasskeyRequest:
-			cli.Disconnect()
+			at.cli.Disconnect()
 			b.fail("Your phone asked for passkey verification, which WazzapClients doesn't support yet.")
 		case whatsmeow.QRChannelEventError:
 			b.fail("Linking failed: %v", item.Error)
@@ -458,7 +471,7 @@ func (b *Backend) pair() {
 // linking. Each attempt gets a new client: the history sync choice goes out
 // when the client connects, and a QR channel stopped mid-way leaves its
 // event handler on its client.
-func (b *Backend) startPair() (context.Context, *whatsmeow.Client, <-chan whatsmeow.QRChannelItem, bool) {
+func (b *Backend) startPair() (context.Context, *pairAttempt, <-chan whatsmeow.QRChannelItem, bool) {
 	b.pairMu.Lock()
 	defer b.pairMu.Unlock()
 	if b.client().Store.ID != nil {
@@ -467,8 +480,15 @@ func (b *Backend) startPair() (context.Context, *whatsmeow.Client, <-chan whatsm
 	if b.pairCancel != nil {
 		b.pairCancel()
 	}
+	// PairPhone waits for pairMu, so it never asks on the client that goes.
+	b.pairing = nil
 	ctx, cancel := context.WithCancel(b.ctx)
 	b.pairCancel = cancel
+
+	if err := b.store.setMetaValue(b.ctx, serverKey, b.server.id()); err != nil {
+		b.fail("Couldn't start linking: %v", err)
+		return nil, nil, nil, false
+	}
 
 	b.client().Disconnect()
 	b.useDevice(b.container.NewDevice())
@@ -484,7 +504,8 @@ func (b *Backend) startPair() (context.Context, *whatsmeow.Client, <-chan whatsm
 		b.fail("Couldn't connect to WhatsApp: %v", err)
 		return nil, nil, nil, false
 	}
-	return ctx, cli, ch, true
+	b.pairing = &pairAttempt{cli: cli, ready: make(chan struct{})}
+	return ctx, b.pairing, ch, true
 }
 
 // allHistoryDays is the history limit sent for "full": WhatsApp wants a

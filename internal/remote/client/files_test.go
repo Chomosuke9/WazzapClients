@@ -213,6 +213,13 @@ func TestWhenSent(t *testing.T) {
 	case <-time.After(1500 * time.Millisecond):
 	}
 	close(hold)
+	// The server goes on with a request while it closes: its folder went
+	// while the file was put in it.
+	eventually(t, "sent", 5*time.Second, func() bool { return h.has("rina", m.ID) != nil })
+	eventually(t, "its file deleted there", 3*time.Second, func() bool {
+		ds, _ := filepath.Glob(filepath.Join(h.files, "*"))
+		return len(ds) == 0
+	})
 }
 
 // Canceling a download says nothing.

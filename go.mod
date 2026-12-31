@@ -4,6 +4,7 @@ go 1.27.0
 
 require (
 	gioui.org v0.10.3
+	github.com/coder/websocket v1.8.15
 	github.com/dlclark/regexp2/v2 v2.13.2
 	github.com/dop251/goja v0.0.0-20261122185237-35fdc4b88e39
 	github.com/dop251/goja_nodejs v0.0.0-20261204204235-85041cb04762
@@ -11,6 +12,7 @@ require (
 	github.com/godbus/dbus/v5 v5.2.4
 	github.com/jerbob92/wazero-emscripten-embind v1.5.2
 	github.com/polymorfa/hypermeow v0.0.0-20261121205317-6e3f26d9b53f
+	github.com/polymorfa/libsignal-protocol-go v0.2.3-0.20260806162910-a2adef2e8a11
 	github.com/slavabobik/fasttext v0.1.0
 	github.com/tc-hib/winres v0.3.1
 	github.com/tetratelabs/wazero v1.12.0
@@ -27,7 +29,6 @@ require (
 require (
 	filippo.io/edwards25519 v1.2.0 // indirect
 	gioui.org/shader v1.0.9 // indirect
-	github.com/coder/websocket v1.8.15 // indirect
 	github.com/dop251/base64dec v0.0.0-20231022112746-c6c9f9a96217 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/go-sourcemap/sourcemap v2.1.4+incompatible // indirect
@@ -38,7 +39,6 @@ require (
 	github.com/ncruces/go-strftime v1.1.0 // indirect
 	github.com/nfnt/resize v0.0.0-20180221191011-83c6a9932646 // indirect
 	github.com/petermattis/goid v0.0.0-20261120131106-3f141f74aebc // indirect
-	github.com/polymorfa/libsignal-protocol-go v0.2.3-0.20260806162910-a2adef2e8a11 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/rs/zerolog v1.35.1 // indirect
 	go.mau.fi/util v0.11.1 // indirect
