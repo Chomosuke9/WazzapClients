@@ -4,11 +4,15 @@ name: Benchmark
 # base's build on the same machine: runners differ too much from one another
 # for numbers of different runs to be compared.
 on:
+  # A release, once it's published, against the one before it. Its results
+  # go to the branch "benchmarks", and the website shows them.
+  release:
+    types: [published]
+  # By hand; on a release's tag, as if it had just been published.
   workflow_dispatch:
     inputs:
       base:
-        description: Compare with this branch, tag or commit
-        default: main
+        description: Compare with this branch, tag or commit (main, or the release before)
       rounds:
         description: Rounds
         default: '3'
@@ -39,18 +43,64 @@ jobs:
             run: >-
               xvfb-run -a -s "-screen 0 1200x780x24" bin/crowdbench
               -window -shots shots -rate 5 -live 200 -missed 500
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'benchmark')
+    # "update-patches" is a prerelease (build.yml).
+    if: >-
+      github.event_name == 'release' && !github.event.release.prerelease && startsWith(github.event.release.tag_name, 'v') ||
+      github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'benchmark') ||
+      github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      BASE: ${{ inputs.base || github.event.pull_request.base.sha || 'main' }}
+      BASE: ${{ inputs.base || github.event.pull_request.base.sha }}
       ROUNDS: ${{ inputs.rounds || '3' }}
+    outputs:
+      tag: ${{ steps.versions.outputs.tag }}
+      previous: ${{ steps.versions.outputs.previous }}
+      date: ${{ steps.versions.outputs.date }}
 
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
           fetch-depth: 0
+
+      # What's compared: new, and base, a commit, or "" when there's nothing
+      # to compare with. Releases go by their tags.
+      - name: Choose the versions
+        id: versions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          new=new base=base tag= previous= date=
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            tag=$GITHUB_REF_NAME
+            date=$(gh release view "$tag" --json publishedAt --jq '.publishedAt // ""')
+            new=$tag
+            if [ -z "$BASE" ]; then
+              BASE=$(gh release list --exclude-drafts --exclude-pre-releases --limit 100 --json tagName --jq '.[].tagName' \
+                | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | grep -xB1 -F -- "$tag" | grep -vxF -- "$tag" || true)
+            fi
+            base=$BASE
+          fi
+          if [ -n "$BASE" ] || [ -z "$tag" ]; then
+            BASE=${BASE:-main}
+            commit=$(git rev-parse --verify -q "origin/$BASE^{commit}" || git rev-parse --verify "$BASE^{commit}")
+            # Versions before server.json connect to WhatsApp alone.
+            if git cat-file -e "$commit:internal/wa/server.go"; then
+              previous=$BASE
+            else
+              echo "::notice::$BASE can't connect to a test server: nothing to compare with"
+              commit=
+            fi
+          fi
+          {
+            echo "new=$new"
+            echo "base=$base"
+            echo "commit=${commit-}"
+            echo "tag=$tag"
+            echo "previous=$previous"
+            echo "date=$date"
+          } | tee -a "$GITHUB_OUTPUT"
 
       - uses: actions/setup-go@v7
         with:
@@ -82,18 +132,24 @@ jobs:
         if: steps.image.outputs.cache-hit == 'true'
         run: zstd -dc privwa.tar.zst | docker load
 
-      - name: Build both versions
+      - name: Build the versions
+        env:
+          COMMIT: ${{ steps.versions.outputs.commit }}
         run: |
           sh patches/apply.sh
-          go build -trimpath -o bin/new ./cmd/wazzap
+          go build -trimpath -ldflags '-s -w' -o bin/new ./cmd/wazzap
           go build -o bin/crowdbench ./cmd/crowdbench
-          commit=$(git rev-parse --verify -q "origin/$BASE^{commit}" || git rev-parse --verify "$BASE^{commit}")
-          git worktree add --detach "$RUNNER_TEMP/base" "$commit"
-          cd "$RUNNER_TEMP/base"
-          sh patches/apply.sh
-          go build -trimpath -o "$GITHUB_WORKSPACE/bin/base" ./cmd/wazzap
+          if [ -n "$COMMIT" ]; then
+            git worktree add --detach "$RUNNER_TEMP/base" "$COMMIT"
+            cd "$RUNNER_TEMP/base"
+            sh patches/apply.sh
+            go build -trimpath -ldflags '-s -w' -o "$GITHUB_WORKSPACE/bin/base" ./cmd/wazzap
+          fi
 
       - name: Measure
+        env:
+          NEW: ${{ steps.versions.outputs.new }}
+          OLD: ${{ steps.versions.outputs.base }}
         run: |
           WA_API_PASSWORD=$(openssl rand -hex 16)
           export WA_API_PASSWORD
@@ -101,8 +157,10 @@ jobs:
             -e WA_PUBLIC_HOST=127.0.0.1:17000 -e WA_API_PASSWORD \
             -e SECRET_KEY_BASE="$(openssl rand -hex 48)" privwa-bench
           curl -fsS --retry 30 --retry-all-errors --retry-delay 1 -o /dev/null http://127.0.0.1:17000/api/noise
+          set --
+          if [ -e bin/base ]; then set -- -app "$OLD=bin/base"; fi
           ${{ matrix.run }} -rounds "$ROUNDS" -json benchmark.json -md "$GITHUB_STEP_SUMMARY" \
-            -app base=bin/base -app new=bin/new
+            "$@" -app "$NEW=bin/new"
 
       - name: The server's log
         if: failure()
@@ -117,3 +175,41 @@ jobs:
             shots/
           if-no-files-found: ignore
           retention-days: 90
+
+  # Only when nothing got lost in either job: the website keeps the last
+  # release's numbers otherwise.
+  website:
+    name: Show on the website
+    needs: crowd
+    if: needs.crowd.outputs.tag != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: write
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: benchmark-*
+          path: results
+
+      - name: Keep the results
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.crowd.outputs.tag }}
+          PREVIOUS: ${{ needs.crowd.outputs.previous }}
+          DATE: ${{ needs.crowd.outputs.date }}
+        run: |
+          gh auth setup-git
+          sh cmd/crowdbench/release.sh "$TAG" "$PREVIOUS" "$DATE" results "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+
+      # A push made with this token starts no workflow, but this does.
+      - name: Build the website again
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main

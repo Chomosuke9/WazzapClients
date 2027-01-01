@@ -1054,7 +1054,9 @@ cmd/crowdbench/    what a busy account costs (CPU, memory, catching up, flows' a
                    words, photos, stickers, interactive messages, and commands for its flows (flows/). In the
                    background (-headless) or, with -window, with its window on an X server, where xdotool opens the
                    group and scrolls it. .github/workflows/benchmark.yml runs both against the base's build: by hand,
-                   for a pull request labeled "benchmark" and for benchmark/** branches. Linux only
+                   for a pull request labeled "benchmark", for benchmark/** branches, and for each release as
+                   it's published, against the one before it: release.sh keeps that in the branch "benchmarks", and the
+                   website is built again. Linux only
 cmd/winres/        draws the app icon (icon.App) into the .exe's resources, installer/wazzap.ico
                    and installer/linux/icons; run `go generate ./cmd/wazzap` after changing the
                    icon, and commit them all
@@ -1495,7 +1497,8 @@ internal/accounts/ the WhatsApp accounts linked on this computer (accounts.json)
                    and when it last checked
 website/           the website (https://chomosuke9.github.io/WazzapClients/), a Go module of its own: `cd website &&
                    go run .` builds it into website/public (gitignored) from page.html, the docs and the README, and
-                   .github/workflows/pages.yml puts it on GitHub Pages on a push to main. website/PRODUCT.md says what
+                   .github/workflows/pages.yml puts it on GitHub Pages on a push to main, with the latest releases' numbers
+                   from the branch "benchmarks" in website/releases (gitignored; without them the page leaves that part out). website/PRODUCT.md says what
                    it's for and what its numbers come from; flow.js follows internal/bot's rules, so change both
 patches/           go-text, Gio and hypermeow patches and apply.sh, which builds third_party/
                    (gitignored)

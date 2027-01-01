@@ -170,7 +170,7 @@ func run(ctx context.Context) (lost int, err error) {
 		}
 	}
 	if *jsonOut != "" {
-		b, err := json.MarshalIndent(all, "", "\t")
+		b, err := json.MarshalIndent(summary(all), "", "\t")
 		if err != nil {
 			return 0, err
 		}
@@ -180,6 +180,11 @@ func run(ctx context.Context) (lost int, err error) {
 	}
 	text := report(all)
 	fmt.Print(text)
+	if os.Getenv("GITHUB_ACTIONS") != "" {
+		for _, w := range heavier(all) {
+			fmt.Printf("::warning title=Heavier::%s\n", w)
+		}
+	}
 	if *mdOut != "" {
 		f, err := os.OpenFile(*mdOut, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 		if err != nil {
@@ -362,6 +367,77 @@ var rows = []struct{ key, name, format string }{
 	{"silent", "Flows that didn't answer", "%.0f"},
 }
 
+// results is what -json writes: how it was measured, each executable's
+// medians by the keys of rows, and every round.
+type results struct {
+	Window  bool                          `json:"window"`
+	People  int                           `json:"people"`
+	Talkers int                           `json:"talkers"`
+	Rate    float64                       `json:"rate"`
+	Live    int                           `json:"live"`
+	Missed  int                           `json:"missed"`
+	Apps    []string                      `json:"apps"`
+	Medians map[string]map[string]float64 `json:"medians"`
+	Rounds  []result                      `json:"rounds"`
+}
+
+func summary(all []result) results {
+	s := results{Window: *windowed, People: *people, Talkers: *talkers, Rate: *rate, Live: *liveCount, Missed: *missed,
+		Medians: map[string]map[string]float64{}, Rounds: all}
+	for _, e := range executable {
+		s.Apps = append(s.Apps, e.name)
+		m := map[string]float64{}
+		for _, row := range rows {
+			if v := values(all, e.name, row.key); len(v) > 0 {
+				m[row.key] = median(v)
+			}
+		}
+		s.Medians[e.name] = m
+	}
+	return s
+}
+
+// values are one app's for a row, from the lowest, none if it wasn't
+// measured.
+func values(all []result, app, key string) []float64 {
+	var v []float64
+	for _, r := range all {
+		if r.App != app {
+			continue
+		}
+		switch x, ok := r.Values[key]; {
+		case key == "lost":
+			v = append(v, float64(r.Lost))
+		case key == "silent":
+			v = append(v, float64(r.Silent))
+		case ok:
+			v = append(v, x)
+		}
+	}
+	slices.Sort(v)
+	return v
+}
+
+// heavier says what the second of two executables takes clearly more of:
+// over 10% at the median, and in its best round more than in the first's
+// worst, which chance alone hardly does.
+func heavier(all []result) []string {
+	if len(executable) != 2 {
+		return nil
+	}
+	var out []string
+	for _, row := range rows {
+		was, now := values(all, executable[0].name, row.key), values(all, executable[1].name, row.key)
+		if len(was) < 2 || len(now) < 2 || row.key == "idle_cpu" { // next to nothing, and one tick more is a lot
+			continue
+		}
+		if a, b := median(was), median(now); b > 1.1*a && now[0] > was[len(was)-1] {
+			out = append(out, fmt.Sprintf("%s: "+row.format+" in %s, "+row.format+" in %s", row.name, a, executable[0].name, b, executable[1].name))
+		}
+	}
+	return out
+}
+
 // report is a Markdown table of medians; with two executables it compares
 // the second with the first.
 func report(all []result) string {
@@ -387,25 +463,13 @@ func report(all []result) string {
 	}
 	b.WriteByte('\n')
 	for _, row := range rows {
-		if _, ok := all[0].Values[row.key]; !ok && row.key != "lost" && row.key != "silent" {
+		if len(values(all, executable[0].name, row.key)) == 0 {
 			continue
 		}
 		fmt.Fprintf(&b, "| %s |", row.name)
 		var med []float64
 		for _, e := range executable {
-			var v []float64
-			for i := range all {
-				switch r := &all[i]; {
-				case r.App != e.name:
-				case row.key == "lost":
-					v = append(v, float64(r.Lost))
-				case row.key == "silent":
-					v = append(v, float64(r.Silent))
-				default:
-					v = append(v, r.Values[row.key])
-				}
-			}
-			slices.Sort(v)
+			v := values(all, e.name, row.key)
 			m := median(v)
 			med = append(med, m)
 			fmt.Fprintf(&b, " "+row.format, m)

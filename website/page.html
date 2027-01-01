@@ -74,7 +74,33 @@
 {{template "chart" .Three}}
     <p class="fine">The climb near the end with the window open is from using the app. The accounts share one process, so there is no telling them apart. WhatsApp Web had one account, so it can't be compared with these.</p>
   </div>
-  <details>
+{{with $.Release}}  <div class="more busy">
+    <h3>In a busy group, without a window</h3>
+    <p>Each release is put on a test server, where {{.Talkers}} made-up people write to it in private and in a group of {{.People}}, and one of them uses its flows. {{.Tag}}, of {{.Date}}, took:</p>
+    <div class="facts">
+      <p><b>{{.Idle}} MB</b> of memory once it was quiet again.</p>
+      <p><b>{{.Peak}} MB</b> at most, while it caught up.</p>
+      <p><b>{{.CatchUp}} s</b> or so to start and take in {{.Missed}} messages it had missed.</p>
+      <p><b>{{.Flow}} ms</b> or so for a flow to answer.</p>
+    </div>
+{{if .Changes}}    <p>Next to {{.Previous}} on the same machine:</p>
+    <ul>{{range .Changes}}
+      <li>{{.}}</li>{{end}}
+    </ul>
+{{else if .Previous}}    <p>That's about the same as {{.Previous}} on the same machine.</p>
+{{end}}    <p class="fine">These are medians from <a href="https://github.com/chomosuke9/wazzapclients/blob/main/.github/workflows/benchmark.yml">one of GitHub's machines</a>, on a server of our own and not on WhatsApp. The app ran with <code>-headless</code>. With its window it takes more, as above.</p>
+{{if .Older}}    <details>
+      <summary>Earlier releases</summary>
+      <div class="scroll"><table>
+        <thead><tr><th>Release</th><th>Quiet</th><th>At most</th></tr></thead>
+        <tbody>{{range .Older}}
+          <tr><td>{{.Tag}}</td><td>{{.Idle}} MB</td><td>{{.Peak}} MB</td></tr>{{end}}
+        </tbody>
+      </table></div>
+      <p>Only memory is listed: the machines aren't all equally fast, so times of different runs can't be compared.</p>
+    </details>
+{{end}}  </div>
+{{end}}  <details>
     <summary>How it was measured</summary>
     <ul>
       <li>On {{.Date}}, on Linux {{.Kernel}} with an {{.CPU}}. The computer was in use for other things meanwhile, and short of free memory. Nothing was measured on Windows, and WhatsApp's own app for it wasn't either.</li>

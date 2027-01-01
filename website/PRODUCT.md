@@ -96,6 +96,12 @@ the README say it once, briefly, and spend their space and pictures on what What
 - The same again of the main account alone (`bench/one-open.json`, `bench/one-closed.json`), with the other two offline. The
   default performance settings and emoji style came from a test build of the same commit that ignored the stored ones and
   didn't start the background accounts, so nothing of the developer's was changed.
+- "In a busy group, without a window": what the latest release took on a private test server with made-up accounts, never on
+  WhatsApp (`../cmd/crowdbench`). GitHub measures each release as it's published, and the page reads the results from the
+  branch `benchmarks` (`releases.go`): nothing there is typed by hand. Only what was measured without a window is shown:
+  GitHub's machines have no GPU, so with one the numbers are worse than on anyone's computer. Times vary by about 7%
+  from run to run, so they're rounded, and only a difference of 10% or more from the release before is told. Machines
+  differ, so the earlier releases' times aren't listed.
 - The comparison's WhatsApp Web picture (`img/web-dark.webp`, `img/web-light.webp`) is the real one in Chromium, 25 December
   2026. The page's own elements were copied and filled with made-up chats; the incoming bubbles were rebuilt with WhatsApp
   Web's own colors, since the chat it was taken in has none. Three things were painted over afterwards, after what other

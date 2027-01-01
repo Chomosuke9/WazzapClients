@@ -74,12 +74,16 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	release, err := readReleases("releases")
+	if err != nil {
+		log.Fatal(err)
+	}
 	page, err := template.ParseFiles("page.html")
 	if err != nil {
 		log.Fatal(err)
 	}
 	var out bytes.Buffer
-	if err := page.Execute(&out, map[string]any{"Docs": docs, "FlowIcons": icons, "Bench": bench}); err != nil {
+	if err := page.Execute(&out, map[string]any{"Docs": docs, "FlowIcons": icons, "Bench": bench, "Release": release}); err != nil {
 		log.Fatal(err)
 	}
 	// A link inside the page that leads nowhere is a mistake here or in the docs.

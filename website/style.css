@@ -117,6 +117,10 @@ button.btn{margin:0;font-family:inherit;font-size:inherit;line-height:inherit;cu
 .more .area{height:240px}
 .meter thead i{display:inline-block;margin-right:7px;vertical-align:.24em;width:13px;height:3px;border-radius:2px;background:var(--of)}
 .more ul~p:not(.fine){margin-top:14px}
+.busy .facts{padding:0;margin-top:28px;background:none}
+.busy .facts~p:not(.fine){margin-top:28px}
+.busy details{margin-top:20px}
+.busy table{max-width:420px;margin-top:10px;font-variant-numeric:tabular-nums}
 .bench details li{max-width:78ch;margin-top:8px;color:var(--soft);font-size:1rem}
 
 .facts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:20px 36px;padding-block:44px;background:var(--chat);transition:background-color .25s}
