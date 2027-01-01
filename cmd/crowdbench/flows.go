@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"strings"
 	"time"
 
 	"github.com/polymorfa/hypermeow/proto/waE2E"
@@ -70,22 +71,38 @@ func (c *crowd) askFlows(group types.JID, times int) (took []time.Duration, lost
 	text := func(s string) *waE2E.Message { return &waE2E.Message{Conversation: proto.String(s)} }
 	photo := proto.Clone(c.media.photos[0]).(*waE2E.ImageMessage)
 	photo.Caption = proto.String(".s")
+	said := func(words string) func(*waE2E.Message) bool {
+		return func(m *waE2E.Message) bool {
+			return strings.Contains(m.GetConversation()+m.GetExtendedTextMessage().GetText(), words)
+		}
+	}
+	list := func(m *waE2E.Message) bool { return m.GetInteractiveMessage() != nil || m.GetListMessage() != nil }
 	for i := range times {
-		for _, m := range []*waE2E.Message{text(".menu"), text(".order"), text(fmt.Sprint(1 + i%12)), {ImageMessage: photo}} {
-			for len(c.answers) > 0 {
-				<-c.answers
-			}
+		for _, q := range []struct {
+			ask    *waE2E.Message
+			answer func(*waE2E.Message) bool
+		}{
+			{text(".menu"), list},
+			{text(".order"), said("How many?")},
+			{text(fmt.Sprint(1 + i%12)), said(fmt.Sprintf("%d for Rp ", 1+i%12))},
+			{&waE2E.Message{ImageMessage: photo}, func(m *waE2E.Message) bool { return m.GetStickerMessage() != nil }},
+		} {
 			at := time.Now()
-			if _, err := p.cli.SendMessage(c.ctx, group, m); err != nil {
+			if _, err := p.cli.SendMessage(c.ctx, group, q.ask); err != nil {
 				return nil, 0, fmt.Errorf("asking a flow: %w", err)
 			}
-			select {
-			case <-c.answers:
-				took = append(took, time.Since(at))
-			case <-time.After(15 * time.Second):
-				lost++
-			case <-c.ctx.Done():
-				return nil, 0, c.ctx.Err()
+			for late, done := time.After(15*time.Second), false; !done; {
+				select {
+				case m := <-c.answers: // other messages too, such as a group key's
+					if done = q.answer(m); done {
+						took = append(took, time.Since(at))
+					}
+				case <-late:
+					lost++
+					done = true
+				case <-c.ctx.Done():
+					return nil, 0, c.ctx.Err()
+				}
 			}
 		}
 	}

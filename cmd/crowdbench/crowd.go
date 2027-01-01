@@ -45,9 +45,9 @@ type crowd struct {
 
 	media *media
 	// app has the numbers and LIDs the app's account goes by, and answers
-	// gets a word for each message it sends the group.
+	// gets the messages it sends the group.
 	app     atomic.Pointer[map[string]bool]
-	answers chan struct{}
+	answers chan *waE2E.Message
 	// reads gets a word for each read receipt the app sends.
 	reads chan struct{}
 
@@ -157,7 +157,7 @@ func (s *server) approve(ctx context.Context, phone, code string) error {
 
 // gather links n people, or brings back those dir has.
 func gather(ctx context.Context, srv *server, dir string, n, talk int) (*crowd, error) {
-	c := &crowd{ctx: ctx, srv: srv, talk: talk, answers: make(chan struct{}, 100), reads: make(chan struct{}, 1000)}
+	c := &crowd{ctx: ctx, srv: srv, talk: talk, answers: make(chan *waE2E.Message, 100), reads: make(chan struct{}, 1000)}
 	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "crowd.db")+
 		"?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(30000)&_pragma=synchronous(OFF)")
 	if err != nil {
@@ -245,7 +245,7 @@ func (c *crowd) join(p *person, dev *store.Device) error {
 		case *events.Message:
 			if evt.Info.IsGroup && c.isApp(evt.Info.Sender) {
 				select {
-				case c.answers <- struct{}{}:
+				case c.answers <- evt.Message:
 				default:
 				}
 			}
