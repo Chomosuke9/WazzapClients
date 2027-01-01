@@ -115,11 +115,12 @@ func readRelease(path string) (*release, error) {
 		if was[x.key] <= 0 || !apart(x.key) {
 			continue
 		}
-		switch by := int(math.Round(100 * (now[x.key]/was[x.key] - 1))); {
+		by := 100 * (now[x.key] - was[x.key]) / was[x.key]
+		switch shown := int(math.Round(math.Abs(by))); {
 		case by >= 10:
-			r.Changes = append(r.Changes, fmt.Sprintf(x.more, by))
+			r.Changes = append(r.Changes, fmt.Sprintf(x.more, shown))
 		case by <= -10:
-			r.Changes = append(r.Changes, fmt.Sprintf(x.less, -by))
+			r.Changes = append(r.Changes, fmt.Sprintf(x.less, shown))
 		}
 	}
 	return r, nil

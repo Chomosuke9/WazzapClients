@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"regexp"
 	"strings"
 	"time"
 
@@ -62,6 +63,44 @@ func (a *app) addFlows(ctx context.Context) error {
 	return a.call(ctx, "BotsOn", []any{true})
 }
 
+func words(m *waE2E.Message) string {
+	return m.GetConversation() + m.GetExtendedTextMessage().GetText()
+}
+
+// isMenu tells whether m is the list of flows/menu.flow.json, whole, however
+// a version of the app sends one.
+func isMenu(m *waE2E.Message) bool {
+	l, i := m.GetListMessage(), m.GetInteractiveMessage()
+	all := l.GetDescription() + i.GetBody().GetText()
+	for _, s := range l.GetSections() {
+		for _, r := range s.GetRows() {
+			all += "\n" + r.GetTitle()
+		}
+	}
+	for _, b := range i.GetNativeFlowMessage().GetButtons() {
+		all += "\n" + b.GetButtonParamsJSON()
+	}
+	for _, want := range []string{"What would you like today?", "Nasi goreng", "Mie ayam", "Sate ayam", "Es teh", "Kopi susu"} {
+		if !strings.Contains(all, want) {
+			return false
+		}
+	}
+	return true
+}
+
+var thanks = regexp.MustCompile(`^, and thank you for order number \d+! 🎉$`)
+
+// isPrice tells whether s is what flows/order.flow.json answers to n: the
+// price its code worked out, with thanks from the fourth order on.
+func isPrice(s string, n int) bool {
+	price := 15 * n * 1000
+	if n >= 10 {
+		price = price * 9 / 10
+	}
+	rest, ok := strings.CutPrefix(s, fmt.Sprintf("%d for Rp %d.%03d", n, price/1000, price%1000))
+	return ok && (rest == "." || thanks.MatchString(rest))
+}
+
 // askFlows has someone in the group use the flows, one after another:
 // a list, a question with its answer and some code, and a photo made into a
 // sticker. It returns how long each answer took; lost counts those that
@@ -71,20 +110,14 @@ func (c *crowd) askFlows(group types.JID, times int) (took []time.Duration, lost
 	text := func(s string) *waE2E.Message { return &waE2E.Message{Conversation: proto.String(s)} }
 	photo := proto.Clone(c.media.photos[0]).(*waE2E.ImageMessage)
 	photo.Caption = proto.String(".s")
-	said := func(words string) func(*waE2E.Message) bool {
-		return func(m *waE2E.Message) bool {
-			return strings.Contains(m.GetConversation()+m.GetExtendedTextMessage().GetText(), words)
-		}
-	}
-	list := func(m *waE2E.Message) bool { return m.GetInteractiveMessage() != nil || m.GetListMessage() != nil }
 	for i := range times {
 		for _, q := range []struct {
 			ask    *waE2E.Message
 			answer func(*waE2E.Message) bool
 		}{
-			{text(".menu"), list},
-			{text(".order"), said("How many?")},
-			{text(fmt.Sprint(1 + i%12)), said(fmt.Sprintf("%d for Rp ", 1+i%12))},
+			{text(".menu"), isMenu},
+			{text(".order"), func(m *waE2E.Message) bool { return words(m) == "How many?" }},
+			{text(fmt.Sprint(1 + i%12)), func(m *waE2E.Message) bool { return isPrice(words(m), 1+i%12) }},
 			{&waE2E.Message{ImageMessage: photo}, func(m *waE2E.Message) bool { return m.GetStickerMessage() != nil }},
 		} {
 			at := time.Now()
