@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/polymorfa/hypermeow/proto/waE2E"
@@ -64,11 +65,11 @@ func TestCheck(t *testing.T) {
 		"ignores":  {"exec sleep 30", "link on WhatsApp"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			t.Parallel()
 			path := filepath.Join(dir, strings.ReplaceAll(name, " ", "-"))
 			if err := os.WriteFile(path, []byte("#!/bin/sh\n"+want.script+"\n"), 0o700); err != nil {
 				t.Fatal(err)
 			}
+			t.Parallel() // once all are written: one that's started meanwhile would keep the file busy
 			err := exe{name, path}.check(context.Background(), path+"-data", 1)
 			if want.err == "" && err != nil || want.err != "" && (err == nil || !strings.Contains(err.Error(), want.err)) {
 				t.Errorf("%v, want %q", err, want.err)
@@ -114,20 +115,22 @@ func TestDuring(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("crowdbench needs Linux")
 	}
-	a := &app{exe: "/bin/sleep", cmd: exec.Command("/bin/sleep", "10")}
-	if err := a.cmd.Start(); err != nil {
+	self, err := os.FindProcess(os.Getpid())
+	if err != nil {
 		t.Fatal(err)
 	}
-	defer a.cmd.Process.Kill()
-	r := &result{Values: map[string]float64{}}
-	bad := errors.New("bad")
-	if err := r.during(a, "busy", func() error { time.Sleep(3*sampled - sampled/2); return nil }); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.during(a, "quiet", func() error { return bad }); err != bad {
-		t.Errorf("%v, not what went wrong", err)
-	}
-	if len(r.Memory) != 2 || r.Memory[0].Of != "busy" || len(r.Memory[0].MB) != 3 || r.Values["high"] <= 0 {
-		t.Errorf("%+v, %v", r.Memory, r.Values)
-	}
+	a := &app{cmd: &exec.Cmd{Process: self}}
+	synctest.Test(t, func(t *testing.T) { // on a clock that waits for the sampler
+		r := &result{Values: map[string]float64{}}
+		bad := errors.New("bad")
+		if err := r.during(a, "busy", func() error { time.Sleep(3*sampled - sampled/2); return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.during(a, "quiet", func() error { return bad }); err != bad {
+			t.Errorf("%v, not what went wrong", err)
+		}
+		if len(r.Memory) != 2 || r.Memory[0].Of != "busy" || len(r.Memory[0].MB) != 3 || r.Values["high"] <= 0 {
+			t.Errorf("%+v, %v", r.Memory, r.Values)
+		}
+	})
 }
