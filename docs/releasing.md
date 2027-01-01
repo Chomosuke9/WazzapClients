@@ -101,26 +101,38 @@ hanya di tray), aplikasi me-restart sendiri di background. Cek otomatis yang gag
 
 ### Patch update
 
-Supaya update tidak mengunduh seluruh exe (~42 MB), job release membuat patch
-bsdiff dari exe lima rilis terakhir yang sudah dipublikasikan ke exe rilis baru,
-untuk Windows dan Linux, dengan `cmd/mkpatch`. Patch antar-rilis biasanya sekitar
-3% dari ukuran exe (v0.27.0 ke v0.28.0: 1,3 MB). Patch ikut masuk ke `SHA256SUMS`
-rilis baru sebelum ditandatangani.
+Supaya update tidak mengunduh seluruh exe (~60 MB), workflow membuat patch
+bsdiff dari exe sepuluh rilis terakhir yang sudah dipublikasikan ke exe rilis baru,
+untuk Windows dan Linux, dengan `cmd/mkpatch`. Setiap versi lama punya job sendiri
+(**Patches from v1.2.3**) yang berjalan bersamaan setelah build. Patch dari rilis
+sebelumnya sekitar 3% dari ukuran exe (v0.68.0 ke v0.69.0: 1,9 MB), dari lima rilis
+sebelumnya sekitar 10%.
+
+Untuk versi yang lebih lama, job release mengompres exe-nya dengan bzip2
+(`<exe>.to-v1.3.0.bz2`, ~20 MB). Patch dari versi yang jauh lebih lama hampir sebesar
+itu (dari v0.40.0 ke v0.69.0: 16 MB), dan patch berantai dari rilis ke rilis lebih besar
+daripada satu patch langsung, jadi keduanya tidak dibuat. Aplikasi sampai v0.69.0 belum
+mengenal file ini dan mengunduh exe lengkap.
+
+Patch dan exe terkompresi ikut masuk ke `SHA256SUMS` rilis baru sebelum ditandatangani.
+Kalau satu job patch gagal, draft release tetap dibuat tanpa patch dari versi itu.
+Jalankan ulang job yang gagal sebelum draft dipublikasikan untuk menambahkannya.
 
 Patch tidak dilampirkan ke rilisnya, supaya halaman rilis hanya berisi file yang
 diunduh orang. Semuanya ada di satu prerelease bertag `update-patches`, yang dibuat
 job release kalau belum ada, dengan nama `<exe>.from-v1.2.3.to-v1.3.0.bsdiff`.
 Prerelease tidak pernah jadi *latest release*, jadi tidak ditawarkan sebagai update.
-Setiap rilis menghapus patch ke versi yang bukan rilis terbaru dan bukan draft,
-karena tidak ada yang memakainya lagi. Jangan hapus prerelease itu; kalau terhapus,
+Exe terkompresi disimpan di sana juga. Setiap rilis menghapus file untuk versi yang
+bukan rilis terbaru dan bukan draft, karena tidak ada yang memakainya lagi. Jangan hapus prerelease itu; kalau terhapus,
 rilis berikutnya membuatnya lagi, dan sampai saat itu update mengunduh exe lengkap.
 
 Kalau ada patch dari versi yang sedang berjalan ke rilis terbaru, aplikasi mengunduh patch
 itu, mencocokkannya dengan `SHA256SUMS`, lalu menyusun exe baru dari exe yang
 sedang berjalan. Exe hasilnya dicek dengan checksum exe lengkap, sama seperti
 unduhan biasa. Kalau ada yang tidak beres (tidak ada patch untuk versi itu karena
-user melompati beberapa rilis, patch rusak, atau exe lokal sudah diubah, misalnya
-oleh antivirus), aplikasi mengunduh exe lengkap.
+user melompati lebih dari sepuluh rilis, patch rusak, atau exe lokal sudah diubah,
+misalnya oleh antivirus), aplikasi mengunduh exe terkompresi dan mengekstraknya sambil
+mengunduh. Exe lengkap baru diunduh kalau itu juga tidak ada atau rusak.
 
 `cmd/mkpatch` adalah modul Go tersendiri (`go.mod`-nya sendiri), jadi library
 bsdiff-nya tidak masuk ke aplikasi. Aplikasi menerapkan patch dengan bspatch
@@ -129,7 +141,7 @@ library. Untuk membuat patch secara manual:
 `cd cmd/mkpatch && go run . <exe lama> <exe baru> <patch>`.
 
 Patch hanya kecil kalau build-nya bisa direproduksi. Jangan hapus `-trimpath`,
-dan jangan kompres exe (misalnya dengan UPX).
+dan jangan kompres exe yang dirilis (misalnya dengan UPX).
 
 ### Kunci tanda tangan
 

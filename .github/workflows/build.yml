@@ -221,17 +221,113 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # The ten releases before this one, which the patches job makes patches
+  # from, as a JSON list.
+  patch-versions:
+    name: Versions to patch from
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    outputs:
+      tags: ${{ steps.list.outputs.tags }}
+
+    steps:
+      - name: List releases
+        id: list
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          releases=$(gh release list --exclude-drafts --exclude-pre-releases --limit 20 \
+            --json tagName --jq '.[].tagName')
+          tags=$(grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' <<< "$releases" |
+            grep -vxF "$RELEASE_TAG" | head -n 10 | jq -R . | jq -cs . || true)
+          echo "tags=$tags" | tee -a "$GITHUB_OUTPUT"
+
+  # Patches from older releases' executables, so updating from one downloads
+  # only what changed (internal/update). Each takes bsdiff about half a
+  # minute, so every old version has a job of its own.
+  patches:
+    name: Patches from ${{ matrix.from }}
+    needs: [build, patch-versions]
+    if: needs.patch-versions.outputs.tags != '[]'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+
+    strategy:
+      fail-fast: false
+      matrix:
+        from: ${{ fromJSON(needs.patch-versions.outputs.tags) }}
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Download Windows build
+        uses: actions/download-artifact@v8
+        with:
+          name: WazzapClients-windows-amd64.exe
+          path: dist
+
+      - name: Download Linux build
+        uses: actions/download-artifact@v8
+        with:
+          name: WazzapClients-linux-amd64
+          path: dist
+
+      # mkpatch is a module of its own, so its bsdiff stays out of the app's
+      # go.mod.
+      - name: Make update patches
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          FROM: ${{ matrix.from }}
+        run: |
+          mkdir -p old patches
+          (cd cmd/mkpatch && go build -o "$RUNNER_TEMP/mkpatch" .)
+
+          pids=()
+          for exe in WazzapClients-windows-amd64.exe WazzapClients-linux-amd64; do
+            gh release download "$FROM" --pattern "$exe" --dir old
+            "$RUNNER_TEMP/mkpatch" "old/$exe" "dist/$exe" \
+              "patches/$exe.from-$FROM.to-$RELEASE_TAG.bsdiff" &
+            pids+=($!)
+          done
+          for pid in "${pids[@]}"; do
+            wait "$pid"
+          done
+
+      - name: Upload update patches
+        uses: actions/upload-artifact@v7
+        with:
+          name: patches-${{ matrix.from }}
+          path: patches
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 14
+
   release:
     name: Draft release
 
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    # Patches only make updates smaller, so the release doesn't need them all.
+    if: >-
+      !cancelled() && needs.build.result == 'success' &&
+      github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
 
-    needs: build
+    needs: [build, patches]
 
     runs-on: ubuntu-22.04
 
-    # Each update patch takes bsdiff about half a minute (ten of them).
-    timeout-minutes: 30
+    timeout-minutes: 15
 
     permissions:
       contents: write
@@ -274,31 +370,26 @@ jobs:
         run: |
           ls -lah dist
 
-      # Patches from the last five releases' executables, so updating from
-      # one downloads only what changed (internal/update). mkpatch is a
-      # module of its own, so its bsdiff stays out of the app's go.mod.
-      - name: Make update patches
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: |
-          tags=$(gh release list --exclude-drafts --exclude-pre-releases --limit 10 \
-            --json tagName --jq '.[].tagName' |
-            grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -vxF "$RELEASE_TAG" | head -n 5 || true)
+      # What a failed patch job would have made is missing: updating from
+      # its version downloads the compressed executable.
+      - name: Download update patches
+        uses: actions/download-artifact@v8
+        with:
+          pattern: patches-*
+          path: dist
+          merge-multiple: true
 
-          for tag in $tags; do
-            for exe in WazzapClients-windows-amd64.exe WazzapClients-linux-amd64; do
-              old="$RUNNER_TEMP/old/$tag"
-              mkdir -p "$old"
-              if ! gh release download "$tag" --pattern "$exe" --dir "$old" --clobber; then
-                echo "$tag has no $exe, so no patch from it"
-                continue
-              fi
-              (cd cmd/mkpatch && go run . "$old/$exe" "$GITHUB_WORKSPACE/dist/$exe" \
-                "$GITHUB_WORKSPACE/dist/$exe.from-$tag.to-$RELEASE_TAG.bsdiff")
-            done
+      # What versions without a patch update with (internal/update): a third
+      # of the executable's size.
+      - name: Compress the executables
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        working-directory: dist
+        run: |
+          for exe in WazzapClients-windows-amd64.exe WazzapClients-linux-amd64; do
+            bzip2 -9 -c "$exe" > "$exe.to-$RELEASE_TAG.bz2"
           done
+          ls -lah
 
       - name: Generate checksums
         working-directory: dist
@@ -310,6 +401,7 @@ jobs:
             WazzapClients-linux-amd64 \
             WazzapClients-linux-amd64.tar.gz \
             *.bsdiff \
+            *.bz2 \
             > SHA256SUMS
 
           sha256sum --check SHA256SUMS
@@ -333,10 +425,10 @@ jobs:
           go mod init signrelease
           go run . "$GITHUB_WORKSPACE/dist/SHA256SUMS"
 
-      # The patches go on a prerelease of their own (update.PatchTag), so
-      # the release's page lists only what people download. Its SHA256SUMS
-      # still lists them. Patches to a release that's neither the latest
-      # nor a draft are no use to anyone any more.
+      # The patches and the compressed executables go on a prerelease of
+      # their own (update.PatchTag), so the release's page lists only what
+      # people download. Its SHA256SUMS still lists them. Those to a release
+      # that's neither the latest nor a draft are no use to anyone any more.
       - name: Upload update patches
         env:
           GH_TOKEN: ${{ github.token }}
@@ -345,11 +437,7 @@ jobs:
           PATCH_TAG: update-patches
         run: |
           shopt -s nullglob
-          patches=(dist/*.bsdiff)
-          if [ ${#patches[@]} -eq 0 ]; then
-            echo 'No update patches.'
-            exit 0
-          fi
+          patches=(dist/*.bsdiff dist/*.bz2)
 
           if ! gh release view "$PATCH_TAG" > /dev/null 2>&1; then
             gh release create "$PATCH_TAG" \
@@ -370,6 +458,7 @@ jobs:
             while read -r name; do
               target=${name##*.to-}
               target=${target%.bsdiff}
+              target=${target%.bz2}
               if ! grep -qxF "$target" <<< "$keep"; then
                 echo "Deleting $name"
                 gh release delete-asset "$PATCH_TAG" "$name" --yes
