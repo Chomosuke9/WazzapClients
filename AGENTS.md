@@ -1498,10 +1498,11 @@ internal/accounts/ the WhatsApp accounts linked on this computer (accounts.json)
                    is open (Mode: off, a check every 5 to 60 minutes, or always connected)
                    and when it last checked
 website/           the website (https://chomosuke9.github.io/WazzapClients/), a Go module of its own: `cd website &&
-                   go run .` builds it into website/public (gitignored) from page.html, the docs and the README, and
-                   .github/workflows/pages.yml puts it on GitHub Pages on a push to main, with the latest releases' numbers
-                   from the branch "benchmarks" in website/releases (gitignored; without them the page leaves that part out). website/PRODUCT.md says what
-                   it's for and what its numbers come from; flow.js follows internal/bot's rules, so change both
+                   go run .` builds it into website/public (gitignored) from page.html, the docs and the README, with the
+                   benchmarks on a page of their own (benchmarks.html, releases.go), and .github/workflows/pages.yml puts it
+                   on GitHub Pages on a push to main, with the latest releases' numbers from the branch "benchmarks" in
+                   website/releases (gitignored; without them that page says so). website/PRODUCT.md says what it's for and
+                   what its numbers come from; flow.js follows internal/bot's rules, so change both
 patches/           go-text, Gio and hypermeow patches and apply.sh, which builds third_party/
                    (gitignored)
 ```

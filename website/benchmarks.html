@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Benchmarks - WazzapClients</title>
+<meta name="description" content="What WazzapClients takes in memory and time: each release in a busy group, and next to WhatsApp Web.">
+<link rel="canonical" href="https://chomosuke9.github.io/WazzapClients/benchmarks.html">
+{{template "links"}}</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+{{template "top" "index.html"}}
+
+<main id="main">
+<section class="bench first" id="releases">
+  <h1>Benchmarks</h1>
+{{with .Release}}  <p class="lead">Each release goes through a busy group on a test server, where {{.Talkers}} made-up people write to it, there and in private: words, photos, stickers and interactive messages. One of them uses its flows. Further down is <a href="#use">what it took in real use</a>, next to WhatsApp Web.</p>
+  <h2>{{.Tag}} in a busy group</h2>
+  <p>Out since {{.Date}}. {{if .Previous}}{{.Previous}} went through the same on the same machine, in turns with it.{{else}}There was no earlier release to put beside it.{{end}}</p>
+  <div class="more">
+    <h3>Without a window</h3>
+    <p>As it runs on a server, with <code>-headless</code>. Halfway it's closed, misses {{.Headless.Missed}} messages and is started again.</p>
+{{template "busy" .Headless}}
+  </div>
+  <div class="more">
+    <h3>With its window</h3>
+    <p>The group is open while people write, and is then scrolled up and back. GitHub's machines have no graphics card, so the processor draws everything and its memory holds the pictures too: on a computer with one it takes less.</p>
+{{template "busy" .Window}}
+  </div>
+{{if .History}}  <div class="more">
+    <h3>Release after release</h3>
+    <p>Memory without a window, <i class="key l-app"></i>once it's quiet and <i class="key at-most l-app"></i>at most. Times aren't here, since GitHub's machines aren't all equally fast.</p>
+    <table class="past">
+      <thead class="aloud"><tr><th scope="col">Release</th><th scope="col">Memory</th></tr></thead>
+      <tbody>{{range .History}}
+        <tr><th scope="row">{{.Tag}}</th><td><span class="l-app" style="width:{{.HighWidth}}%" aria-hidden="true"></span><span class="l-app now" style="width:{{.QuietWidth}}%" aria-hidden="true"></span><b>{{.Quiet}} MB</b>, at most {{.High}} MB</td></tr>{{end}}
+      </tbody>
+    </table>
+  </div>
+{{end}}  <div class="more">
+    <h3>How a release is measured</h3>
+    <ul>
+      <li>On <a href="https://github.com/chomosuke9/wazzapclients/blob/main/.github/workflows/benchmark.yml">one of GitHub's machines</a>, with a server of our own that speaks WhatsApp's protocol. WhatsApp itself is never asked anything.</li>
+      <li>The group has {{.People}} people. Both releases get the same messages.</li>
+      <li>Three rounds each. The numbers are medians, and the lines are the round in the middle.</li>
+      <li>No two rounds are quite alike, so a difference is put in words only when it's 10% or more and every round shows it.</li>
+      <li>Memory is counted as in <a href="#measured">real use</a>.</li>
+      <li>To run it yourself: <a href="https://github.com/chomosuke9/wazzapclients/tree/main/cmd/crowdbench"><code>cmd/crowdbench</code></a>.</li>
+    </ul>
+  </div>
+{{else}}  <p class="lead">What WazzapClients took in real use, next to WhatsApp Web. From the release after v0.69.0 on, each one is also put through a busy group on a test server, and shows here.</p>
+{{end}}</section>
+
+{{with .Bench}}<section class="bench use" id="use">
+  <h2>In real use</h2>
+  <p class="lead">The developer's own accounts, watched for {{.Length}} at a time.</p>
+  <div class="more">
+    <h3>Next to WhatsApp Web</h3>
+    <p>The same main account in both, from the moment each was opened, and in WazzapClients again from the moment its window was closed.</p>
+{{template "chart" .One}}
+    <p class="fine">Watched once each, while nobody was using them. WhatsApp Web was still working when the time was up, so it may take less once it's done. WazzapClients takes more after hours of use, and with more accounts.</p>
+  </div>
+  <div class="more">
+    <h3>With three accounts</h3>
+    <p>WazzapClients with three accounts connected at the same time:</p>
+    <ul>
+      <li><b>The main account</b></li>
+      <li><b>A spare account</b>, which isn't busy</li>
+      <li><b>A bot's account</b>, which is very busy</li>
+    </ul>
+    <p><b>Most of its performance settings were turned up all the way</b>: a 128 MB picture cache (32 by default), 64 MB for animated emojis (16), unlimited stickers playing (6), and Least CPU, which lets more memory pile up.</p>
+{{template "chart" .Three}}
+    <p class="fine">The climb near the end with the window open is from using the app. The accounts share one process, so there is no telling them apart. WhatsApp Web had one account, so it can't be compared with these.</p>
+  </div>
+  <div class="more" id="measured">
+    <h3>How it was measured</h3>
+    <ul>
+      <li>On {{.Date}}, on Linux {{.Kernel}} with an {{.CPU}}. The computer was in use for other things meanwhile, and short of free memory. Nothing was measured on Windows, and WhatsApp's own app for it wasn't either.</li>
+      <li>WhatsApp Web ran in the developer's own Chromium 160.0.8184.0, already logged in and in the only tab. The browser's one extension counts too, with 36 MB at the end and under a second of CPU time.</li>
+      <li>WazzapClients was the build that became v0.68.0, which fixes memory that grew over hours; {{.Length}} are too short to show that. With one account it was on the default performance settings.</li>
+      <li>Memory is what all of a program's processes hold for themselves, with their part of what they share and what was swapped out (PSS). Graphics memory isn't in it.</li>
+      <li>CPU time is what all of them used over the {{.Length}}, starting included when the window was open.</li>
+      <li>To measure it yourself: <a href="https://github.com/chomosuke9/wazzapclients/tree/main/website/bench"><code>website/bench</code></a>.</li>
+    </ul>
+  </div>
+</section>{{end}}
+</main>
+
+{{template "foot"}}
+</body>
+</html>
+{{define "busy"}}    <div class="meter">
+{{template "graph" .Graph}}
+      <table>
+        <thead><tr><th scope="col"><span class="aloud">Memory</span></th>{{range .Graph.Runs}}<th scope="col"><i class="l-{{.ID}}"></i>{{.Name}}</th>{{end}}</tr></thead>
+        <tbody>
+          <tr><th scope="row">Memory once it's quiet</th>{{range .Graph.Runs}}<td><b>{{.End}}</b> MB</td>{{end}}</tr>
+          <tr><th scope="row">At most</th>{{range .Graph.Runs}}<td>{{.High}} MB</td>{{end}}</tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="bars">{{range .Bars}}
+      <dl><dt>{{.Name}}</dt>{{range .Of}}<dd><span class="aloud">{{.Tag}}: </span><i class="l-{{.ID}}" style="width:{{.Width}}%"></i>{{.Value}}</dd>{{end}}</dl>{{end}}
+    </div>
+{{if gt (len .Graph.Runs) 1}}{{if .Changes}}    <p class="told">Clearly different from the release before:</p>
+    <ul>{{range .Changes}}
+      <li>{{.}}</li>{{end}}
+    </ul>{{else}}    <p class="told">Nothing is clearly different from the release before.</p>{{end}}{{end}}{{end}}
