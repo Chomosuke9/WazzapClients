@@ -10,7 +10,9 @@
 // one from the running version to the latest release, Download
 // rebuilds the new executable from the running one and the patch, a small
 // fraction of the executable's size, and checks the result against the
-// same checksum. Any trouble with the patch falls back to the whole file.
+// same checksum. An older version, or any trouble with the patch, gets the
+// executable compressed with bzip2, which is kept beside the patches and
+// about a third of its size, and only without that the whole file.
 //
 // Releases sign SHA256SUMS with an ed25519 key (cmd/signrelease) whose
 // public half is publicKey. A checksum from the same release only proves
@@ -27,6 +29,7 @@ package update
 import (
 	"bufio"
 	"bytes"
+	"compress/bzip2"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
@@ -83,6 +86,7 @@ type Release struct {
 	Page    string // its page on GitHub
 	exe     asset
 	patch   asset // from the running version, if the release has one
+	packed  asset // exe compressed with bzip2, if the release has it
 	sums    asset
 	sig     asset
 }
@@ -102,7 +106,8 @@ func AssetName() string {
 	return fmt.Sprintf("WazzapClients-%s-%s%s", runtime.GOOS, runtime.GOARCH, ext)
 }
 
-// PatchTag is the tag of the prerelease that keeps the update patches.
+// PatchTag is the tag of the prerelease that keeps the update patches and
+// the compressed executables.
 // It isn't a version, and GitHub's latest release leaves prereleases out,
 // so it's never offered as an update.
 const PatchTag = "update-patches"
@@ -111,6 +116,12 @@ const PatchTag = "update-patches"
 // this system into to's.
 func patchName(from, to string) string {
 	return AssetName() + ".from-" + from + ".to-" + to + ".bsdiff"
+}
+
+// packedName is the name of version to's executable for this system,
+// compressed with bzip2.
+func packedName(to string) string {
+	return AssetName() + ".to-" + to + ".bz2"
 }
 
 var client = &http.Client{Timeout: 10 * time.Minute}
@@ -217,12 +228,15 @@ func Check(ctx context.Context, current string) (*Release, error) {
 		}
 	}
 	if r.exe.url != "" {
-		// Without the patch release (or with no patch from current), the
-		// whole executable downloads.
+		// Without the patch release, the whole executable downloads.
 		if p, err := getRelease(ctx, patchesURL, current); err == nil && p != nil {
 			for _, a := range p.Assets {
-				if a.Name == patchName(current, rel.Tag) {
-					r.patch = asset{name: a.Name, url: a.URL, size: a.Size}
+				x := asset{name: a.Name, url: a.URL, size: a.Size}
+				switch a.Name {
+				case patchName(current, rel.Tag):
+					r.patch = x
+				case packedName(rel.Tag):
+					r.packed = x
 				}
 			}
 		}
@@ -299,20 +313,32 @@ func checkWeb(ctx context.Context, cur version, current string) (*Release, error
 	}
 	exe.size = max(resp.ContentLength, 0)
 	r.exe = exe
-	// As in Check, a patch that can't be found leaves the whole executable.
-	p := dl(PatchTag, patchName(current, tag))
-	if resp, err := head(ctx, client, p.url, current); err == nil && resp.StatusCode == http.StatusOK {
-		p.size = max(resp.ContentLength, 0)
-		r.patch = p
+	// As in Check, without either of these the whole executable downloads.
+	find := func(name string) asset {
+		a := dl(PatchTag, name)
+		resp, err := head(ctx, client, a.url, current)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			return asset{}
+		}
+		a.size = max(resp.ContentLength, 0)
+		return a
 	}
+	r.patch = find(patchName(current, tag))
+	r.packed = find(packedName(tag))
 	return r, nil
 }
 
-// Size is the download's size in bytes: the patch's when the release has
-// one from the running version, or 0 when it has no build for this system.
+// Size is the size in bytes of what Download fetches first: the patch from
+// the running version, the compressed executable or the whole one. It's 0
+// when the release has no build for this system.
 func (r *Release) Size() int64 {
-	if r.patch.url != "" && r.exe.url != "" {
+	switch {
+	case r.exe.url == "":
+		return 0
+	case r.patch.url != "":
 		return r.patch.size
+	case r.packed.url != "":
+		return r.packed.size
 	}
 	return r.exe.size
 }
@@ -351,7 +377,13 @@ func (r *Release) Download(ctx context.Context, exe, current string, progress fu
 		}
 		// A patch that's damaged or missing from SHA256SUMS, or a running
 		// executable that isn't the release's (changed by hand, or by an
-		// antivirus): the whole executable still installs.
+		// antivirus): the new executable still installs.
+	}
+	if r.packed.url != "" {
+		err := r.unpackTo(ctx, staged, current, want, progress)
+		if err == nil || ctx.Err() != nil {
+			return err
+		}
 	}
 	return r.fetchTo(ctx, staged, current, want, progress)
 }
@@ -395,6 +427,30 @@ func (r *Release) patchTo(ctx context.Context, exe, staged, current string, sums
 	}
 	return writeStaged(staged, want, func(w io.Writer) error {
 		return bspatch(w, old, st.Size(), patch.Bytes())
+	})
+}
+
+// unpackTo downloads the release's compressed executable and unpacks it to
+// staged as it comes. What it unpacks to is checked against the signed
+// checksum of the executable itself.
+func (r *Release) unpackTo(ctx context.Context, staged, current string, want []byte, progress func(done, total int64)) error {
+	resp, err := get(ctx, r.packed.url, current)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	total := resp.ContentLength
+	if total <= 0 {
+		total = r.packed.size
+	}
+	pw := &progressWriter{total: total, fn: progress}
+	return writeStaged(staged, want, func(w io.Writer) error {
+		exe := bzip2.NewReader(io.TeeReader(resp.Body, pw))
+		n, err := io.Copy(w, io.LimitReader(exe, maxExe+1))
+		if err == nil && n > maxExe {
+			err = errors.New("the download is too big")
+		}
+		return err
 	})
 }
 

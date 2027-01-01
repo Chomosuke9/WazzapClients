@@ -1478,7 +1478,8 @@ internal/update/   updates from GitHub releases (Settings > Help and feedback; a
                    default, check every few hours and install without restarting, ui/update.go):
                    downloads a patch from the running version when the update-patches
                    prerelease has one (bspatch.go, on the standard library's bzip2; kept off
-                   the release's page) or else the whole executable, checks
+                   the release's page; from the last ten releases), or else the executable
+                   compressed with bzip2, kept there too, or else the whole one, checks
                    the signed SHA256SUMS, swaps the executable (the running one moves to
                    .old on Windows) and the UI restarts it with -wait-pid (ui/update.go).
                    Only tag builds (-X main.version=v1.2.3) update

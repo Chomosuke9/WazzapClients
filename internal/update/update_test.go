@@ -43,13 +43,15 @@ func TestParseVersion(t *testing.T) {
 	}
 }
 
-// served counts the downloads of a fake release's executable and patch,
-// and the API's requests. Its switches change what the server answers.
+// served counts the downloads of a fake release's executable, patch and
+// compressed executable, and the API's requests. The rest changes what the
+// server answers.
 type served struct {
-	exe, patch, api int
-	limited         bool // the API answers 403, as when its rate limit is used up
-	noBuild         bool // the release has no executable for this system
-	none            bool // nothing is published
+	exe, patch, unpack, api int
+	packed                  []byte // the compressed executable, when there's one
+	limited                 bool   // the API answers 403, as when its rate limit is used up
+	noBuild                 bool   // the release has no executable for this system
+	none                    bool   // nothing is published
 }
 
 // release serves a fake latest release with exe as this system's build,
@@ -119,6 +121,12 @@ func releaseWithPatch(t *testing.T, tag string, exe []byte, tamper bool, patch [
 				return
 			}
 			http.Redirect(w, r, srv.URL+"/patch", http.StatusFound)
+		case web + "/download/" + PatchTag + "/" + packedName(tag):
+			if n.packed == nil {
+				http.NotFound(w, r)
+				return
+			}
+			http.Redirect(w, r, srv.URL+"/packed", http.StatusFound)
 		case "/latest":
 			fmt.Fprintf(w, `{"tag_name":%q,"html_url":"https://example.com","assets":[
 				{"name":%q,"browser_download_url":"%s/exe","size":%d},
@@ -126,15 +134,22 @@ func releaseWithPatch(t *testing.T, tag string, exe []byte, tamper bool, patch [
 				{"name":"SHA256SUMS.sig","browser_download_url":"%s/sig"}]}`,
 				tag, AssetName(), srv.URL, len(exe), srv.URL, srv.URL)
 		case "/patches":
-			if patch == nil {
+			if patch == nil && n.packed == nil {
 				http.NotFound(w, r)
 				return
 			}
-			// A patch to an older release is for someone else.
+			// What's for an older release is for someone else.
 			fmt.Fprintf(w, `{"tag_name":%q,"assets":[
 				{"name":%q,"browser_download_url":"%s/stale","size":1},
-				{"name":%q,"browser_download_url":"%s/patch","size":%d}]}`,
-				PatchTag, patchName("v0.9.0", "v0.9.5"), srv.URL, patchName("v0.9.0", tag), srv.URL, len(patch))
+				{"name":%q,"browser_download_url":"%s/stale","size":1}`,
+				PatchTag, patchName("v0.9.0", "v0.9.5"), srv.URL, packedName("v0.9.5"), srv.URL)
+			if patch != nil {
+				fmt.Fprintf(w, `,{"name":%q,"browser_download_url":"%s/patch","size":%d}`, patchName("v0.9.0", tag), srv.URL, len(patch))
+			}
+			if n.packed != nil {
+				fmt.Fprintf(w, `,{"name":%q,"browser_download_url":"%s/packed","size":%d}`, packedName(tag), srv.URL, len(n.packed))
+			}
+			fmt.Fprint(w, "]}")
 		case "/exe":
 			if get {
 				n.exe++
@@ -145,6 +160,11 @@ func releaseWithPatch(t *testing.T, tag string, exe []byte, tamper bool, patch [
 				n.patch++
 			}
 			file(w, patch)
+		case "/packed":
+			if get {
+				n.unpack++
+			}
+			file(w, n.packed)
 		case "/sums":
 			w.Write([]byte(sums))
 		case "/sig":
@@ -276,6 +296,65 @@ func TestDownloadPatchFallsBack(t *testing.T) {
 		})
 	}
 }
+
+// A version with no patch, or whose patch doesn't work, gets the compressed
+// executable, and the whole one only when that doesn't work either.
+func TestDownloadPacked(t *testing.T) {
+	old, exe := patchFixture()
+	packed, err := os.ReadFile("testdata/fixture.bz2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	patch := fixturePatch(t)
+	other := append([]byte("changed"), old[7:]...)
+	for name, tc := range map[string]struct {
+		from                     string
+		app, packed              []byte
+		limited                  bool
+		size                     int
+		patches, unpacks, wholes int
+	}{
+		"old version":          {"v0.1.0", old, packed, false, len(packed), 0, 1, 0},
+		"old version, no API":  {"v0.1.0", old, packed, true, len(packed), 0, 1, 0},
+		"patch works":          {"v0.9.0", old, packed, false, len(patch), 1, 0, 0},
+		"patch works, no API":  {"v0.9.0", old, packed, true, len(patch), 1, 0, 0},
+		"other executable":     {"v0.9.0", other, packed, false, len(patch), 1, 1, 0},
+		"damaged":              {"v0.1.0", old, []byte("BZh9 but nothing after"), false, 22, 0, 1, 1},
+		"cut short":            {"v0.1.0", old, packed[:len(packed)/2], false, len(packed) / 2, 0, 1, 1},
+		"another executable's": {"v0.1.0", old, fixtureOtherBz2, false, len(fixtureOtherBz2), 0, 1, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			n := releaseWithPatch(t, "v0.10.0", exe, false, patch)
+			n.packed, n.limited = tc.packed, tc.limited
+			r, err := Check(context.Background(), tc.from)
+			if err != nil || r == nil {
+				t.Fatal(r, err)
+			}
+			if r.Size() != int64(tc.size) {
+				t.Errorf("Size = %d, want %d", r.Size(), tc.size)
+			}
+			app := filepath.Join(t.TempDir(), "app.exe")
+			os.WriteFile(app, tc.app, 0o755)
+			var done, total int64
+			if err := r.Download(context.Background(), app, tc.from, func(d, t int64) { done, total = d, t }); err != nil {
+				t.Fatal(err)
+			}
+			if got, _ := os.ReadFile(Staged(app)); !bytes.Equal(got, exe) {
+				t.Fatal("the staged executable isn't the release's")
+			}
+			if n.patch != tc.patches || n.unpack != tc.unpacks || n.exe != tc.wholes {
+				t.Errorf("downloaded the patch %d, the compressed executable %d and the whole one %d times; want %d, %d and %d",
+					n.patch, n.unpack, n.exe, tc.patches, tc.unpacks, tc.wholes)
+			}
+			if done == 0 || done != total {
+				t.Errorf("progress ended at %d of %d", done, total)
+			}
+		})
+	}
+}
+
+// fixtureOtherBz2 is "another executable\n", compressed with bzip2.
+var fixtureOtherBz2 = []byte("\x42\x5a\x68\x39\x31\x41\x59\x26\x53\x59\x16\xa8\xc5\x4b\x00\x00\x01\xd1\x80\x00\x10\x40\x00\x3a\x45\x96\x40\x20\x00\x31\x00\x00\x0a\x60\x01\xa3\x5e\x23\x2d\x0b\x98\xa8\xc9\x00\x27\x0b\xb9\x22\x9c\x28\x48\x0b\x54\x62\xa5\x80")
 
 // With the API's rate limit used up, Check finds the release, its patch and
 // their sizes on github.com's own pages, and Download gets them from there.
