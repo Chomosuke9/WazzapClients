@@ -98,6 +98,9 @@ func measureWindow(ctx context.Context, c *crowd, a *app, r *result) error {
 		return err
 	}
 	a.stop()
+	if err := c.srv.left(ctx, a.phone); err != nil {
+		return err
+	}
 	if *emojiFont != "" { // it would download it
 		data, err := os.ReadFile(*emojiFont)
 		if err != nil {

@@ -311,6 +311,9 @@ func measure(ctx context.Context, c *crowd, a *app, r *result) error {
 	}
 
 	a.stop()
+	if err := c.srv.left(ctx, a.phone); err != nil {
+		return err
+	}
 	ids, err := c.say(a.phone, group, *missed, 0)
 	if err != nil {
 		return err

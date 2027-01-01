@@ -17,6 +17,8 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -154,6 +156,32 @@ func (s *server) approve(ctx context.Context, phone, code string) error {
 		}
 	}
 	return fmt.Errorf("the server has no pairing of %s", phone)
+}
+
+// left waits until the server knows that phone's app is gone. PrivWa
+// forgets a message once it's written to a connection, acknowledged or
+// not: one sent just as the app quit would be lost, which WhatsApp's
+// server keeps.
+func (s *server) left(ctx context.Context, phone string) error {
+	for late := time.Now().Add(20 * time.Second); ; {
+		var st struct {
+			Connected []string `json:"connected_jids"`
+		}
+		if err := s.api(ctx, "GET", "/api/stats", nil, &st); err != nil {
+			return err
+		}
+		if len(st.Connected) == 0 {
+			return errors.New("the server says nobody is connected")
+		}
+		if !slices.ContainsFunc(st.Connected, func(j string) bool { return strings.HasPrefix(j, phone+":") || strings.HasPrefix(j, phone+"@") }) {
+			time.Sleep(300 * time.Millisecond) // it says so just before it's so
+			return nil
+		}
+		if time.Now().After(late) {
+			return errors.New("the server still has the app's connection")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 // gather links n people, or brings back those dir has.
