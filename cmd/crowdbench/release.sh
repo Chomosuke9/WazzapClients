@@ -25,10 +25,13 @@ jq -n --tab --arg tag "$tag" --arg previous "$previous" --arg date "$date" \
 # from what the first pushed.
 for try in 1 2 3 4 5; do
 	rm -rf "$tmp/branch"
-	found=0
-	tip=$(git ls-remote --exit-code "$remote" refs/heads/benchmarks) || found=$?
+	found=0 tip=
+	git ls-remote --exit-code "$remote" refs/heads/benchmarks > /dev/null || found=$?
 	case $found in
-	0) git clone -q --depth 1 --branch benchmarks "$remote" "$tmp/branch" ;;
+	0)
+		git clone -q --depth 1 --branch benchmarks "$remote" "$tmp/branch"
+		tip=$(git -C "$tmp/branch" rev-parse HEAD)
+		;;
 	2) # the first release measured
 		git init -q -b benchmarks "$tmp/branch"
 		git -C "$tmp/branch" remote add origin "$remote"
@@ -54,7 +57,8 @@ for try in 1 2 3 4 5; do
 		exit
 	fi
 	sleep "$try" # another push at this very moment gets done
-	if [ "$(git ls-remote "$remote" refs/heads/benchmarks)" = "$tip" ]; then
+	now=$(git ls-remote "$remote" refs/heads/benchmarks)
+	if [ "${now%%[!0-9a-f]*}" = "$tip" ]; then
 		exit 1 # nobody pushed: it was refused for another reason
 	fi
 	echo "someone pushed meanwhile (try $try)"
