@@ -26,7 +26,7 @@ jq -n --tab --arg tag "$tag" --arg previous "$previous" --arg date "$date" \
 for try in 1 2 3 4 5; do
 	rm -rf "$tmp/branch"
 	found=0
-	git ls-remote --exit-code --heads "$remote" benchmarks > /dev/null || found=$?
+	tip=$(git ls-remote --exit-code "$remote" refs/heads/benchmarks) || found=$?
 	case $found in
 	0) git clone -q --depth 1 --branch benchmarks "$remote" "$tmp/branch" ;;
 	2) # the first release measured
@@ -49,15 +49,14 @@ for try in 1 2 3 4 5; do
 	fi
 	git -C "$tmp/branch" -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
 		commit -q -m "Benchmark of $tag"
-	if LC_ALL=C git -C "$tmp/branch" push -q origin benchmarks 2> "$tmp/said"; then
+	if git -C "$tmp/branch" push -q origin benchmarks; then
 		echo "kept the results of $tag"
 		exit
 	fi
-	cat "$tmp/said" >&2
-	# "fetch first" and "non-fast-forward": someone pushed meanwhile. "reference
-	# already exists" and "cannot lock ref": at the very same time.
-	grep -qE 'fetch first|non-fast-forward|already exists|cannot lock ref' "$tmp/said" || exit 1
+	sleep "$try" # another push at this very moment gets done
+	if [ "$(git ls-remote "$remote" refs/heads/benchmarks)" = "$tip" ]; then
+		exit 1 # nobody pushed: it was refused for another reason
+	fi
 	echo "someone pushed meanwhile (try $try)"
-	sleep "$try"
 done
 exit 1

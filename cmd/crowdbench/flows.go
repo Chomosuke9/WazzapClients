@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -67,25 +69,35 @@ func words(m *waE2E.Message) string {
 	return m.GetConversation() + m.GetExtendedTextMessage().GetText()
 }
 
-// isMenu tells whether m is the list of flows/menu.flow.json, whole, however
-// a version of the app sends one.
+// isMenu tells whether m is the list of flows/menu.flow.json, its words and
+// all its rows, as a list message or as a button that opens one.
 func isMenu(m *waE2E.Message) bool {
 	l, i := m.GetListMessage(), m.GetInteractiveMessage()
-	all := l.GetDescription() + i.GetBody().GetText()
+	var rows []string
 	for _, s := range l.GetSections() {
 		for _, r := range s.GetRows() {
-			all += "\n" + r.GetTitle()
+			rows = append(rows, r.GetTitle())
 		}
 	}
 	for _, b := range i.GetNativeFlowMessage().GetButtons() {
-		all += "\n" + b.GetButtonParamsJSON()
-	}
-	for _, want := range []string{"What would you like today?", "Nasi goreng", "Mie ayam", "Sate ayam", "Es teh", "Kopi susu"} {
-		if !strings.Contains(all, want) {
-			return false
+		var p struct {
+			Sections []struct {
+				Rows []struct {
+					Title string `json:"title"`
+				} `json:"rows"`
+			} `json:"sections"`
+		}
+		if b.GetName() != "single_select" || json.Unmarshal([]byte(b.GetButtonParamsJSON()), &p) != nil {
+			continue
+		}
+		for _, s := range p.Sections {
+			for _, r := range s.Rows {
+				rows = append(rows, r.Title)
+			}
 		}
 	}
-	return true
+	return strings.HasSuffix(l.GetDescription()+i.GetBody().GetText(), "! What would you like today?") &&
+		slices.Equal(rows, []string{"Nasi goreng", "Mie ayam", "Sate ayam", "Es teh", "Kopi susu"})
 }
 
 var thanks = regexp.MustCompile(`^, and thank you for order number \d+! 🎉$`)
