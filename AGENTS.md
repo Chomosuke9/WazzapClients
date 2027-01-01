@@ -1049,10 +1049,12 @@ cmd/wazzap/        desktop app entry point (-demo for fake data, -debug for prot
 cmd/screenshot/    headless renderer that writes UI previews to PNG (for docs and review)
 cmd/memprobe/      memory benchmark (Windows and Linux): clicks through stored or demo chats, prints memory;
                    -scroll scrolls instead and prints frame times and the frame rate
-cmd/crowdbench/    what a busy account costs (CPU, memory, delay, catching up): runs the executable with -headless on a
-                   private server (PrivWa, built by privwa/Dockerfile) where made-up people write to it and to a group
-                   of 128. .github/workflows/benchmark.yml runs it against the base's build: by hand, for a pull
-                   request labeled "benchmark" and for benchmark/** branches. Linux only
+cmd/crowdbench/    what a busy account costs (CPU, memory, catching up, flows' answers): runs the executable on a private
+                   server (PrivWa, built by privwa/Dockerfile) where made-up people write to it and to a group of 128:
+                   words, photos, stickers, interactive messages, and commands for its flows (flows/). In the
+                   background (-headless) or, with -window, with its window on an X server, where xdotool opens the
+                   group and scrolls it. .github/workflows/benchmark.yml runs both against the base's build: by hand,
+                   for a pull request labeled "benchmark" and for benchmark/** branches. Linux only
 cmd/winres/        draws the app icon (icon.App) into the .exe's resources, installer/wazzap.ico
                    and installer/linux/icons; run `go generate ./cmd/wazzap` after changing the
                    icon, and commit them all
@@ -1741,6 +1743,9 @@ go run ./cmd/wazzap -background  # start in the tray, without a window
 go run ./cmd/wazzap -headless -host localhost,tailscale -port 8642 -token <token>
 # A busy account, two builds compared (the server as in cmd/crowdbench/privwa/Dockerfile):
 WA_API_PASSWORD=... go run ./cmd/crowdbench -app main=./wazzap-main -app new=./wazzap-new
+# The same with their windows (Xvfb, xdotool and ImageMagick); -shots keeps screenshots:
+WA_API_PASSWORD=... xvfb-run -s "-screen 0 1200x780x24" go run ./cmd/crowdbench -window -shots shots -rate 5 -live 200 \
+    -missed 500 -app main=./wazzap-main -app new=./wazzap-new
 # On a private server, for tests: a folder with its server.json (internal/wa/server.go):
 go run ./cmd/wazzap -headless -data <folder> -phone 628123456789
 go run ./cmd/screenshot        # render preview PNGs into ./docs/

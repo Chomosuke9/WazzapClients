@@ -2,11 +2,13 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -18,6 +20,9 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/chomosuke9/wazzapclients/internal/model"
+	"github.com/chomosuke9/wazzapclients/internal/remote/wire"
 )
 
 // token is the app's own, for its linking page.
@@ -28,6 +33,7 @@ const token = "crowdbench"
 type app struct {
 	exe, dir, phone string
 	port            int
+	window          bool // start with its window
 	cmd             *exec.Cmd
 	started         time.Time
 	done            chan struct{} // closed once it quit
@@ -42,16 +48,25 @@ func newApp(exe, dir, phone string, srv *server, port int) (*app, error) {
 		return nil, err
 	}
 	// The app's own way to another server than WhatsApp (internal/wa/server.go).
-	conf, err := json.Marshal(map[string]string{"url": "ws://" + srv.addr + "/ws/chat", "ca": hex.EncodeToString(srv.ca[:])})
+	conf, err := json.Marshal(map[string]string{"url": "ws://" + srv.addr + "/ws/chat", "ca": hex.EncodeToString(srv.ca[:]), "cert": "server.pem"})
 	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "server.pem"), srv.cert, 0o600); err != nil {
 		return nil, err
 	}
 	return &app{exe: exe, dir: dir, phone: phone, port: port}, os.WriteFile(filepath.Join(dir, "server.json"), conf, 0o600)
 }
 
 func (a *app) start() error {
-	a.cmd = exec.Command(a.exe, "-headless", "-data", a.dir, "-host", "localhost",
-		"-port", strconv.Itoa(a.port), "-token", token)
+	args := []string{"-data", a.dir}
+	if !a.window {
+		args = append(args, "-headless", "-host", "localhost", "-port", strconv.Itoa(a.port), "-token", token)
+	}
+	a.cmd = exec.Command(a.exe, args...)
+	// On $DISPLAY, where xdotool works, and without the desktop's tray and
+	// notifications.
+	a.cmd.Env = append(os.Environ(), "WAYLAND_DISPLAY=", "EGL_PLATFORM=x11", "DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent")
 	out, err := a.cmd.StdoutPipe()
 	if err != nil {
 		return err
@@ -168,28 +183,76 @@ func (a *app) link(ctx context.Context, srv *server) error {
 func (a *app) pairingCode(ctx context.Context) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, "POST", fmt.Sprintf("http://127.0.0.1:%d/v1/login/code", a.port),
-		strings.NewReader(`{"phone":"`+a.phone+`"}`))
+	data, err := a.request(ctx, "POST", "/v1/login/code", []byte(`{"phone":"`+a.phone+`"}`))
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("no pairing code: %w", err)
+	}
+	var r struct {
+		Code string `json:"code"`
+	}
+	err = json.Unmarshal(data, &r)
+	return r.Code, err
+}
+
+// request asks the app's own server, Smartwatch access.
+func (a *app) request(ctx context.Context, method, path string, body []byte) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, method, fmt.Sprintf("http://127.0.0.1:%d%s", a.port, path), bytes.NewReader(body))
+	if err != nil {
+		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer resp.Body.Close()
-	var r struct {
-		Code  string `json:"code"`
-		Error string `json:"error"`
+	data, err := io.ReadAll(resp.Body)
+	if err == nil && resp.StatusCode != http.StatusOK {
+		err = fmt.Errorf("%s %s: HTTP %s %s", method, path, resp.Status, data)
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&r); err != nil {
-		return "", err
+	return data, err
+}
+
+// call calls a method of the account's backend, as the app on another
+// computer does (internal/remote).
+func (a *app) call(ctx context.Context, method string, args []any, out ...any) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	body, err := wire.Args(args...)
+	if err != nil {
+		return err
 	}
-	if r.Code == "" {
-		return "", fmt.Errorf("no pairing code: HTTP %s %s", resp.Status, r.Error)
+	data, err := a.request(ctx, "POST", "/v1/rpc/"+method, body)
+	if err != nil {
+		return err
 	}
-	return r.Code, nil
+	return wire.Results(data, out...)
+}
+
+// online waits until the app with its window is connected.
+func (a *app) online(ctx context.Context, within time.Duration) error {
+	for late := time.Now().Add(within); ; {
+		var st struct {
+			State string `json:"state"`
+		}
+		data, err := a.request(ctx, "GET", "/v1/ping", nil)
+		if err == nil {
+			err = json.Unmarshal(data, &st)
+		}
+		if st.State == "online" {
+			return nil
+		}
+		if time.Now().After(late) {
+			return fmt.Errorf("it isn't online (%q, %v); it said:\n%s", st.State, err, a.said())
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-a.done:
+			return fmt.Errorf("the app quit; it said:\n%s", a.said())
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
 }
 
 // stored counts which of ids are in the app's database.
@@ -199,7 +262,7 @@ func (a *app) stored(ids []string) (int, error) {
 		return 0, err
 	}
 	defer db.Close()
-	rows, err := db.Query(`SELECT id FROM wz_messages WHERE from_me = 0 AND kind = 0`)
+	rows, err := db.Query(`SELECT id FROM wz_messages WHERE from_me = 0 AND kind NOT IN (?, ?)`, model.KindWaiting, model.KindSystem)
 	if err != nil {
 		return 0, err
 	}

@@ -1,14 +1,22 @@
 // Command crowdbench measures what WazzapClients costs in a busy account: 20
-// made-up people write to it in private and in a group of 128, on a private
-// server that speaks WhatsApp's protocol (PrivWa, see privwa/), never on
-// WhatsApp. It runs the real executable without a window (-headless) and
-// reads its processor time and memory from /proc, so it needs Linux.
+// made-up people write to it in private and in a group of 128, with words,
+// photos, stickers and interactive messages, while flows look at each one.
+// They do so on a private server that speaks WhatsApp's protocol (PrivWa,
+// see privwa/), never on WhatsApp. It runs the real executable and reads
+// its processor time and memory from /proc, so it needs Linux.
 //
 //	WA_API_PASSWORD=... go run ./cmd/crowdbench -server 127.0.0.1:17000 \
 //	    -app main=./wazzap-main -app new=./wazzap-new
 //
+// By itself the app runs in the background (-headless). With -window it
+// shows its window on $DISPLAY, an X server of its own such as Xvfb's,
+// where xdotool opens the group and scrolls it: photos and stickers are
+// downloaded and drawn only then. Without a GPU there the drawing counts as
+// processor time, so its numbers only compare two executables.
+//
 // Each round links a new account for each executable, in turns, and the
-// report gives the medians. It exits with 1 when a message got lost.
+// report gives the medians. It exits with 1 when a message got lost or a
+// flow didn't answer.
 package main
 
 import (
@@ -27,6 +35,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/polymorfa/hypermeow/types"
 )
 
 type exe struct{ name, path string }
@@ -50,8 +60,12 @@ var (
 	talkers    = flag.Int("talkers", 20, "how many of them write")
 	rounds     = flag.Int("rounds", 3, "how often each executable is measured")
 	rate       = flag.Float64("rate", 20, "messages a second while the app is online")
-	live       = flag.Int("live", 600, "how many messages are sent while it's online")
+	liveCount  = flag.Int("live", 600, "how many messages are sent while it's online")
 	missed     = flag.Int("missed", 2000, "how many it misses while it's closed")
+	asks       = flag.Int("asks", 5, "how often each flow is used")
+	windowed   = flag.Bool("window", false, "measure the app with its window, on $DISPLAY")
+	shots      = flag.String("shots", "", "with -window: keep screenshots in this folder (needs ImageMagick's import)")
+	emojiFont  = flag.String("emojifont", "internal/ui/testdata/NotoColorEmoji.ttf", "with -window: the emoji font, or the app downloads it")
 	idle       = flag.Duration("idle", 15*time.Second, "how long it's measured with nothing to do")
 	crowdDir   = flag.String("crowd", "", "keep the made-up accounts here, for the next run on the same server")
 	jsonOut    = flag.String("json", "", "write every round's numbers to this file")
@@ -61,20 +75,20 @@ var (
 
 // result is one round of one executable.
 type result struct {
-	App   string `json:"app"`
-	Round int    `json:"round"`
+	App    string             `json:"app"`
+	Round  int                `json:"round"`
+	Lost   int                `json:"lost"`   // messages that never arrived
+	Silent int                `json:"silent"` // flows that never answered
+	Values map[string]float64 `json:"values"` // by the keys of rows
+}
 
-	LiveCPU  float64 `json:"live_cpu_ms"` // processor time a message, while online
-	LiveP50  float64 `json:"live_p50_ms"` // from a private message's sending to its receipt, 300 ms of it PrivWa's
-	LiveP95  float64 `json:"live_p95_ms"`
-	LivePeak float64 `json:"live_peak_mb"`
-	Online   float64 `json:"online_ms"`      // from starting to being online, with messages missed
-	CatchUp  float64 `json:"catchup_ms"`     // from starting to having all of them
-	CatchCPU float64 `json:"catchup_cpu_ms"` // processor time a missed message
-	Peak     float64 `json:"catchup_peak_mb"`
-	IdleMem  float64 `json:"idle_mb"`
-	IdleCPU  float64 `json:"idle_cpu_percent"` // of one core
-	Lost     int     `json:"lost"`
+func (r *result) set(key string, v float64) { r.Values[key] = v }
+
+// peak notes the most memory the app has had since it started.
+func (r *result) peak(a *app) error {
+	mb, err := a.memory("VmHWM")
+	r.set("peak", mb)
+	return err
 }
 
 func main() {
@@ -94,7 +108,7 @@ func main() {
 		log.Fatal(err)
 	}
 	if lost > 0 {
-		log.Fatalf("%d messages never arrived", lost)
+		log.Fatalf("%d messages or flows' answers never arrived", lost)
 	}
 }
 
@@ -129,14 +143,23 @@ func run(ctx context.Context) (lost int, err error) {
 		}
 		for _, e := range order {
 			number++
-			r, err := measure(ctx, c, e, filepath.Join(tmp, fmt.Sprint(number)), fmt.Sprintf("62877%07d", number))
+			r := &result{App: e.name, Round: round + 1, Values: map[string]float64{}}
+			a, err := newApp(e.path, filepath.Join(tmp, fmt.Sprint(number)), fmt.Sprintf("62877%07d", number), srv, 18650)
+			if err != nil {
+				return 0, err
+			}
+			if *windowed {
+				err = measureWindow(ctx, c, a, r)
+			} else {
+				err = measure(ctx, c, a, r)
+			}
+			a.stop()
 			if err != nil {
 				return 0, fmt.Errorf("%s, round %d: %w", e.name, round+1, err)
 			}
-			r.Round = round + 1
 			log.Printf("%s, round %d: %+v", e.name, round+1, *r)
 			all = append(all, *r)
-			lost += r.Lost
+			lost += r.Lost + r.Silent
 		}
 	}
 	if *jsonOut != "" {
@@ -163,141 +186,176 @@ func run(ctx context.Context) (lost int, err error) {
 	return lost, nil
 }
 
-func measure(ctx context.Context, c *crowd, e exe, dir, phone string) (*result, error) {
-	r := &result{App: e.name}
-	a, err := newApp(e.path, dir, phone, c.srv, 18650)
-	if err != nil {
-		return nil, err
-	}
-	defer a.stop()
+// prepare links the app's account, makes the group and gives the app its
+// flows; it stays running, in the background.
+func prepare(ctx context.Context, c *crowd, a *app, r *result) (types.JID, error) {
 	if err := a.link(ctx, c.srv); err != nil {
-		return nil, fmt.Errorf("linking: %w", err)
+		return types.JID{}, fmt.Errorf("linking: %w", err)
 	}
-	group, err := c.group(phone)
+	group, err := c.group(a.phone)
 	if err != nil {
-		return nil, fmt.Errorf("making the group: %w", err)
+		return types.JID{}, fmt.Errorf("making the group: %w", err)
 	}
-
+	if err := a.addFlows(ctx); err != nil {
+		return types.JID{}, fmt.Errorf("adding the flows: %w", err)
+	}
 	// The first messages set up encryption sessions, once per writer: they
 	// aren't the steady state.
-	ids, err := c.say(phone, group, 4**talkers, 0)
+	ids, err := c.say(a.phone, group, 4**talkers, 0)
 	if err != nil {
-		return nil, err
+		return types.JID{}, err
 	}
-	if n, _, err := a.waitStored(ctx, ids, 20*time.Second); err != nil {
-		return nil, err
-	} else if n < len(ids) {
-		r.Lost += len(ids) - n
-	}
+	n, _, err := a.waitStored(ctx, ids, 20*time.Second)
+	r.Lost += len(ids) - n
 	time.Sleep(2 * time.Second)
-	c.latencies()
+	return group, err
+}
 
+// live has the crowd write while the app is online.
+func live(ctx context.Context, c *crowd, a *app, r *result, group types.JID) error {
+	c.latencies()
 	before, err := a.cpu()
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if ids, err = c.say(phone, group, *live, *rate); err != nil {
-		return nil, err
+	ids, err := c.say(a.phone, group, *liveCount, *rate)
+	if err != nil {
+		return err
 	}
 	n, _, err := a.waitStored(ctx, ids, 20*time.Second)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	r.Lost += len(ids) - n
 	time.Sleep(time.Second)
 	after, err := a.cpu()
 	if err != nil {
-		return nil, err
+		return err
 	}
-	r.LiveCPU = ms(after-before) / float64(len(ids))
+	r.set("live_cpu", ms(after-before)/float64(len(ids)))
 	took := c.latencies()
-	slices.Sort(took)
 	if len(took) == 0 {
-		return nil, errors.New("no receipt came")
+		return errors.New("no receipt came")
 	}
-	r.LiveP50, r.LiveP95 = ms(took[len(took)/2]), ms(took[len(took)*95/100])
-	if r.LivePeak, err = a.memory("VmHWM"); err != nil {
-		return nil, err
-	}
+	slices.Sort(took)
+	r.set("delivered", ms(took[len(took)/2]))
+	return nil
+}
 
-	a.stop()
-	if ids, err = c.say(phone, group, *missed, 0); err != nil {
-		return nil, err
-	}
-	time.Sleep(2 * time.Second) // the server writes its queues down
-	if err := a.start(); err != nil {
-		return nil, err
-	}
-	up := make(chan time.Duration, 1)
-	go func() {
-		defer close(up)
-		if _, err := a.line(ctx, onlineLine, time.Minute); err == nil {
-			up <- time.Since(a.started)
-		}
-	}()
-	n, at, err := a.waitStored(ctx, ids, 20*time.Second)
+// ask has someone use the flows.
+func ask(ctx context.Context, c *crowd, a *app, r *result, group types.JID) error {
+	before, err := a.cpu()
 	if err != nil {
-		return nil, err
+		return err
 	}
-	r.Lost += len(ids) - n
-	r.CatchUp = ms(at.Sub(a.started))
-	on, ok := <-up
-	if !ok {
-		return nil, fmt.Errorf("it didn't get online; it said:\n%s", a.said())
-	}
-	r.Online = ms(on)
-	used, err := a.cpu()
+	took, silent, err := c.askFlows(group, *asks)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	r.CatchCPU = ms(used) / float64(len(ids))
-	if r.Peak, err = a.memory("VmHWM"); err != nil {
-		return nil, err
+	r.Silent += silent
+	after, err := a.cpu()
+	if err != nil {
+		return err
 	}
+	slices.Sort(took)
+	r.set("flow", ms(took[len(took)/2]))
+	r.set("flow_cpu", ms(after-before)/float64(len(took)))
+	return nil
+}
 
+// rest measures the app with nothing to do.
+func rest(ctx context.Context, a *app, r *result) error {
 	select { // memtrim gives memory back after 10 s without work
 	case <-time.After(15 * time.Second):
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return ctx.Err()
 	}
-	if before, err = a.cpu(); err != nil {
-		return nil, err
+	before, err := a.cpu()
+	if err != nil {
+		return err
 	}
 	time.Sleep(*idle)
-	if after, err = a.cpu(); err != nil {
-		return nil, err
+	after, err := a.cpu()
+	if err != nil {
+		return err
 	}
-	r.IdleCPU = 100 * float64(after-before) / float64(*idle)
-	r.IdleMem, err = a.memory("RssAnon")
-	return r, err
+	r.set("idle_cpu", 100*float64(after-before)/float64(*idle))
+	mb, err := a.memory("RssAnon")
+	r.set("idle", mb)
+	return err
+}
+
+// measure measures the app in the background.
+func measure(ctx context.Context, c *crowd, a *app, r *result) error {
+	group, err := prepare(ctx, c, a, r)
+	if err != nil {
+		return err
+	}
+	if err := live(ctx, c, a, r, group); err != nil {
+		return err
+	}
+	if err := ask(ctx, c, a, r, group); err != nil {
+		return err
+	}
+
+	a.stop()
+	ids, err := c.say(a.phone, group, *missed, 0)
+	if err != nil {
+		return err
+	}
+	time.Sleep(2 * time.Second) // the server writes its queues down
+	if err := a.start(); err != nil {
+		return err
+	}
+	n, at, err := a.waitStored(ctx, ids, 20*time.Second)
+	if err != nil {
+		return err
+	}
+	r.Lost += len(ids) - n
+	r.set("catchup", ms(at.Sub(a.started)))
+	used, err := a.cpu()
+	if err != nil {
+		return err
+	}
+	r.set("catchup_cpu", ms(used)/float64(len(ids)))
+	if err := r.peak(a); err != nil {
+		return err
+	}
+	return rest(ctx, a, r)
 }
 
 func ms(d time.Duration) float64 { return float64(d) / float64(time.Millisecond) }
 
-// rows are what the report shows: a name, a unit and where it is.
-var rows = []struct {
-	name, format string
-	get          func(*result) float64
-}{
-	{"Online: CPU a message", "%.2f ms", func(r *result) float64 { return r.LiveCPU }},
-	{"Online: sent to delivered, median (PrivWa holds each 300 ms)", "%.1f ms", func(r *result) float64 { return r.LiveP50 }},
-	{"Online: sent to delivered, 95th percentile", "%.1f ms", func(r *result) float64 { return r.LiveP95 }},
-	{"Online: peak memory", "%.0f MB", func(r *result) float64 { return r.LivePeak }},
-	{"Start: online after", "%.0f ms", func(r *result) float64 { return r.Online }},
-	{"Start: caught up after", "%.0f ms", func(r *result) float64 { return r.CatchUp }},
-	{"Start: CPU a missed message, starting included", "%.2f ms", func(r *result) float64 { return r.CatchCPU }},
-	{"Start: peak memory", "%.0f MB", func(r *result) float64 { return r.Peak }},
-	{"Idle: memory", "%.0f MB", func(r *result) float64 { return r.IdleMem }},
-	{"Idle: CPU, of one core", "%.2f %%", func(r *result) float64 { return r.IdleCPU }},
-	{"Messages lost", "%.0f", func(r *result) float64 { return float64(r.Lost) }},
+// rows are what the report shows, those that were measured.
+var rows = []struct{ key, name, format string }{
+	{"window", "Start: window there after", "%.0f ms"},
+	{"catchup", "Start: caught up after", "%.0f ms"},
+	{"catchup_cpu", "Start: CPU a missed message, starting included", "%.2f ms"},
+	{"open", "Opening the group, until it's read", "%.0f ms"},
+	{"live_cpu", "Online: CPU a message", "%.2f ms"},
+	{"delivered", "Online: sent to delivered (PrivWa holds each 300 ms)", "%.0f ms"},
+	{"flow", "Flows: answer after", "%.0f ms"},
+	{"flow_cpu", "Flows: CPU an answer", "%.1f ms"},
+	{"scroll", "Scrolling: CPU a wheel notch", "%.1f ms"},
+	{"stalls", "Window stuck for 2 s or more, times", "%.0f"},
+	{"peak", "Peak memory", "%.0f MB"},
+	{"idle", "Idle: memory", "%.0f MB"},
+	{"idle_cpu", "Idle: CPU, of one core", "%.2f %%"},
+	{"lost", "Messages lost", "%.0f"},
+	{"silent", "Flows that didn't answer", "%.0f"},
 }
 
 // report is a Markdown table of medians; with two executables it compares
 // the second with the first.
 func report(all []result) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "## Busy account\n\n%d people writing in private and in a group of %d: %d messages at %g a second, then %d missed while closed. "+
-		"Medians of %d rounds, with the lowest and highest.\n\n", *talkers, *people, *live, *rate, *missed, *rounds)
+	title := "in the background"
+	if *windowed {
+		title = "with its window"
+	}
+	fmt.Fprintf(&b, "## Busy account, %s\n\n%d people writing in private and in a group of %d: %d messages at %g a second and %d missed while closed, "+
+		"two thirds words and the rest photos, stickers and interactive messages. Medians of %d rounds, with the lowest and highest.\n\n",
+		title, *talkers, *people, *liveCount, *rate, *missed, *rounds)
 	b.WriteString("| |")
 	for _, e := range executable {
 		fmt.Fprintf(&b, " %s |", e.name)
@@ -312,20 +370,26 @@ func report(all []result) string {
 	}
 	b.WriteByte('\n')
 	for _, row := range rows {
+		if _, ok := all[0].Values[row.key]; !ok && row.key != "lost" && row.key != "silent" {
+			continue
+		}
 		fmt.Fprintf(&b, "| %s |", row.name)
 		var med []float64
 		for _, e := range executable {
 			var v []float64
 			for i := range all {
-				if all[i].App == e.name {
-					v = append(v, row.get(&all[i]))
+				switch r := &all[i]; {
+				case r.App != e.name:
+				case row.key == "lost":
+					v = append(v, float64(r.Lost))
+				case row.key == "silent":
+					v = append(v, float64(r.Silent))
+				default:
+					v = append(v, r.Values[row.key])
 				}
 			}
 			slices.Sort(v)
-			m := v[len(v)/2]
-			if len(v)%2 == 0 {
-				m = (v[len(v)/2-1] + m) / 2
-			}
+			m := median(v)
 			med = append(med, m)
 			fmt.Fprintf(&b, " "+row.format, m)
 			if len(v) > 1 && v[0] != v[len(v)-1] {

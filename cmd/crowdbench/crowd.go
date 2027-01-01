@@ -3,9 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"log"
@@ -40,6 +43,14 @@ type crowd struct {
 	people []*person
 	talk   int // the first so many write
 
+	media *media
+	// app has the numbers and LIDs the app's account goes by, and answers
+	// gets a word for each message it sends the group.
+	app     atomic.Pointer[map[string]bool]
+	answers chan struct{}
+	// reads gets a word for each read receipt the app sends.
+	reads chan struct{}
+
 	sent sync.Map // message ID to the time.Time it was sent, until its receipt
 	mu   sync.Mutex
 	took []time.Duration // from a private message's sending to its receipt
@@ -60,6 +71,7 @@ type server struct {
 	addr string // host:port
 	pass string
 	ca   [32]byte
+	cert []byte // PEM: its certificate, for files, in WhatsApp's names
 	http *http.Client
 }
 
@@ -82,6 +94,18 @@ func newServer(ctx context.Context, addr, pass string) (*server, error) {
 		return nil, fmt.Errorf("the server's Noise key: %q", noise.CA)
 	}
 	s.ca = [32]byte(ca)
+	// It signs its certificate itself: the app is told to trust that one.
+	conn, err := tls.DialWithDialer(d, "tcp", addr, &tls.Config{ServerName: "mmg.whatsapp.net", InsecureSkipVerify: true})
+	if err != nil {
+		return nil, fmt.Errorf("the server's certificate: %w", err)
+	}
+	defer conn.Close()
+	roots := x509.NewCertPool()
+	for _, c := range conn.ConnectionState().PeerCertificates {
+		roots.AddCert(c)
+		s.cert = append(s.cert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})...)
+	}
+	t.TLSClientConfig = &tls.Config{RootCAs: roots}
 	return s, nil
 }
 
@@ -133,7 +157,7 @@ func (s *server) approve(ctx context.Context, phone, code string) error {
 
 // gather links n people, or brings back those dir has.
 func gather(ctx context.Context, srv *server, dir string, n, talk int) (*crowd, error) {
-	c := &crowd{ctx: ctx, srv: srv, talk: talk}
+	c := &crowd{ctx: ctx, srv: srv, talk: talk, answers: make(chan struct{}, 100), reads: make(chan struct{}, 1000)}
 	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "crowd.db")+
 		"?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(30000)&_pragma=synchronous(OFF)")
 	if err != nil {
@@ -185,8 +209,9 @@ func gather(ctx context.Context, srv *server, dir string, n, talk int) (*crowd, 
 	case err := <-errs:
 		return nil, err
 	default:
-		return c, nil
 	}
+	c.media, err = upload(ctx, c.people[0], dir)
+	return c, err
 }
 
 func (c *crowd) leave() {
@@ -209,7 +234,7 @@ func (c *crowd) join(p *person, dev *store.Device) error {
 	p.cli.SetWebsocketHTTPClient(c.srv.http)
 	p.cli.SetPreLoginHTTPClient(c.srv.http)
 	p.cli.SetMediaHTTPClient(c.srv.http)
-	p.cli.RawNodeHandler = ignoreGroups
+	p.cli.RawNodeHandler = c.ignoreGroups(p)
 	p.cli.AddEventHandler(func(evt any) {
 		switch evt := evt.(type) {
 		case *events.Connected:
@@ -217,6 +242,13 @@ func (c *crowd) join(p *person, dev *store.Device) error {
 			go p.cli.SendPresence(c.ctx, types.PresenceAvailable) // brings the name too
 		case *events.Receipt:
 			c.receipt(evt)
+		case *events.Message:
+			if evt.Info.IsGroup && c.isApp(evt.Info.Sender) {
+				select {
+				case c.answers <- struct{}{}:
+				default:
+				}
+			}
 		}
 	})
 	if err := p.cli.Connect(); err != nil {
@@ -252,13 +284,37 @@ func (c *crowd) join(p *person, dev *store.Device) error {
 
 // ignoreGroups drops what comes from groups, before it's decrypted: the
 // crowd's own 127 copies of each message would take most of the computer.
-func ignoreGroups(_ context.Context, n *waBinary.Node) (*waBinary.Node, bool) {
-	ag := n.AttrGetter()
-	return nil, ag.OptionalJIDOrEmpty("from").Server == types.GroupServer &&
-		(n.Tag == "message" || n.Tag == "receipt" && ag.OptionalString("type") != "retry")
+// The first of them reads what the app says, and the app's read receipts
+// get through to all.
+func (c *crowd) ignoreGroups(p *person) func(context.Context, *waBinary.Node) (*waBinary.Node, bool) {
+	return func(_ context.Context, n *waBinary.Node) (*waBinary.Node, bool) {
+		ag := n.AttrGetter()
+		if ag.OptionalJIDOrEmpty("from").Server != types.GroupServer {
+			return nil, false
+		}
+		switch n.Tag {
+		case "message":
+			return nil, p.n != 0 || !c.isApp(ag.OptionalJIDOrEmpty("participant"))
+		case "receipt":
+			typ := ag.OptionalString("type")
+			return nil, typ != "retry" && typ != "read"
+		}
+		return nil, false
+	}
+}
+
+func (c *crowd) isApp(j types.JID) bool {
+	m := c.app.Load()
+	return m != nil && (*m)[j.User]
 }
 
 func (c *crowd) receipt(r *events.Receipt) {
+	if r.Type == types.ReceiptTypeRead && c.isApp(r.Sender) {
+		select {
+		case c.reads <- struct{}{}:
+		default:
+		}
+	}
 	for _, id := range r.MessageIDs {
 		if at, ok := c.sent.LoadAndDelete(id); ok {
 			c.mu.Lock()
@@ -290,6 +346,14 @@ func (c *crowd) group(phone string) (types.JID, error) {
 	}
 	if got := len(info.Participants); got != len(c.people)+1 {
 		return types.JID{}, fmt.Errorf("the group has %d people, not %d", got, len(c.people)+1)
+	}
+	for _, m := range info.Participants {
+		if m.JID.User == phone || m.PhoneNumber.User == phone {
+			c.app.Store(&map[string]bool{phone: true, m.JID.User: true, m.LID.User: true})
+		}
+	}
+	if c.app.Load() == nil || !(*c.app.Load())[phone] {
+		return types.JID{}, errors.New("the app's account isn't in the group")
 	}
 	return info.JID, nil
 }
@@ -330,7 +394,7 @@ func (c *crowd) say(phone string, group types.JID, n int, rate float64) ([]strin
 				if toGroup {
 					to, text = group, groupText(p.rnd)
 				}
-				msg := &waE2E.Message{Conversation: proto.String(text)}
+				msg := c.media.message(p.rnd, text)
 				if toGroup && p.rnd.IntN(4) == 0 {
 					mu.Lock()
 					old, ok := last[(t+1)%c.talk]

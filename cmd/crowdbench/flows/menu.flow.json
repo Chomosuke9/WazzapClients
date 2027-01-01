@@ -1,0 +1,25 @@
+{
+  "wazzapFlow": 1,
+  "name": "Menu",
+  "about": "Answers .menu with a list to choose from.",
+  "blocks": [
+    { "id": 1, "kind": "message", "match": "command", "lines": [".menu"], "from": "everyone" },
+    { "id": 2, "kind": "interactive", "unit": 1, "message": {
+      "Type": 1, "Header": { "Kind": 1, "Title": "Warung Ramai" },
+      "Body": "Hi {name}! What would you like today?", "Footer": "Open until 22:00",
+      "List": { "Label": "See the menu", "Sections": [
+        { "Title": "Food", "Rows": [
+          { "Title": "Nasi goreng", "Description": "Rp 18.000" },
+          { "Title": "Mie ayam", "Description": "Rp 15.000" },
+          { "Title": "Sate ayam", "Description": "Rp 25.000" } ] },
+        { "Title": "Drinks", "Rows": [
+          { "Title": "Es teh", "Description": "Rp 5.000" },
+          { "Title": "Kopi susu", "Description": "Rp 12.000" } ] } ] } } },
+    { "id": 3, "kind": "send", "text": "One {button} coming up!" }
+  ],
+  "links": [
+    { "from": 1, "to": 2 },
+    { "from": 2, "port": 0, "to": 3 }, { "from": 2, "port": 1, "to": 3 }, { "from": 2, "port": 2, "to": 3 },
+    { "from": 2, "port": 3, "to": 3 }, { "from": 2, "port": 4, "to": 3 }
+  ]
+}

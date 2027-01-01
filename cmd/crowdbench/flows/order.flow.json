@@ -1,0 +1,18 @@
+{
+  "wazzapFlow": 1,
+  "name": "Order",
+  "about": "Asks how many, works out the price in code, and counts everyone's orders.",
+  "blocks": [
+    { "id": 1, "kind": "message", "match": "command", "lines": [".order"], "from": "everyone" },
+    { "id": 2, "kind": "ask", "text": "How many?", "want": 1, "save": "count", "unit": 0 },
+    { "id": 3, "kind": "code", "text": "const n = Number(ctx.vars.count);\nconst price = n * 15000 * (n >= 10 ? 0.9 : 1);\nreturn 'Rp ' + Math.round(price).toString().replace(/\\B(?=(\\d{3})+$)/g, '.');", "save": "price" },
+    { "id": 4, "kind": "set", "text": "1", "save": "orders", "how": 1, "keep": 1 },
+    { "id": 5, "kind": "if", "what": "orders", "match": "more", "lines": ["3"] },
+    { "id": 6, "kind": "send", "text": "{count} for {price}, and thank you for order number {orders}! 🎉", "quote": true },
+    { "id": 7, "kind": "send", "text": "{count} for {price}.", "quote": true }
+  ],
+  "links": [
+    { "from": 1, "to": 2 }, { "from": 2, "to": 3 }, { "from": 3, "to": 4 }, { "from": 4, "to": 5 },
+    { "from": 5, "port": 0, "to": 6 }, { "from": 5, "port": 1, "to": 7 }
+  ]
+}

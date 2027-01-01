@@ -27,6 +27,18 @@ concurrency:
 
 jobs:
   crowd:
+    name: Busy account (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: background
+            run: bin/crowdbench
+          # A screen without a GPU: the processor draws, so fewer messages.
+          - name: window
+            run: >-
+              xvfb-run -a -s "-screen 0 1200x780x24" bin/crowdbench
+              -window -shots shots -rate 5 -live 200 -missed 500
     if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'benchmark')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -51,7 +63,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             gcc pkg-config libwayland-dev libx11-dev libx11-xcb-dev \
             libxkbcommon-x11-dev libgles2-mesa-dev libegl1-mesa-dev \
-            libffi-dev libxcursor-dev libxfixes-dev libvulkan-dev
+            libffi-dev libxcursor-dev libxfixes-dev libvulkan-dev \
+            ffmpeg xvfb xauth xdotool imagemagick libgl1-mesa-dri libegl1
 
       - uses: actions/cache@v6
         id: image
@@ -88,7 +101,7 @@ jobs:
             -e WA_PUBLIC_HOST=127.0.0.1:17000 -e WA_API_PASSWORD \
             -e SECRET_KEY_BASE="$(openssl rand -hex 48)" privwa-bench
           curl -fsS --retry 30 --retry-all-errors --retry-delay 1 -o /dev/null http://127.0.0.1:17000/api/noise
-          bin/crowdbench -rounds "$ROUNDS" -json benchmark.json -md "$GITHUB_STEP_SUMMARY" \
+          ${{ matrix.run }} -rounds "$ROUNDS" -json benchmark.json -md "$GITHUB_STEP_SUMMARY" \
             -app base=bin/base -app new=bin/new
 
       - name: The server's log
@@ -98,7 +111,9 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: benchmark
-          path: benchmark.json
+          name: benchmark-${{ matrix.name }}
+          path: |
+            benchmark.json
+            shots/
           if-no-files-found: ignore
           retention-days: 90
