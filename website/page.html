@@ -289,8 +289,8 @@
         <div class="area" aria-hidden="true">
           {{range .Ticks}}<i style="top:{{.Top}}%"><span>{{.MB}}{{if eq .MB "0"}} MB{{end}}</span></i>{{end}}
           {{range $i, $p := .Parts}}{{if $i}}<u style="left:{{$p.Left}}%"></u>{{end}}{{end}}
-          <svg viewBox="0 0 {{.Last}} {{.Top}}" preserveAspectRatio="none">{{range .Runs}}<path class="l-{{.ID}}" d="{{.Path}}"/>{{end}}</svg>
-          {{range .Runs}}<s class="l-{{.ID}}" style="top:{{.EndTop}}%;left:{{.EndLeft}}%"></s>{{if .Label}}<b style="top:{{.Label}}%">{{.Name}}</b>{{end}}{{end}}
+          <svg viewBox="0 0 {{.Last}} {{.Top}}" preserveAspectRatio="none">{{range .Lines}}<path class="l-{{.ID}}" d="{{.Path}}"/>{{end}}</svg>
+          {{range .Lines}}<s class="l-{{.ID}}" style="top:{{.EndTop}}%;left:{{.EndLeft}}%"></s>{{if .Label}}<b style="top:{{.Label}}%">{{.Name}}</b>{{end}}{{end}}
         </div>
         <div class="when">{{if .Parts}}<p class="parts">{{range .Parts}}<span style="width:{{.Width}}%">{{.Name}}</span>{{end}}</p>{{else}}<p><span>Start</span><span>{{.Length}}</span></p>{{end}}</div>
       </div>{{end}}

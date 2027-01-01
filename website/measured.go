@@ -29,6 +29,17 @@ type chart struct {
 	Parts     []part // what went on, from left to right; nil for one thing
 }
 
+// Lines are the runs in the order they're drawn: a release over the one
+// before it, which is named second and often takes the same.
+func (c *chart) Lines() []*run {
+	if c.Parts == nil {
+		return c.Runs
+	}
+	lines := slices.Clone(c.Runs)
+	slices.Reverse(lines)
+	return lines
+}
+
 // part is a part of a chart, from Left % to Width % on.
 type part struct {
 	Name        string

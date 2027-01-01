@@ -150,7 +150,7 @@ func readRelease(path string) (*release, error) {
 	if err != nil {
 		return nil, fmt.Errorf("without its window: %w", err)
 	}
-	r.Window, err = f.Window.show(r, high, [][]string{{"busy"}, {"scroll"}, {"quiet"}}, []string{"People write", "Scrolling", "Quiet"}, append(memory,
+	r.Window, err = f.Window.show(r, high, [][]string{{"busy"}, {"scroll"}, {"quiet"}}, []string{"People write", "Scrolled", "Quiet"}, append(memory,
 		thing{"open", "To open the group", "%d%% slower to open the group", "%d%% faster to open the group"},
 		thing{"scroll_time", "From one frame to the next, scrolling", "%d%% more time between frames", "%d%% less time between frames"},
 		thing{"scroll_frame", "CPU time a frame, scrolling", "%d%% more CPU time a frame", "%d%% less CPU time a frame"}))
