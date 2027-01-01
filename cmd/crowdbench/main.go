@@ -65,7 +65,7 @@ type result struct {
 	Round int    `json:"round"`
 
 	LiveCPU  float64 `json:"live_cpu_ms"` // processor time a message, while online
-	LiveP50  float64 `json:"live_p50_ms"` // from a private message's sending to its receipt
+	LiveP50  float64 `json:"live_p50_ms"` // from a private message's sending to its receipt, 300 ms of it PrivWa's
 	LiveP95  float64 `json:"live_p95_ms"`
 	LivePeak float64 `json:"live_peak_mb"`
 	Online   float64 `json:"online_ms"`      // from starting to being online, with messages missed
@@ -280,7 +280,7 @@ var rows = []struct {
 	get          func(*result) float64
 }{
 	{"Online: CPU a message", "%.2f ms", func(r *result) float64 { return r.LiveCPU }},
-	{"Online: sent to delivered, median", "%.1f ms", func(r *result) float64 { return r.LiveP50 }},
+	{"Online: sent to delivered, median (PrivWa holds each 300 ms)", "%.1f ms", func(r *result) float64 { return r.LiveP50 }},
 	{"Online: sent to delivered, 95th percentile", "%.1f ms", func(r *result) float64 { return r.LiveP95 }},
 	{"Online: peak memory", "%.0f MB", func(r *result) float64 { return r.LivePeak }},
 	{"Start: online after", "%.0f ms", func(r *result) float64 { return r.Online }},

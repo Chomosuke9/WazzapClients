@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -148,7 +149,19 @@ func (a *app) link(ctx context.Context, srv *server) error {
 	if err := srv.approve(ctx, a.phone, code); err != nil {
 		return err
 	}
-	_, err = a.line(ctx, onlineLine, 60*time.Second)
+	if _, err = a.line(ctx, onlineLine, 15*time.Second); err == nil || ctx.Err() != nil {
+		return err
+	}
+	// Linked, the server says to connect again and closes the connection.
+	// hypermeow loses that word about every other time the two come
+	// together (NoiseSocket.consumeFrames picks either), and then waits for
+	// good. Linking isn't what's measured: start it again, as people would.
+	log.Printf("%s didn't connect again after linking: starting it again", a.exe)
+	a.stop()
+	if err := a.start(); err != nil {
+		return err
+	}
+	_, err = a.line(ctx, onlineLine, 30*time.Second)
 	return err
 }
 
