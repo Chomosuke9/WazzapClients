@@ -5,6 +5,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -47,6 +48,9 @@ func TestLost(t *testing.T) {
 
 // An executable that doesn't mind a broken server.json would go to WhatsApp.
 func TestCheck(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("crowdbench needs Linux")
+	}
 	if testing.Short() {
 		t.Skip("waits 10 s")
 	}
