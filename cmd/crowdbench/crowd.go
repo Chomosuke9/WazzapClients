@@ -210,8 +210,9 @@ func gather(ctx context.Context, srv *server, dir string, n, talk int) (*crowd, 
 	}
 	for i := range n {
 		c.people = append(c.people, &person{n: i, phone: fmt.Sprintf("628990000%03d", i+1),
-			up: make(chan struct{}), rnd: rand.New(rand.NewPCG(1, uint64(i)))})
+			up: make(chan struct{})})
 	}
+	c.begin(0)
 	// A few at a time: linking is mostly waiting for the server.
 	var (
 		wg   sync.WaitGroup
@@ -387,6 +388,14 @@ func (c *crowd) group(phone string) (types.JID, error) {
 	return info.JID, nil
 }
 
+// begin has everyone start over with what they write in this round, which
+// is then the same for each executable.
+func (c *crowd) begin(round int) {
+	for _, p := range c.people {
+		p.rnd = rand.New(rand.NewPCG(uint64(round), uint64(p.n)))
+	}
+}
+
 // say has the talkers send n messages, one in two to the group, rate a
 // second (0: as fast as they go), and returns the IDs.
 func (c *crowd) say(phone string, group types.JID, n int, rate float64) ([]string, error) {
@@ -405,7 +414,8 @@ func (c *crowd) say(phone string, group types.JID, n int, rate float64) ([]strin
 	for t := range c.talk {
 		p := c.people[t]
 		wg.Go(func() {
-			// Each talker has its own messages, the same in every run.
+			// Each talker has its own messages, whatever the others do: only
+			// which message an answer quotes goes by who was first.
 			for i := t; i < n; i += c.talk {
 				j := job{n: i, at: start}
 				if rate > 0 {
@@ -419,21 +429,20 @@ func (c *crowd) say(phone string, group types.JID, n int, rate float64) ([]strin
 				// Talkers take turns: an even lap writes to the group, an
 				// odd one in private, half the talkers each way around.
 				toGroup := (i/c.talk+t)%2 == 0
-				to, text := types.NewJID(phone, types.DefaultUserServer), privateText(p.rnd)
+				to := types.NewJID(phone, types.DefaultUserServer)
 				if toGroup {
-					to, text = group, groupText(p.rnd)
+					to = group
 				}
-				msg := c.media.message(p.rnd, text)
-				if toGroup && p.rnd.IntN(4) == 0 {
+				msg, text := c.media.write(p.rnd, toGroup)
+				if ext := msg.GetExtendedTextMessage(); ext != nil {
 					mu.Lock()
 					old, ok := last[(t+1)%c.talk]
 					mu.Unlock()
 					if ok {
-						text = pick(p.rnd, answers)
-						msg = &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: proto.String(text), ContextInfo: &waE2E.ContextInfo{
+						ext.ContextInfo = &waE2E.ContextInfo{
 							StanzaID: proto.String(old.id), Participant: proto.String(old.from),
 							QuotedMessage: &waE2E.Message{Conversation: proto.String(old.text)},
-						}}}
+						}
 					}
 				}
 				id := p.cli.GenerateMessageID()

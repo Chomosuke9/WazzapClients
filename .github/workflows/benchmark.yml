@@ -8,7 +8,8 @@ on:
   # go to the branch "benchmarks", and the website shows them.
   release:
     types: [published]
-  # By hand; on a release's tag, as if it had just been published.
+  # By hand. On a release's tag it's measured as if it had just been
+  # published, but the website shows that only with "publish".
   workflow_dispatch:
     inputs:
       base:
@@ -16,6 +17,10 @@ on:
       rounds:
         description: Rounds
         default: '3'
+      publish:
+        description: On a release's tag, show the results on the website (only without another base, and with 3 rounds)
+        type: boolean
+        default: false
   # A pull request labeled "benchmark".
   pull_request:
     types: [labeled, synchronize]
@@ -57,6 +62,7 @@ jobs:
       tag: ${{ steps.versions.outputs.tag }}
       previous: ${{ steps.versions.outputs.previous }}
       date: ${{ steps.versions.outputs.date }}
+      publish: ${{ steps.versions.outputs.publish }}
 
     steps:
       - uses: actions/checkout@v7
@@ -70,8 +76,14 @@ jobs:
         id: versions
         env:
           GH_TOKEN: ${{ github.token }}
+          PUBLISH: ${{ github.event_name == 'release' || inputs.publish || false }}
         run: |
           new=new base=base tag= previous= date=
+          # The website's numbers are all measured the same way.
+          if [ "$PUBLISH" = true ] && { [ "$GITHUB_REF_TYPE" != tag ] || [ -n "$BASE" ] || [ "$ROUNDS" != 3 ]; }; then
+            echo "::error::Only a release's tag, without another base and with 3 rounds, can go to the website"
+            exit 1
+          fi
           if [ "$GITHUB_REF_TYPE" = tag ]; then
             tag=$GITHUB_REF_NAME
             date=$(gh release view "$tag" --json publishedAt --jq '.publishedAt // ""')
@@ -85,7 +97,8 @@ jobs:
           if [ -n "$BASE" ] || [ -z "$tag" ]; then
             BASE=${BASE:-main}
             commit=$(git rev-parse --verify -q "origin/$BASE^{commit}" || git rev-parse --verify "$BASE^{commit}")
-            # Versions before server.json connect to WhatsApp alone.
+            # Versions before server.json connect to WhatsApp alone
+            # (crowdbench refuses them too).
             if git cat-file -e "$commit:internal/wa/server.go"; then
               previous=$BASE
             else
@@ -100,6 +113,7 @@ jobs:
             echo "tag=$tag"
             echo "previous=$previous"
             echo "date=$date"
+            echo "publish=$PUBLISH"
           } | tee -a "$GITHUB_OUTPUT"
 
       - uses: actions/setup-go@v7
@@ -176,12 +190,12 @@ jobs:
           if-no-files-found: ignore
           retention-days: 90
 
-  # Only when nothing got lost in either job: the website keeps the last
-  # release's numbers otherwise.
+  # Only when the release lost nothing in either job: the website keeps the
+  # last one's numbers otherwise.
   website:
     name: Show on the website
     needs: crowd
-    if: needs.crowd.outputs.tag != ''
+    if: needs.crowd.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

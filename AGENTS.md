@@ -1053,7 +1053,9 @@ cmd/crowdbench/    what a busy account costs (CPU, memory, catching up, flows' a
                    server (PrivWa, built by privwa/Dockerfile) where made-up people write to it and to a group of 128:
                    words, photos, stickers, interactive messages, and commands for its flows (flows/). In the
                    background (-headless) or, with -window, with its window on an X server, where xdotool opens the
-                   group and scrolls it. .github/workflows/benchmark.yml runs both against the base's build: by hand,
+                   group and scrolls it; there the drawing takes all the processor it gets, so compare what a frame
+                   costs, never the CPU over a while. The last -app is the one tested: what the others lose is only told.
+                   .github/workflows/benchmark.yml runs both against the base's build: by hand,
                    for a pull request labeled "benchmark", for benchmark/** branches, and for each release as
                    it's published, against the one before it: release.sh keeps that in the branch "benchmarks", and the
                    website is built again. Linux only

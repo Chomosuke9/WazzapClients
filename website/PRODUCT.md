@@ -99,9 +99,10 @@ the README say it once, briefly, and spend their space and pictures on what What
 - "In a busy group, without a window": what the latest release took on a private test server with made-up accounts, never on
   WhatsApp (`../cmd/crowdbench`). GitHub measures each release as it's published, and the page reads the results from the
   branch `benchmarks` (`releases.go`): nothing there is typed by hand. Only what was measured without a window is shown:
-  GitHub's machines have no GPU, so with one the numbers are worse than on anyone's computer. Times vary by about 7%
-  from run to run, so they're rounded, and only a difference of 10% or more from the release before is told. Machines
-  differ, so the earlier releases' times aren't listed.
+  GitHub's machines have no GPU, so with a window the numbers are worse than on anyone's computer. Times vary by about 7%
+  from run to run, so they're rounded, and a difference from the release before is told only when it's 10% or more and no
+  round of one reaches into the other's. Quiet memory is PSS with what was swapped out, as in the charts; the peak is
+  resident memory, the only peak the kernel keeps. Machines differ, so the earlier releases' times aren't listed.
 - The comparison's WhatsApp Web picture (`img/web-dark.webp`, `img/web-light.webp`) is the real one in Chromium, 25 December
   2026. The page's own elements were copied and filled with made-up chats; the incoming bubbles were rebuilt with WhatsApp
   Web's own colors, since the chat it was taken in has none. Three things were painted over afterwards, after what other

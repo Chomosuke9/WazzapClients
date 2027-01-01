@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -58,6 +59,40 @@ func newApp(exe, dir, phone string, srv *server, port int) (*app, error) {
 	return &app{exe: exe, dir: dir, phone: phone, port: port}, os.WriteFile(filepath.Join(dir, "server.json"), conf, 0o600)
 }
 
+// offline are the environment's settings that leave the app no way to
+// WhatsApp, or to anywhere else: a proxy where nobody listens. What goes to
+// server.json's server takes no proxy (internal/wa/server.go), so an app that
+// doesn't read that file reaches nothing.
+var offline = []string{"HTTP_PROXY=http://127.0.0.1:1", "HTTPS_PROXY=http://127.0.0.1:1", "NO_PROXY=", "no_proxy="}
+
+// check makes sure the executable goes where server.json says, before it's
+// given a number to link: v0.69.0 and older don't read the file, and would
+// ask WhatsApp for a pairing code. One that reads it refuses a broken one.
+func (e exe) check(ctx context.Context, dir string, port int) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "server.json"), []byte("{"), 0o600); err != nil {
+		return err
+	}
+	a := &app{exe: e.path, dir: dir, port: port}
+	if err := a.start(); err != nil {
+		return err
+	}
+	defer a.stop()
+	select {
+	case <-a.done:
+		if !strings.Contains(a.said(), "server.json") {
+			return fmt.Errorf("it quit, but not over its server.json; it said:\n%s", a.said())
+		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(10 * time.Second):
+		return errors.New("it doesn't read server.json (v0.69.0 and older don't), so it would link on WhatsApp")
+	}
+}
+
 func (a *app) start() error {
 	args := []string{"-data", a.dir}
 	if !a.window {
@@ -67,6 +102,14 @@ func (a *app) start() error {
 	// On $DISPLAY, where xdotool works, and without the desktop's tray and
 	// notifications.
 	a.cmd.Env = append(os.Environ(), "WAYLAND_DISPLAY=", "EGL_PLATFORM=x11", "DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent")
+	a.cmd.Env = append(a.cmd.Env, offline...)
+	if a.window {
+		// Mesa writes down how long each frame took, whatever the app's version.
+		if err := os.MkdirAll(a.frameDir(), 0o700); err != nil {
+			return err
+		}
+		a.cmd.Env = append(a.cmd.Env, "GALLIUM_HUD=frametime", "GALLIUM_HUD_VISIBLE=false", "GALLIUM_HUD_DUMP_DIR="+a.frameDir())
+	}
 	out, err := a.cmd.StdoutPipe()
 	if err != nil {
 		return err
@@ -364,18 +407,91 @@ func (a *app) cpu() (time.Duration, error) {
 	return time.Duration(user+sys) * 10 * time.Millisecond, nil
 }
 
-// memory is a line of /proc's status, such as VmHWM (the most it had) or
-// RssAnon (its own memory, without the executable's pages), in MB.
-func (a *app) memory(key string) (float64, error) {
-	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", a.cmd.Process.Pid))
+// memory adds up lines of one of the app's files in /proc, in MB.
+func (a *app) memory(file string, keys ...string) (float64, error) {
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/%s", a.cmd.Process.Pid, file))
 	if err != nil {
 		return 0, err
 	}
-	for l := range strings.Lines(string(b)) {
-		if v, ok := strings.CutPrefix(l, key+":"); ok {
-			kb, err := strconv.ParseFloat(strings.Fields(v)[0], 64)
-			return kb / 1024, err
+	var mb float64
+	for _, key := range keys {
+		found := false
+		for l := range strings.Lines(string(b)) {
+			if v, ok := strings.CutPrefix(l, key+":"); ok {
+				kb, err := strconv.ParseFloat(strings.Fields(v)[0], 64)
+				if err != nil {
+					return 0, fmt.Errorf("/proc's %s: %q", file, l)
+				}
+				mb, found = mb+kb/1024, true
+				break
+			}
+		}
+		if !found {
+			return 0, fmt.Errorf("no %s in /proc's %s", key, file)
 		}
 	}
-	return 0, fmt.Errorf("no %s in /proc's status", key)
+	return mb, nil
+}
+
+func (a *app) frameDir() string { return filepath.Join(a.dir, "frames") }
+
+// frames are how long each frame of the window took so far, from the end of
+// the one before, in ms.
+func (a *app) frames() ([]float64, error) {
+	files, err := filepath.Glob(filepath.Join(a.frameDir(), "frametime*"))
+	if err != nil {
+		return nil, err
+	}
+	if len(files) != 1 {
+		return nil, fmt.Errorf("%d logs of the window's frames, not 1: Mesa's drivers write it (GALLIUM_HUD)", len(files))
+	}
+	b, err := os.ReadFile(files[0])
+	if err != nil {
+		return nil, err
+	}
+	// Up to the last line's end: it may be writing the next one.
+	lines := strings.Fields(string(b[:bytes.LastIndexByte(b, '\n')+1]))
+	took := make([]float64, len(lines))
+	for i, l := range lines {
+		if took[i], err = strconv.ParseFloat(l, 64); err != nil {
+			return nil, fmt.Errorf("the log of the window's frames: %w", err)
+		}
+	}
+	return took, nil
+}
+
+// drawing is what the window's frames cost over a while. The processor draws
+// them without a pause, so a slower frame makes fewer of them, and not more
+// work in all: only the cost of one tells.
+type drawing struct {
+	a   *app
+	cpu time.Duration
+	n   int
+}
+
+func (a *app) drawing() (drawing, error) {
+	cpu, err := a.cpu()
+	if err != nil {
+		return drawing{}, err
+	}
+	took, err := a.frames()
+	return drawing{a, cpu, len(took)}, err
+}
+
+// end gives the processor time a frame took since d began, and how long it
+// was at the median, both in ms.
+func (d drawing) end() (cpu, took float64, err error) {
+	now, err := d.a.drawing()
+	if err != nil {
+		return 0, 0, err
+	}
+	all, err := d.a.frames()
+	if err != nil {
+		return 0, 0, err
+	}
+	n := now.n - d.n
+	if n < 20 {
+		return 0, 0, fmt.Errorf("the window drew %d frames: too few to measure one", n)
+	}
+	return ms(now.cpu-d.cpu) / float64(n), median(all[d.n:now.n]), nil
 }

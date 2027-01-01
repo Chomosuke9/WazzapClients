@@ -170,7 +170,7 @@ func measureWindow(ctx context.Context, c *crowd, a *app, r *result) error {
 	}
 	picture(ctx, fmt.Sprintf("%s-%d-flows", r.App, r.Round))
 
-	before, err := a.cpu()
+	drawn, err := a.drawing()
 	if err != nil {
 		return err
 	}
@@ -182,11 +182,12 @@ func measureWindow(ctx context.Context, c *crowd, a *app, r *result) error {
 	if err := wheel(ctx, false, notches); err != nil {
 		return err
 	}
-	after, err := a.cpu()
+	cpu, took, err := drawn.end()
 	if err != nil {
 		return err
 	}
-	r.set("scroll", ms(after-before)/(2*notches))
+	r.set("scroll_frame", cpu)
+	r.set("scroll_time", took)
 	if err := r.peak(a); err != nil {
 		return err
 	}

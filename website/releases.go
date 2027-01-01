@@ -23,7 +23,7 @@ type release struct {
 	Idle, Peak      string   // MB
 	CatchUp, Flow   string   // seconds and milliseconds, rounded: they vary by 7% or so
 	Previous        string   // the release before, measured beside it, "" for none
-	Changes         []string // what's clearly different from it
+	Changes         []string // what's clearly different from it: by 10% or more, in every round
 	Older           []*release
 	when            time.Time
 }
@@ -68,6 +68,10 @@ func readRelease(path string) (*release, error) {
 		Background    struct {
 			People, Talkers, Missed int
 			Medians                 map[string]map[string]float64
+			Rounds                  []struct {
+				App    string
+				Values map[string]float64
+			}
 		}
 	}
 	if err := json.Unmarshal(b, &f); err != nil {
@@ -87,14 +91,28 @@ func readRelease(path string) (*release, error) {
 		return r, nil
 	}
 	r.Previous = f.Previous
-	// Under 10% may be chance.
+	// apart tells whether the two differ by more than chance: all of one's
+	// rounds are over all of the other's (crowdbench warns by the same rule).
+	apart := func(key string) bool {
+		var a, b []float64
+		for _, x := range f.Background.Rounds {
+			switch v, ok := x.Values[key]; {
+			case !ok:
+			case x.App == f.Previous:
+				a = append(a, v)
+			case x.App == f.Tag:
+				b = append(b, v)
+			}
+		}
+		return len(a) > 1 && len(b) > 1 && (slices.Min(a) > slices.Max(b) || slices.Min(b) > slices.Max(a))
+	}
 	for _, x := range []struct{ key, more, less string }{
 		{"idle", "%d%% more memory when quiet", "%d%% less memory when quiet"},
 		{"peak", "%d%% more memory at most", "%d%% less memory at most"},
 		{"catchup", "%d%% slower to catch up", "%d%% faster to catch up"},
 		{"flow", "%d%% slower answers from flows", "%d%% faster answers from flows"},
 	} {
-		if was[x.key] <= 0 {
+		if was[x.key] <= 0 || !apart(x.key) {
 			continue
 		}
 		switch by := int(math.Round(100 * (now[x.key]/was[x.key] - 1))); {

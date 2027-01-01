@@ -12,11 +12,14 @@
 // shows its window on $DISPLAY, an X server of its own such as Xvfb's,
 // where xdotool opens the group and scrolls it: photos and stickers are
 // downloaded and drawn only then. Without a GPU there the drawing counts as
-// processor time, so its numbers only compare two executables.
+// processor time, so its numbers only compare two executables, by what a
+// frame costs (see drawing).
 //
 // Each round links a new account for each executable, in turns, and the
-// report gives the medians. It exits with 1 when a message got lost or a
-// flow didn't answer.
+// report gives the medians. The last -app is the one being tested: it exits
+// with 1 when that one lost a message or its flows didn't answer. Those
+// before it are there to compare with, and what goes wrong with them is only
+// told.
 package main
 
 import (
@@ -49,6 +52,11 @@ func (a *apps) Set(s string) error {
 	name, path, ok := strings.Cut(s, "=")
 	if !ok {
 		name, path = "app", s
+	}
+	for _, e := range *a {
+		if e.name == name {
+			return fmt.Errorf("two are called %q: name them, as in -app old=./wazzap", name)
+		}
 	}
 	*a = append(*a, exe{name, path})
 	return nil
@@ -91,9 +99,10 @@ func (r *result) lose(c *crowd, a *app, ids []string) error {
 	return err
 }
 
-// peak notes the most memory the app has had since it started.
+// peak notes the most memory the app has had since it started, as the
+// kernel keeps it: resident memory, which counts shared pages whole.
 func (r *result) peak(a *app) error {
-	mb, err := a.memory("VmHWM")
+	mb, err := a.memory("status", "VmHWM")
 	r.set("peak", mb)
 	return err
 }
@@ -110,38 +119,52 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	lost, err := run(ctx)
-	if err != nil {
+	if err := run(ctx); err != nil {
 		log.Fatal(err)
-	}
-	if lost > 0 {
-		log.Fatalf("%d messages or flows' answers never arrived", lost)
 	}
 }
 
-func run(ctx context.Context) (lost int, err error) {
+// warn says what the run's page on GitHub should show too.
+func warn(title, text string) {
+	if os.Getenv("GITHUB_ACTIONS") != "" {
+		fmt.Printf("::warning title=%s::%s\n", title, strings.ReplaceAll(text, "\n", "%0A"))
+		return
+	}
+	log.Printf("%s: %s", title, text)
+}
+
+// appPort is where the app's own server listens.
+const appPort = 18650
+
+func run(ctx context.Context) error {
 	tmp, err := os.MkdirTemp("", "crowdbench")
 	if err != nil {
-		return 0, err
+		return err
 	}
 	defer os.RemoveAll(tmp)
+	for i, e := range executable {
+		if err := e.check(ctx, filepath.Join(tmp, fmt.Sprint("check", i)), appPort); err != nil {
+			return fmt.Errorf("%s isn't measured: %w", e.name, err)
+		}
+	}
 	srv, err := newServer(ctx, *serverAddr, os.Getenv("WA_API_PASSWORD"))
 	if err != nil {
-		return 0, err
+		return err
 	}
 	began := time.Now()
 	dir := cmp.Or(*crowdDir, tmp)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return 0, err
+		return err
 	}
 	c, err := gather(ctx, srv, dir, *people-1, *talkers)
 	if err != nil {
-		return 0, fmt.Errorf("gathering the crowd: %w", err)
+		return fmt.Errorf("gathering the crowd: %w", err)
 	}
 	defer c.leave()
 	log.Printf("%d people online after %s", len(c.people), time.Since(began).Round(time.Second))
 
 	var all []result
+	tested := executable[len(executable)-1]
 	number := time.Now().Unix() % 1e7 // a number nobody has on a server used before
 	for round := range *rounds {
 		order := slices.Clone(executable)
@@ -149,11 +172,15 @@ func run(ctx context.Context) (lost int, err error) {
 			slices.Reverse(order) // whatever drifts over time hits both
 		}
 		for _, e := range order {
+			if !slices.Contains(executable, e) {
+				continue // it failed in an earlier round
+			}
 			number++
+			c.begin(round + 1)
 			r := &result{App: e.name, Round: round + 1, Values: map[string]float64{}}
-			a, err := newApp(e.path, filepath.Join(tmp, fmt.Sprint(number)), fmt.Sprintf("62877%07d", number), srv, 18650)
+			a, err := newApp(e.path, filepath.Join(tmp, fmt.Sprint(number)), fmt.Sprintf("62877%07d", number), srv, appPort)
 			if err != nil {
-				return 0, err
+				return err
 			}
 			if *windowed {
 				err = measureWindow(ctx, c, a, r)
@@ -162,40 +189,67 @@ func run(ctx context.Context) (lost int, err error) {
 			}
 			a.stop()
 			if err != nil {
-				return 0, fmt.Errorf("%s, round %d: %w", e.name, round+1, err)
+				err = fmt.Errorf("%s, round %d: %w", e.name, round+1, err)
+				if e == tested || ctx.Err() != nil {
+					return err
+				}
+				// A bug of an older version's mustn't keep the new one from
+				// being measured.
+				warn("Nothing to compare with", err.Error())
+				executable = slices.DeleteFunc(executable, func(x exe) bool { return x == e })
+				all = slices.DeleteFunc(all, func(r result) bool { return r.App == e.name })
+				continue
 			}
 			log.Printf("%s, round %d: %+v", e.name, round+1, *r)
 			all = append(all, *r)
-			lost += r.Lost + r.Silent
 		}
 	}
 	if *jsonOut != "" {
 		b, err := json.MarshalIndent(summary(all), "", "\t")
 		if err != nil {
-			return 0, err
+			return err
 		}
 		if err := os.WriteFile(*jsonOut, append(b, '\n'), 0o644); err != nil {
-			return 0, err
+			return err
 		}
 	}
 	text := report(all)
 	fmt.Print(text)
-	if os.Getenv("GITHUB_ACTIONS") != "" {
-		for _, w := range heavier(all) {
-			fmt.Printf("::warning title=Heavier::%s\n", w)
-		}
+	for _, w := range heavier(all) {
+		warn("Heavier", w)
 	}
 	if *mdOut != "" {
 		f, err := os.OpenFile(*mdOut, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 		if err != nil {
-			return 0, err
+			return err
 		}
 		_, err = f.WriteString(text)
 		if err = errors.Join(err, f.Close()); err != nil {
-			return 0, err
+			return err
 		}
 	}
-	return lost, nil
+	for _, e := range executable {
+		n := lost(all, e.name)
+		if n == 0 {
+			continue
+		}
+		if e == tested {
+			err = fmt.Errorf("%s: %d messages or flows' answers never arrived", e.name, n)
+		} else {
+			warn("Lost", fmt.Sprintf("%s, which is only compared with: %d messages or flows' answers never arrived", e.name, n))
+		}
+	}
+	return err
+}
+
+// lost is how many messages and flows' answers never came, in all rounds.
+func lost(all []result, app string) (n int) {
+	for _, r := range all {
+		if r.App == app {
+			n += r.Lost + r.Silent
+		}
+	}
+	return n
 }
 
 // prepare links the app's account, makes the group and gives the app its
@@ -233,6 +287,12 @@ func live(ctx context.Context, c *crowd, a *app, r *result, group types.JID) err
 	if err != nil {
 		return err
 	}
+	var drawn drawing
+	if a.window {
+		if drawn, err = a.drawing(); err != nil {
+			return err
+		}
+	}
 	ids, err := c.say(a.phone, group, *liveCount, *rate)
 	if err != nil {
 		return err
@@ -245,11 +305,19 @@ func live(ctx context.Context, c *crowd, a *app, r *result, group types.JID) err
 		return err
 	}
 	time.Sleep(time.Second)
-	after, err := a.cpu()
-	if err != nil {
-		return err
+	if a.window {
+		cpu, _, err := drawn.end()
+		if err != nil {
+			return err
+		}
+		r.set("live_frame", cpu)
+	} else {
+		after, err := a.cpu()
+		if err != nil {
+			return err
+		}
+		r.set("live_cpu", ms(after-before)/float64(len(ids)))
 	}
-	r.set("live_cpu", ms(after-before)/float64(len(ids)))
 	took := c.latencies()
 	if len(took) == 0 {
 		return errors.New("no receipt came")
@@ -276,7 +344,9 @@ func ask(ctx context.Context, c *crowd, a *app, r *result, group types.JID) erro
 	}
 	slices.Sort(took)
 	r.set("flow", ms(took[len(took)/2]))
-	r.set("flow_cpu", ms(after-before)/float64(len(took)))
+	if !a.window { // its frames take the processor too
+		r.set("flow_cpu", ms(after-before)/float64(len(took)))
+	}
 	return nil
 }
 
@@ -297,7 +367,9 @@ func rest(ctx context.Context, a *app, r *result) error {
 		return err
 	}
 	r.set("idle_cpu", 100*float64(after-before)/float64(*idle))
-	mb, err := a.memory("RssAnon")
+	// As the website counts memory: what's the app's own and its part of
+	// what it shares, swapped out or not.
+	mb, err := a.memory("smaps_rollup", "Pss", "SwapPss")
 	r.set("idle", mb)
 	return err
 }
@@ -355,13 +427,15 @@ var rows = []struct{ key, name, format string }{
 	{"catchup_cpu", "Start: CPU a missed message, starting included", "%.2f ms"},
 	{"open", "Opening the group, until it's read", "%.0f ms"},
 	{"live_cpu", "Online: CPU a message", "%.2f ms"},
+	{"live_frame", "Online: CPU a frame", "%.1f ms"},
 	{"delivered", "Online: sent to delivered (PrivWa holds each 300 ms)", "%.0f ms"},
 	{"flow", "Flows: answer after", "%.0f ms"},
 	{"flow_cpu", "Flows: CPU an answer", "%.1f ms"},
-	{"scroll", "Scrolling: CPU a wheel notch", "%.1f ms"},
+	{"scroll_frame", "Scrolling: CPU a frame", "%.1f ms"},
+	{"scroll_time", "Scrolling: time a frame", "%.1f ms"},
 	{"stalls", "Window stuck for 2 s or more, times", "%.0f"},
-	{"peak", "Peak memory", "%.0f MB"},
-	{"idle", "Idle: memory", "%.0f MB"},
+	{"peak", "Peak memory (resident)", "%.0f MB"},
+	{"idle", "Idle: memory (PSS)", "%.0f MB"},
 	{"idle_cpu", "Idle: CPU, of one core", "%.2f %%"},
 	{"lost", "Messages lost", "%.0f"},
 	{"silent", "Flows that didn't answer", "%.0f"},

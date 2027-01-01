@@ -96,6 +96,21 @@ func upload(ctx context.Context, p *person, dir string) (*media, error) {
 	return m, nil
 }
 
+// write makes up someone's next message, and the words in it. One in four
+// in the group is an extended text, an answer to what someone else said.
+func (m *media) write(r *rand.Rand, toGroup bool) (*waE2E.Message, string) {
+	if !toGroup {
+		text := privateText(r)
+		return m.message(r, text), text
+	}
+	if r.IntN(4) == 0 {
+		text := pick(r, answers)
+		return &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: proto.String(text)}}, text
+	}
+	text := groupText(r)
+	return m.message(r, text), text
+}
+
 // message is what someone says: words mostly, and then a photo, a sticker
 // or an interactive message.
 func (m *media) message(r *rand.Rand, text string) *waE2E.Message {

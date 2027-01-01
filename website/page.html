@@ -88,7 +88,7 @@
       <li>{{.}}</li>{{end}}
     </ul>
 {{else if .Previous}}    <p>That's about the same as {{.Previous}} on the same machine.</p>
-{{end}}    <p class="fine">These are medians from <a href="https://github.com/chomosuke9/wazzapclients/blob/main/.github/workflows/benchmark.yml">one of GitHub's machines</a>, on a server of our own and not on WhatsApp. The app ran with <code>-headless</code>. With its window it takes more, as above.</p>
+{{end}}    <p class="fine">These are medians from <a href="https://github.com/chomosuke9/wazzapclients/blob/main/.github/workflows/benchmark.yml">one of GitHub's machines</a>, on a server of our own and not on WhatsApp. The app ran with <code>-headless</code>. With its window it takes more, as above. Quiet memory is counted as in the charts. The most it took is what Linux keeps track of, which counts shared memory whole.</p>
 {{if .Older}}    <details>
       <summary>Earlier releases</summary>
       <div class="scroll"><table>

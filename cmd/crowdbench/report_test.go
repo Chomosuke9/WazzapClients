@@ -1,8 +1,15 @@
 package main
 
 import (
+	"context"
+	"math/rand/v2"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/polymorfa/hypermeow/proto/waE2E"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestReport(t *testing.T) {
@@ -15,18 +22,82 @@ func TestReport(t *testing.T) {
 			result{App: "v1.1.0", Round: i + 1, Lost: i, Values: map[string]float64{"peak": 95 + n, "flow": 95 + 10*n, "idle_cpu": 0.1}})
 	}
 	// flow is 17% more at the median, but the two's rounds overlap.
-	if h := heavier(all); len(h) != 1 || h[0] != "Peak memory: 81 MB in v1.0.0, 96 MB in v1.1.0" {
+	if h := heavier(all); len(h) != 1 || h[0] != "Peak memory (resident): 81 MB in v1.0.0, 96 MB in v1.1.0" {
 		t.Errorf("heavier: %q", h)
 	}
 	s := summary(all)
 	if s.Medians["v1.1.0"]["peak"] != 96 || s.Medians["v1.1.0"]["lost"] != 1 {
 		t.Errorf("medians: %v", s.Medians)
 	}
-	if _, ok := s.Medians["v1.0.0"]["scroll"]; ok {
+	if _, ok := s.Medians["v1.0.0"]["scroll_frame"]; ok {
 		t.Error("a median of what wasn't measured")
 	}
 	text := report(all)
-	if !strings.Contains(text, "| Peak memory | 81 MB (80 MB – 82 MB) | 96 MB (95 MB – 97 MB) | +19 % |") || strings.Contains(text, "Scrolling") {
+	if !strings.Contains(text, "| Peak memory (resident) | 81 MB (80 MB – 82 MB) | 96 MB (95 MB – 97 MB) | +19 % |") || strings.Contains(text, "Scrolling") {
 		t.Error(text)
+	}
+}
+
+func TestLost(t *testing.T) {
+	all := []result{{App: "old", Lost: 2, Silent: 1}, {App: "new"}, {App: "old", Lost: 1}}
+	if lost(all, "old") != 4 || lost(all, "new") != 0 {
+		t.Errorf("old %d, new %d", lost(all, "old"), lost(all, "new"))
+	}
+}
+
+// An executable that doesn't mind a broken server.json would go to WhatsApp.
+func TestCheck(t *testing.T) {
+	if testing.Short() {
+		t.Skip("waits 10 s")
+	}
+	dir := t.TempDir()
+	for name, want := range map[string]struct{ script, err string }{
+		"reads it": {"echo \"$2/server.json: unexpected EOF\"; exit 1", ""},
+		"crashes":  {"echo no libraries; exit 1", "not over its server.json"},
+		"ignores":  {"exec sleep 30", "link on WhatsApp"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(dir, strings.ReplaceAll(name, " ", "-"))
+			if err := os.WriteFile(path, []byte("#!/bin/sh\n"+want.script+"\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			err := exe{name, path}.check(context.Background(), path+"-data", 1)
+			if want.err == "" && err != nil || want.err != "" && (err == nil || !strings.Contains(err.Error(), want.err)) {
+				t.Errorf("%v, want %q", err, want.err)
+			}
+		})
+	}
+}
+
+// Everyone writes the same in a round, whatever was measured before.
+func TestSameMessages(t *testing.T) {
+	m := &media{}
+	for i := range photoCount {
+		m.photos = append(m.photos, &waE2E.ImageMessage{FileLength: proto.Uint64(uint64(i))})
+	}
+	for i := range stickerCount {
+		m.stickers = append(m.stickers, &waE2E.StickerMessage{FileLength: proto.Uint64(uint64(i))})
+	}
+	c := &crowd{people: []*person{{n: 0, rnd: rand.New(rand.NewPCG(9, 9))}, {n: 1}}}
+	write := func(round int) string {
+		c.begin(round)
+		var b strings.Builder
+		for i := range 400 {
+			msg, _ := m.write(c.people[i%2].rnd, i%4 < 2)
+			data, err := proto.MarshalOptions{Deterministic: true}.Marshal(msg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b.Write(data)
+		}
+		return b.String()
+	}
+	one := write(1)
+	if write(1) != one {
+		t.Error("a round's messages differ from one executable to the next")
+	}
+	if write(2) == one {
+		t.Error("two rounds have the same messages")
 	}
 }
