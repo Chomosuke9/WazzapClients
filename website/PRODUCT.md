@@ -44,7 +44,10 @@ the README say it once, briefly, and spend their space and pictures on what What
 
 ## Operating Context
 
-- The site is static. `go run .` in this folder builds `public/` from `page.html`, `check.html`, `style.css`, the scripts, `img/`,
+- There are two pages: `page.html` (made into `index.html`), with one benchmark, the main account next to WhatsApp Web (the
+  owner's wish, January 2027), and `benchmarks.html` with all of them and how they were measured.
+- The site is static. `go run .` in this folder builds `public/` from `page.html`, `benchmarks.html`,
+  `check.html`, `style.css`, the scripts, `img/`,
   `bench/*.json`, `../README.md`, `../docs/*.md` and `../docs/flows/`. The build fails on a link inside the page that
   leads nowhere.
 - Flows are drawn, tried and checked on the page by a copy of the app's rules in JavaScript: `flow.js` reads, checks and
@@ -96,6 +99,14 @@ the README say it once, briefly, and spend their space and pictures on what What
 - The same again of the main account alone (`bench/one-open.json`, `bench/one-closed.json`), with the other two offline. The
   default performance settings and emoji style came from a test build of the same commit that ignored the stored ones and
   didn't start the background accounts, so nothing of the developer's was changed.
+- "<release> in a busy group", on `benchmarks.html`: what the latest release took on a private test server with made-up
+  accounts, never on WhatsApp (`../cmd/crowdbench`), beside the release before it. GitHub measures each release as it's
+  published, and the page reads the results from the branch `benchmarks` (`releases.go`): nothing there is typed by hand,
+  and until a release was measured the page says so. The lines are the round whose highest memory is the median, and the
+  other numbers are medians of three rounds. Memory is PSS with what was swapped out, as in the other charts. Times are
+  rounded to two digits, and a difference from the release before is put in words only when it's 10% or more and no round of
+  one reaches into the other's. GitHub's machines have no GPU, so with its window the app takes more there than on anyone's
+  computer, and the page says that. Machines differ, so only memory is compared from release to release.
 - The comparison's WhatsApp Web picture (`img/web-dark.webp`, `img/web-light.webp`) is the real one in Chromium, 25 December
   2026. The page's own elements were copied and filled with made-up chats; the incoming bubbles were rebuilt with WhatsApp
   Web's own colors, since the chat it was taken in has none. Three things were painted over afterwards, after what other

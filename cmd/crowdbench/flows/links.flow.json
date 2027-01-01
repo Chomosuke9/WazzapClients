@@ -1,0 +1,10 @@
+{
+  "wazzapFlow": 1,
+  "name": "No group links",
+  "about": "Looks at every message of a group for links to other groups.",
+  "blocks": [
+    { "id": 1, "kind": "message", "match": "regex", "lines": ["chat\\.whatsapp\\.com/[A-Za-z0-9]{10,}"], "where": "groups", "from": "everyone" },
+    { "id": 2, "kind": "send", "text": "No links to other groups, please.", "quote": true }
+  ],
+  "links": [ { "from": 1, "to": 2 } ]
+}

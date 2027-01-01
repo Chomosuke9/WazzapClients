@@ -12,24 +12,10 @@
 <meta property="og:description" content="A light WhatsApp client that can answer for you, for Windows and Linux.">
 <meta property="og:image" content="https://chomosuke9.github.io/WazzapClients/img/app-default-dark.webp">
 <meta name="twitter:card" content="summary_large_image">
-<link rel="icon" href="img/icon.png">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Roboto+Flex:opsz,wdth,wght@8..144,25..151,100..1000&amp;family=Anton&amp;family=Roboto+Mono:wght@400;500&amp;display=swap">
-<link rel="stylesheet" href="style.css">
-<script>try { const p = localStorage.getItem('palette'); if (/^(catppuccin|tokyonight|gruvbox|everforest|solarized|ayu)$/.test(p)) document.documentElement.dataset.pal = p } catch {}</script>
-</head>
+{{template "links"}}</head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
-<header class="top">
-  <a class="brand" href="#top"><img src="img/icon.png" alt="" width="32" height="32">WazzapClients</a>
-  <nav aria-label="Site">
-    <a href="#bots">Bots</a>
-    <a href="#features">Features</a>
-    <a href="#docs-start">Docs</a>
-    <a href="https://github.com/chomosuke9/wazzapclients">GitHub</a>
-    <a class="get" href="#install">Download</a>
-  </nav>
-</header>
+{{template "top" ""}}
 
 <main id="main">
 <div id="showcase">
@@ -62,29 +48,7 @@
   <p class="lead">The developer's main account, for {{.Length}} each: WhatsApp Web and WazzapClients from the moment they were opened, and WazzapClients again from the moment its window was closed, when messages, notifications and bots go on in the background.</p>
 {{template "chart" .One}}
   <p class="fine">Watched once each, while nobody was using them. WhatsApp Web was still working when the time was up, so it may take less once it's done. WazzapClients takes more after hours of use, and with more accounts.</p>
-  <div class="more">
-    <h3>With three accounts</h3>
-    <p>WazzapClients with three accounts connected at the same time:</p>
-    <ul>
-      <li><b>The main account</b></li>
-      <li><b>A spare account</b>, which isn't busy</li>
-      <li><b>A bot's account</b>, which is very busy</li>
-    </ul>
-    <p><b>Most of its performance settings were turned up all the way</b>: a 128 MB picture cache (32 by default), 64 MB for animated emojis (16), unlimited stickers playing (6), and Least CPU, which lets more memory pile up.</p>
-{{template "chart" .Three}}
-    <p class="fine">The climb near the end with the window open is from using the app. The accounts share one process, so there is no telling them apart. WhatsApp Web had one account, so it can't be compared with these.</p>
-  </div>
-  <details>
-    <summary>How it was measured</summary>
-    <ul>
-      <li>On {{.Date}}, on Linux {{.Kernel}} with an {{.CPU}}. The computer was in use for other things meanwhile, and short of free memory. Nothing was measured on Windows, and WhatsApp's own app for it wasn't either.</li>
-      <li>WhatsApp Web ran in the developer's own Chromium 160.0.8184.0, already logged in and in the only tab. The browser's one extension counts too, with 36 MB at the end and under a second of CPU time.</li>
-      <li>WazzapClients was the build that became v0.68.0, which fixes memory that grew over hours; {{.Length}} are too short to show that. With one account it was on the default performance settings.</li>
-      <li>Memory is what all of a program's processes hold for themselves, with their part of what they share and what was swapped out (PSS). Graphics memory isn't in it.</li>
-      <li>CPU time is what all of them used over the {{.Length}}, starting included when the window was open.</li>
-      <li>To measure it yourself: <a href="https://github.com/chomosuke9/wazzapclients/tree/main/website/bench"><code>website/bench</code></a>.</li>
-    </ul>
-  </details>
+  <p class="all"><a href="benchmarks.html">See how it was measured, and the other benchmarks</a></p>
 </section>
 {{end}}
 <section class="facts" aria-label="In numbers">
@@ -293,16 +257,7 @@
 </div>
 </main>
 
-<footer>
-  <p>WazzapClients is not affiliated with, endorsed by or sponsored by WhatsApp LLC or Meta Platforms, Inc. "WhatsApp" is a trademark of WhatsApp LLC, used only to say what the app works with.</p>
-  <nav aria-label="Project">
-    <a href="https://github.com/chomosuke9/wazzapclients">Source</a>
-    <a href="https://github.com/chomosuke9/wazzapclients/releases">Releases</a>
-    <a href="https://github.com/chomosuke9/wazzapclients/issues">Issues</a>
-    <a href="https://github.com/chomosuke9/wazzapclients/blob/main/LICENSE">MPL-2.0</a>
-    <a href="https://github.com/chomosuke9/wazzapclients/blob/main/THIRD_PARTY_NOTICES.md">Third-party notices</a>
-  </nav>
-</footer>
+{{template "foot"}}
 <div class="toast" id="toast" role="status"></div>
 <svg hidden><!-- Material Symbols, Apache-2.0; the fork is the app's own -->{{.FlowIcons}}<symbol id="i-f-if" viewBox="0 0 100 100"><path d="M13 50H36M36 50 56 26H86M73 13 86 26 73 39M36 50 56 74H86M73 61 86 74 73 87" fill="none" stroke="currentColor" stroke-width="8.8" stroke-linecap="round" stroke-linejoin="round"/></symbol></svg>
 <script src="calc.js"></script>
@@ -316,14 +271,7 @@
 </body>
 </html>
 {{define "chart"}}    <div class="meter">
-      <div class="graph">
-        <div class="area" aria-hidden="true">
-          {{range .Ticks}}<i style="top:{{.Top}}%"><span>{{.MB}}{{if eq .MB "0"}} MB{{end}}</span></i>{{end}}
-          <svg viewBox="0 0 {{.Last}} {{.Top}}" preserveAspectRatio="none">{{range .Runs}}<path class="l-{{.ID}}" d="{{.Path}}"/>{{end}}</svg>
-          {{range .Runs}}<s class="l-{{.ID}}" style="top:{{.EndTop}}%"></s>{{if .Label}}<b style="top:{{.Label}}%">{{.Name}}</b>{{end}}{{end}}
-        </div>
-        <div class="when"><p><span>Start</span><span>{{.Length}}</span></p></div>
-      </div>
+{{template "graph" .}}
       <table>
         <thead><tr><th scope="col"><span class="aloud">What was measured</span></th>{{range .Runs}}<th scope="col"><i class="l-{{.ID}}"></i>{{.Name}} <span>{{.What}}</span></th>{{end}}</tr></thead>
         <tbody>
@@ -337,3 +285,37 @@
         </tbody>
       </table>
     </div>{{end}}
+{{define "graph"}}      <div class="graph">
+        <div class="area" aria-hidden="true">
+          {{range .Ticks}}<i style="top:{{.Top}}%"><span>{{.MB}}{{if eq .MB "0"}} MB{{end}}</span></i>{{end}}
+          {{range $i, $p := .Parts}}{{if $i}}<u style="left:{{$p.Left}}%"></u>{{end}}{{end}}
+          <svg viewBox="0 0 {{.Last}} {{.Top}}" preserveAspectRatio="none">{{range .Lines}}<path class="l-{{.ID}}" d="{{.Path}}"/>{{end}}</svg>
+          {{range .Lines}}<s class="l-{{.ID}}" style="top:{{.EndTop}}%;left:{{.EndLeft}}%"></s>{{if .Label}}<b style="top:{{.Label}}%">{{.Name}}</b>{{end}}{{end}}
+        </div>
+        <div class="when">{{if .Parts}}<p class="parts">{{range .Parts}}<span style="width:{{.Width}}%">{{.Name}}</span>{{end}}</p>{{else}}<p><span>Start</span><span>{{.Length}}</span></p>{{end}}</div>
+      </div>{{end}}
+{{define "links"}}<link rel="icon" href="img/icon.png">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Roboto+Flex:opsz,wdth,wght@8..144,25..151,100..1000&amp;family=Anton&amp;family=Roboto+Mono:wght@400;500&amp;display=swap">
+<link rel="stylesheet" href="style.css">
+<script>try { const p = localStorage.getItem('palette'); if (/^(catppuccin|tokyonight|gruvbox|everforest|solarized|ayu)$/.test(p)) document.documentElement.dataset.pal = p } catch {}</script>{{end}}
+{{define "top"}}<header class="top">
+  <a class="brand" href="{{.}}#top"><img src="img/icon.png" alt="" width="32" height="32">WazzapClients</a>
+  <nav aria-label="Site">
+    <a href="{{.}}#bots">Bots</a>
+    <a href="{{.}}#features">Features</a>
+    <a href="{{.}}#docs-start">Docs</a>
+    <a href="https://github.com/chomosuke9/wazzapclients">GitHub</a>
+    <a class="get" href="{{.}}#install">Download</a>
+  </nav>
+</header>{{end}}
+{{define "foot"}}<footer>
+  <p>WazzapClients is not affiliated with, endorsed by or sponsored by WhatsApp LLC or Meta Platforms, Inc. "WhatsApp" is a trademark of WhatsApp LLC, used only to say what the app works with.</p>
+  <nav aria-label="Project">
+    <a href="https://github.com/chomosuke9/wazzapclients">Source</a>
+    <a href="https://github.com/chomosuke9/wazzapclients/releases">Releases</a>
+    <a href="https://github.com/chomosuke9/wazzapclients/issues">Issues</a>
+    <a href="https://github.com/chomosuke9/wazzapclients/blob/main/LICENSE">MPL-2.0</a>
+    <a href="https://github.com/chomosuke9/wazzapclients/blob/main/THIRD_PARTY_NOTICES.md">Third-party notices</a>
+  </nav>
+</footer>{{end}}

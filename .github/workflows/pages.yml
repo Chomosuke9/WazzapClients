@@ -52,6 +52,21 @@ jobs:
           go vet ./...
           for f in *.js; do node --check "$f"; done
 
+      # What the latest releases cost (benchmark.yml), once there is one.
+      - name: Get the releases' benchmarks
+        run: |
+          found=0
+          git ls-remote --exit-code --heads origin benchmarks > /dev/null || found=$?
+          case $found in
+          0)
+            git fetch -q --depth 1 origin benchmarks
+            mkdir website/releases
+            git archive FETCH_HEAD | tar -x -C website/releases
+            ;;
+          2) echo "no release was measured yet" ;;
+          *) exit "$found" ;;
+          esac
+
       # Fails on a link inside the page that leads nowhere.
       - name: Build
         working-directory: website

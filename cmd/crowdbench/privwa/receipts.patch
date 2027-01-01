@@ -1,0 +1,61 @@
+For PrivWa (https://github.com/SheIITear/PrivWa), and like it under the AGPL-3.0.
+
+PrivWa relays each ack and each receipt of a group's message to everyone in
+the group. This sends them to the message's author, and to the reader's own
+other devices once it's read or played, as WhatsApp does: in a group of 128
+the rest took most of the server's time.
+
+diff --git a/lib/wa/session/routing.ex b/lib/wa/session/routing.ex
+index 13e790a..d6be5b5 100644
+--- a/lib/wa/session/routing.ex
++++ b/lib/wa/session/routing.ex
+@@ -108,8 +108,7 @@ defmodule WA.Session.Routing do
+ 
+     if cls == "message" and is_binary(id) and id != "" and is_binary(to) and to != "" do
+       if is_group_jid(to) do
+-        group = Groups.get(to)
+-        targets = if group, do: Groups.member_device_jids(group), else: []
++        targets = group_receipt_targets(node, to, state)
+ 
+         Enum.reduce(targets, {:ok, state}, fn target, {:ok, acc} ->
+           receipt =
+@@ -203,6 +202,9 @@ defmodule WA.Session.Routing do
+         node["tag"] == "message" and Enum.any?(Codec.children(node), &(&1["tag"] == "enc")) ->
+           [to]
+ 
++        node["tag"] == "receipt" and is_group_jid(to) ->
++          group_receipt_targets(node, to, state)
++
+         is_group_jid(to) ->
+           case Groups.get(to) do
+             nil -> []
+@@ -263,6 +265,29 @@ defmodule WA.Session.Routing do
+     end
+   end
+ 
++  # Who an ack or a receipt for a group's message goes to: its author (the
++  # `participant`), and the reader's own other devices once it's read or
++  # played. Relaying it to every member made one message in a group of N cost
++  # N * N stanzas. Without an author it still goes to everyone.
++  defp group_receipt_targets(node, group_jid, state) do
++    case {Groups.get(group_jid), attr(node, "participant")} do
++      {nil, _} ->
++        []
++
++      {_group, author} when is_binary(author) and author != "" ->
++        own =
++          if node["tag"] == "receipt" and attr(node, "type") not in [nil, "", "delivery", "inactive", "retry"] and
++               is_binary(state.jid),
++             do: Groups.device_jids_for_user(state.jid),
++             else: []
++
++        Enum.uniq(Groups.device_jids_for_user(author) ++ own)
++
++      {group, _} ->
++        Groups.member_device_jids(group)
++    end
++  end
++
+   # A 1:1 <message> that carries exactly one device target with one pairwise
+   # `<enc>` and no top-level ciphertext (the shape used for both regular DMs
+   # and separately-sent sender-key distributions).

@@ -26,6 +26,24 @@ type chart struct {
 	Last, Top int
 	Ticks     []tick
 	Runs      []*run
+	Parts     []part // what went on, from left to right; nil for one thing
+}
+
+// Lines are the runs in the order they're drawn: a release over the one
+// before it, which is named second and often takes the same.
+func (c *chart) Lines() []*run {
+	if c.Parts == nil {
+		return c.Runs
+	}
+	lines := slices.Clone(c.Runs)
+	slices.Reverse(lines)
+	return lines
+}
+
+// part is a part of a chart, from Left % to Width % on.
+type part struct {
+	Name        string
+	Left, Width float64
 }
 
 type tick struct {
@@ -45,6 +63,7 @@ type run struct {
 	GPU, Procs int
 	Path       string
 	EndTop     float64
+	EndLeft    float64
 	Label      float64 // where its name goes in the box, 0 for nowhere
 }
 
@@ -114,7 +133,7 @@ func draw(all []watched, high float64, kinds ...kind) *chart {
 		end, sorted := w.MB[c.Last], slices.Sorted(slices.Values(w.MB))
 		r := &run{kind: kinds[i], End: thousands(end), Median: thousands(sorted[len(sorted)/2]), High: thousands(sorted[len(sorted)-1]),
 			CPU: seconds10(w.CPU), Core: fmt.Sprintf("%.1f", w.CPU/seconds*100),
-			GPU: int(math.Round(w.GPU)), Procs: w.Procs, Path: drawn(w.MB, c.Top), EndTop: top(end)}
+			GPU: int(math.Round(w.GPU)), Procs: w.Procs, Path: drawn(w.MB, c.Top), EndTop: top(end), EndLeft: 100}
 		// Each name once, if there are several, over the part of its line it covers on a
 		// phone, where that's the most.
 		if kinds[0].Name != kinds[len(kinds)-1].Name && (i == 0 || kinds[i-1].Name != r.Name) {

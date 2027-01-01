@@ -1049,6 +1049,16 @@ cmd/wazzap/        desktop app entry point (-demo for fake data, -debug for prot
 cmd/screenshot/    headless renderer that writes UI previews to PNG (for docs and review)
 cmd/memprobe/      memory benchmark (Windows and Linux): clicks through stored or demo chats, prints memory;
                    -scroll scrolls instead and prints frame times and the frame rate
+cmd/crowdbench/    what a busy account costs (CPU, memory, catching up, flows' answers): runs the executable on a private
+                   server (PrivWa, built by privwa/Dockerfile) where made-up people write to it and to a group of 128:
+                   words, photos, stickers, interactive messages, and commands for its flows (flows/). In the
+                   background (-headless) or, with -window, with its window on an X server, where xdotool opens the
+                   group and scrolls it; there the drawing takes all the processor it gets, so compare what a frame
+                   costs, never the CPU over a while. The last -app is the one tested: what the others lose is only told.
+                   .github/workflows/benchmark.yml runs both against the base's build: by hand,
+                   for a pull request labeled "benchmark", for benchmark/** branches, and for each release as
+                   it's published, against the one before it: release.sh keeps that in the branch "benchmarks", and the
+                   website is built again. Linux only
 cmd/winres/        draws the app icon (icon.App) into the .exe's resources, installer/wazzap.ico
                    and installer/linux/icons; run `go generate ./cmd/wazzap` after changing the
                    icon, and commit them all
@@ -1489,9 +1499,11 @@ internal/accounts/ the WhatsApp accounts linked on this computer (accounts.json)
                    is open (Mode: off, a check every 5 to 60 minutes, or always connected)
                    and when it last checked
 website/           the website (https://chomosuke9.github.io/WazzapClients/), a Go module of its own: `cd website &&
-                   go run .` builds it into website/public (gitignored) from page.html, the docs and the README, and
-                   .github/workflows/pages.yml puts it on GitHub Pages on a push to main. website/PRODUCT.md says what
-                   it's for and what its numbers come from; flow.js follows internal/bot's rules, so change both
+                   go run .` builds it into website/public (gitignored) from page.html, the docs and the README, with the
+                   benchmarks on a page of their own (benchmarks.html, releases.go), and .github/workflows/pages.yml puts it
+                   on GitHub Pages on a push to main, with the latest releases' numbers from the branch "benchmarks" in
+                   website/releases (gitignored; without them that page says so). website/PRODUCT.md says what it's for and
+                   what its numbers come from; flow.js follows internal/bot's rules, so change both
 patches/           go-text, Gio and hypermeow patches and apply.sh, which builds third_party/
                    (gitignored)
 ```
@@ -1736,6 +1748,11 @@ go run ./cmd/wazzap -background  # start in the tray, without a window
 # Headless: no window, tray or notifications, only the watch's server. Links from the
 # terminal (QR code in text, or a number typed for a pairing code), -phone, or /login:
 go run ./cmd/wazzap -headless -host localhost,tailscale -port 8642 -token <token>
+# A busy account, two builds compared (the server as in cmd/crowdbench/privwa/Dockerfile):
+WA_API_PASSWORD=... go run ./cmd/crowdbench -app main=./wazzap-main -app new=./wazzap-new
+# The same with their windows (Xvfb, xdotool and ImageMagick); -shots keeps screenshots:
+WA_API_PASSWORD=... xvfb-run -s "-screen 0 1200x780x24" go run ./cmd/crowdbench -window -shots shots -rate 5 -live 200 \
+    -missed 500 -app main=./wazzap-main -app new=./wazzap-new
 # On a private server, for tests: a folder with its server.json (internal/wa/server.go):
 go run ./cmd/wazzap -headless -data <folder> -phone 628123456789
 go run ./cmd/screenshot        # render preview PNGs into ./docs/

@@ -1,6 +1,6 @@
 // Command website builds the project's site into public/: the showcase in
-// page.html, with README.md and docs/*.md as its documentation. Run it here,
-// after changing any of them:
+// page.html, with README.md and docs/*.md as its documentation, and the
+// benchmarks in benchmarks.html. Run it here, after changing any of them:
 //
 //	go run .
 //
@@ -74,22 +74,25 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	page, err := template.ParseFiles("page.html")
+	release, err := readReleases("releases")
 	if err != nil {
 		log.Fatal(err)
 	}
-	var out bytes.Buffer
-	if err := page.Execute(&out, map[string]any{"Docs": docs, "FlowIcons": icons, "Bench": bench}); err != nil {
+	files, err := template.ParseFiles("page.html", "benchmarks.html")
+	if err != nil {
 		log.Fatal(err)
 	}
-	// A link inside the page that leads nowhere is a mistake here or in the docs.
-	for _, m := range regexp.MustCompile(` id="([^"]+)"`).FindAllSubmatch(out.Bytes(), -1) {
-		ids[string(m[1])] = true
-	}
-	for _, m := range regexp.MustCompile(` href="#([^"]+)"`).FindAllSubmatch(out.Bytes(), -1) {
-		if !ids[string(m[1])] {
-			log.Fatalf("no element for the link #%s", m[1])
+	pages := []struct{ from, to string }{{"page.html", "index.html"}, {"benchmarks.html", "benchmarks.html"}}
+	made := map[string][]byte{}
+	for _, p := range pages {
+		var out bytes.Buffer
+		if err := files.ExecuteTemplate(&out, p.from, map[string]any{"Docs": docs, "FlowIcons": icons, "Bench": bench, "Release": release}); err != nil {
+			log.Fatal(err)
 		}
+		made[p.to] = out.Bytes()
+	}
+	if err := checkLinks(made); err != nil {
+		log.Fatal(err)
 	}
 	if err := os.RemoveAll("public"); err != nil {
 		log.Fatal(err)
@@ -106,10 +109,40 @@ func main() {
 			log.Fatal(err)
 		}
 	}
-	if err := os.WriteFile("public/index.html", out.Bytes(), 0o644); err != nil {
-		log.Fatal(err)
+	for name, b := range made {
+		if err := os.WriteFile(filepath.Join("public", name), b, 0o644); err != nil {
+			log.Fatal(err)
+		}
 	}
 	fmt.Println("wrote public/")
+}
+
+var (
+	idAttr   = regexp.MustCompile(` id="([^"]+)"`)
+	pageLink = regexp.MustCompile(` href="([\w-]+\.html)?(?:#([^"]+))?"`)
+)
+
+// checkLinks finds links between the pages, or inside one, that lead
+// nowhere: a mistake here or in the docs.
+func checkLinks(pages map[string][]byte) error {
+	ids := map[string]bool{} // page#id
+	for name, b := range pages {
+		for _, m := range idAttr.FindAllSubmatch(b, -1) {
+			ids[name+"#"+string(m[1])] = true
+		}
+	}
+	for name, b := range pages {
+		for _, m := range pageLink.FindAllSubmatch(b, -1) {
+			to, id := string(m[1]), string(m[2])
+			if to == "" {
+				to = name
+			}
+			if pages[to] == nil || id != "" && !ids[to+"#"+id] {
+				return fmt.Errorf("%s: nothing at the link %s#%s", name, to, id)
+			}
+		}
+	}
+	return nil
 }
 
 var (
