@@ -2,12 +2,15 @@ package main
 
 import (
 	"context"
+	"errors"
 	"math/rand/v2"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/polymorfa/hypermeow/proto/waE2E"
 	"google.golang.org/protobuf/proto"
@@ -103,5 +106,28 @@ func TestSameMessages(t *testing.T) {
 	}
 	if write(2) == one {
 		t.Error("two rounds have the same messages")
+	}
+}
+
+// A part's memory is watched until it's done, and the highest kept.
+func TestDuring(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("crowdbench needs Linux")
+	}
+	a := &app{exe: "/bin/sleep", cmd: exec.Command("/bin/sleep", "10")}
+	if err := a.cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer a.cmd.Process.Kill()
+	r := &result{Values: map[string]float64{}}
+	bad := errors.New("bad")
+	if err := r.during(a, "busy", func() error { time.Sleep(3*sampled - sampled/2); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.during(a, "quiet", func() error { return bad }); err != bad {
+		t.Errorf("%v, not what went wrong", err)
+	}
+	if len(r.Memory) != 2 || r.Memory[0].Of != "busy" || len(r.Memory[0].MB) != 3 || r.Values["high"] <= 0 {
+		t.Errorf("%+v, %v", r.Memory, r.Values)
 	}
 }

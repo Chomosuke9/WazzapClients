@@ -30,6 +30,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"math"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -88,6 +89,49 @@ type result struct {
 	Lost   int                `json:"lost"`   // messages that never arrived
 	Silent int                `json:"silent"` // flows that never answered
 	Values map[string]float64 `json:"values"` // by the keys of rows
+	Memory []stretch          `json:"memory"`
+}
+
+// stretch is the app's memory during a part of a round, in MB, a sample
+// every sampled.
+type stretch struct {
+	Of string    `json:"of"`
+	MB []float64 `json:"mb"`
+}
+
+// sampled is how often the app's memory is looked at. Adding up its pages
+// takes the kernel a millisecond or two.
+const sampled = 250 * time.Millisecond
+
+// during watches the app's memory while f runs, in which it mustn't be
+// started or stopped.
+func (r *result) during(a *app, of string, f func() error) error {
+	s := stretch{Of: of}
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for t := time.NewTicker(sampled); ; {
+			mb, err := a.pss()
+			if err != nil {
+				return // it quit, which f will say
+			}
+			s.MB = append(s.MB, math.Round(mb*10)/10)
+			select {
+			case <-t.C:
+			case <-stop:
+				t.Stop()
+				return
+			}
+		}
+	}()
+	err := f()
+	close(stop)
+	<-done
+	if len(s.MB) > 0 {
+		r.Memory = append(r.Memory, s)
+		r.Values["high"] = max(r.Values["high"], slices.Max(s.MB))
+	}
+	return err
 }
 
 func (r *result) set(key string, v float64) { r.Values[key] = v }
@@ -200,7 +244,7 @@ func run(ctx context.Context) error {
 				all = slices.DeleteFunc(all, func(r result) bool { return r.App == e.name })
 				continue
 			}
-			log.Printf("%s, round %d: %+v", e.name, round+1, *r)
+			log.Printf("%s, round %d: lost %d, silent %d, %v", e.name, round+1, r.Lost, r.Silent, r.Values)
 			all = append(all, *r)
 		}
 	}
@@ -367,9 +411,7 @@ func rest(ctx context.Context, a *app, r *result) error {
 		return err
 	}
 	r.set("idle_cpu", 100*float64(after-before)/float64(*idle))
-	// As the website counts memory: what's the app's own and its part of
-	// what it shares, swapped out or not.
-	mb, err := a.memory("smaps_rollup", "Pss", "SwapPss")
+	mb, err := a.pss()
 	r.set("idle", mb)
 	return err
 }
@@ -380,10 +422,12 @@ func measure(ctx context.Context, c *crowd, a *app, r *result) error {
 	if err != nil {
 		return err
 	}
-	if err := live(ctx, c, a, r, group); err != nil {
-		return err
-	}
-	if err := ask(ctx, c, a, r, group); err != nil {
+	if err := r.during(a, "busy", func() error {
+		if err := live(ctx, c, a, r, group); err != nil {
+			return err
+		}
+		return ask(ctx, c, a, r, group)
+	}); err != nil {
 		return err
 	}
 
@@ -399,14 +443,9 @@ func measure(ctx context.Context, c *crowd, a *app, r *result) error {
 	if err := a.start(); err != nil {
 		return err
 	}
-	_, at, err := a.waitStored(ctx, ids, 20*time.Second)
-	if err != nil {
+	if err := r.during(a, "catchup", func() error { return r.caughtUp(ctx, c, a, ids) }); err != nil {
 		return err
 	}
-	if err := r.lose(c, a, ids); err != nil {
-		return err
-	}
-	r.set("catchup", ms(at.Sub(a.started)))
 	used, err := a.cpu()
 	if err != nil {
 		return err
@@ -415,7 +454,17 @@ func measure(ctx context.Context, c *crowd, a *app, r *result) error {
 	if err := r.peak(a); err != nil {
 		return err
 	}
-	return rest(ctx, a, r)
+	return r.during(a, "quiet", func() error { return rest(ctx, a, r) })
+}
+
+// caughtUp waits for what the app missed.
+func (r *result) caughtUp(ctx context.Context, c *crowd, a *app, ids []string) error {
+	_, at, err := a.waitStored(ctx, ids, 20*time.Second)
+	if err != nil {
+		return err
+	}
+	r.set("catchup", ms(at.Sub(a.started)))
+	return r.lose(c, a, ids)
 }
 
 func ms(d time.Duration) float64 { return float64(d) / float64(time.Millisecond) }
@@ -435,6 +484,7 @@ var rows = []struct{ key, name, format string }{
 	{"scroll_time", "Scrolling: time a frame", "%.1f ms"},
 	{"stalls", "Window stuck for 2 s or more, times", "%.0f"},
 	{"peak", "Peak memory (resident)", "%.0f MB"},
+	{"high", "Highest memory (PSS)", "%.0f MB"},
 	{"idle", "Idle: memory (PSS)", "%.0f MB"},
 	{"idle_cpu", "Idle: CPU, of one core", "%.2f %%"},
 	{"lost", "Messages lost", "%.0f"},
@@ -450,13 +500,14 @@ type results struct {
 	Rate    float64                       `json:"rate"`
 	Live    int                           `json:"live"`
 	Missed  int                           `json:"missed"`
+	Every   float64                       `json:"every"` // seconds between a stretch's samples
 	Apps    []string                      `json:"apps"`
 	Medians map[string]map[string]float64 `json:"medians"`
 	Rounds  []result                      `json:"rounds"`
 }
 
 func summary(all []result) results {
-	s := results{Window: *windowed, People: *people, Talkers: *talkers, Rate: *rate, Live: *liveCount, Missed: *missed,
+	s := results{Window: *windowed, People: *people, Talkers: *talkers, Rate: *rate, Live: *liveCount, Missed: *missed, Every: sampled.Seconds(),
 		Medians: map[string]map[string]float64{}, Rounds: all}
 	for _, e := range executable {
 		s.Apps = append(s.Apps, e.name)

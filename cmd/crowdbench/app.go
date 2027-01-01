@@ -433,6 +433,10 @@ func (a *app) memory(file string, keys ...string) (float64, error) {
 	return mb, nil
 }
 
+// pss is the app's memory as the website counts it: its own and its part of
+// what it shares, swapped out or not.
+func (a *app) pss() (float64, error) { return a.memory("smaps_rollup", "Pss", "SwapPss") }
+
 func (a *app) frameDir() string { return filepath.Join(a.dir, "frames") }
 
 // frames are how long each frame of the window took so far, from the end of

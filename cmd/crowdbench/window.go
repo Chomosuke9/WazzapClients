@@ -120,78 +120,83 @@ func measureWindow(ctx context.Context, c *crowd, a *app, r *result) error {
 	if err := a.start(); err != nil {
 		return err
 	}
-	if err := a.show(ctx); err != nil {
-		return err
-	}
-	r.set("window", ms(time.Since(a.started)))
-	if err := a.online(ctx, time.Minute); err != nil {
-		return err
-	}
-	_, at, err := a.waitStored(ctx, ids, 20*time.Second)
-	if err != nil {
-		return err
-	}
-	if err := r.lose(c, a, ids); err != nil {
-		return err
-	}
-	r.set("catchup", ms(at.Sub(a.started)))
-	time.Sleep(2 * time.Second)
+	if err := r.during(a, "busy", func() error {
+		if err := a.show(ctx); err != nil {
+			return err
+		}
+		r.set("window", ms(time.Since(a.started)))
+		if err := a.online(ctx, time.Minute); err != nil {
+			return err
+		}
+		if err := r.caughtUp(ctx, c, a, ids); err != nil {
+			return err
+		}
+		time.Sleep(2 * time.Second)
 
-	// Opening it, until the writers hear that their messages were read.
-	for len(c.reads) > 0 {
-		<-c.reads
-	}
-	opened := time.Now()
-	if _, err := tool(ctx, "mousemove", strconv.Itoa(chatX), strconv.Itoa(chatY), "click", "1"); err != nil {
-		return err
-	}
-	select {
-	case <-c.reads:
-		r.set("open", ms(time.Since(opened)))
-	case <-time.After(15 * time.Second):
-		picture(ctx, fmt.Sprintf("%s-%d-not-opened", r.App, r.Round))
-		return errors.New("the group didn't open: nobody heard that their messages were read")
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	// To its end, where new messages show.
-	if _, err := tool(ctx, "mousemove", strconv.Itoa(endX), strconv.Itoa(endY), "click", "--repeat", "2", "--delay", "700", "1"); err != nil {
-		return err
-	}
-	time.Sleep(time.Second)
-	picture(ctx, fmt.Sprintf("%s-%d-open", r.App, r.Round))
+		// Opening it, until the writers hear that their messages were read.
+		for len(c.reads) > 0 {
+			<-c.reads
+		}
+		opened := time.Now()
+		if _, err := tool(ctx, "mousemove", strconv.Itoa(chatX), strconv.Itoa(chatY), "click", "1"); err != nil {
+			return err
+		}
+		select {
+		case <-c.reads:
+			r.set("open", ms(time.Since(opened)))
+		case <-time.After(15 * time.Second):
+			picture(ctx, fmt.Sprintf("%s-%d-not-opened", r.App, r.Round))
+			return errors.New("the group didn't open: nobody heard that their messages were read")
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		// To its end, where new messages show.
+		if _, err := tool(ctx, "mousemove", strconv.Itoa(endX), strconv.Itoa(endY), "click", "--repeat", "2", "--delay", "700", "1"); err != nil {
+			return err
+		}
+		time.Sleep(time.Second)
+		picture(ctx, fmt.Sprintf("%s-%d-open", r.App, r.Round))
 
-	if err := live(ctx, c, a, r, group); err != nil {
+		if err := live(ctx, c, a, r, group); err != nil {
+			return err
+		}
+		picture(ctx, fmt.Sprintf("%s-%d-live", r.App, r.Round))
+		if err := ask(ctx, c, a, r, group); err != nil {
+			return err
+		}
+		picture(ctx, fmt.Sprintf("%s-%d-flows", r.App, r.Round))
+		return nil
+	}); err != nil {
 		return err
 	}
-	picture(ctx, fmt.Sprintf("%s-%d-live", r.App, r.Round))
-	if err := ask(ctx, c, a, r, group); err != nil {
-		return err
-	}
-	picture(ctx, fmt.Sprintf("%s-%d-flows", r.App, r.Round))
 
-	drawn, err := a.drawing()
-	if err != nil {
+	if err := r.during(a, "scroll", func() error {
+		drawn, err := a.drawing()
+		if err != nil {
+			return err
+		}
+		const notches = 150
+		if err := wheel(ctx, true, notches); err != nil {
+			return err
+		}
+		picture(ctx, fmt.Sprintf("%s-%d-scrolled", r.App, r.Round))
+		if err := wheel(ctx, false, notches); err != nil {
+			return err
+		}
+		cpu, took, err := drawn.end()
+		if err != nil {
+			return err
+		}
+		r.set("scroll_frame", cpu)
+		r.set("scroll_time", took)
+		return nil
+	}); err != nil {
 		return err
 	}
-	const notches = 150
-	if err := wheel(ctx, true, notches); err != nil {
-		return err
-	}
-	picture(ctx, fmt.Sprintf("%s-%d-scrolled", r.App, r.Round))
-	if err := wheel(ctx, false, notches); err != nil {
-		return err
-	}
-	cpu, took, err := drawn.end()
-	if err != nil {
-		return err
-	}
-	r.set("scroll_frame", cpu)
-	r.set("scroll_time", took)
 	if err := r.peak(a); err != nil {
 		return err
 	}
-	if err := rest(ctx, a, r); err != nil {
+	if err := r.during(a, "quiet", func() error { return rest(ctx, a, r) }); err != nil {
 		return err
 	}
 	stalls, err := os.ReadFile(filepath.Join(a.dir, "stalls.log"))
