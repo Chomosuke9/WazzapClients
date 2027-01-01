@@ -1,0 +1,104 @@
+name: Benchmark
+
+# What WazzapClients costs in a busy account (cmd/crowdbench), against the
+# base's build on the same machine: runners differ too much from one another
+# for numbers of different runs to be compared.
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Compare with this branch, tag or commit
+        default: main
+      rounds:
+        description: Rounds
+        default: '3'
+  # A pull request labeled "benchmark".
+  pull_request:
+    types: [labeled, synchronize]
+  push:
+    branches: ['benchmark/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: benchmark-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  crowd:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'benchmark')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      BASE: ${{ inputs.base || github.event.pull_request.base.sha || 'main' }}
+      ROUNDS: ${{ inputs.rounds || '3' }}
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: Install Gio dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc pkg-config libwayland-dev libx11-dev libx11-xcb-dev \
+            libxkbcommon-x11-dev libgles2-mesa-dev libegl1-mesa-dev \
+            libffi-dev libxcursor-dev libxfixes-dev libvulkan-dev
+
+      - uses: actions/cache@v6
+        id: image
+        with:
+          path: privwa.tar.zst
+          key: privwa-${{ hashFiles('cmd/crowdbench/privwa/**') }}
+
+      - name: Build the private server
+        if: steps.image.outputs.cache-hit != 'true'
+        run: |
+          docker build -t privwa-bench cmd/crowdbench/privwa
+          docker save privwa-bench | zstd -T0 -o privwa.tar.zst
+
+      - name: Load the private server
+        if: steps.image.outputs.cache-hit == 'true'
+        run: zstd -dc privwa.tar.zst | docker load
+
+      - name: Build both versions
+        run: |
+          sh patches/apply.sh
+          go build -trimpath -o bin/new ./cmd/wazzap
+          go build -o bin/crowdbench ./cmd/crowdbench
+          commit=$(git rev-parse --verify -q "origin/$BASE^{commit}" || git rev-parse --verify "$BASE^{commit}")
+          git worktree add --detach "$RUNNER_TEMP/base" "$commit"
+          cd "$RUNNER_TEMP/base"
+          sh patches/apply.sh
+          go build -trimpath -o "$GITHUB_WORKSPACE/bin/base" ./cmd/wazzap
+
+      - name: Measure
+        run: |
+          WA_API_PASSWORD=$(openssl rand -hex 16)
+          export WA_API_PASSWORD
+          docker run -d --name privwa -p 127.0.0.1:17000:7000 \
+            -e WA_PUBLIC_HOST=127.0.0.1:17000 -e WA_API_PASSWORD \
+            -e SECRET_KEY_BASE="$(openssl rand -hex 48)" privwa-bench
+          curl -fsS --retry 30 --retry-all-errors --retry-delay 1 -o /dev/null http://127.0.0.1:17000/api/noise
+          bin/crowdbench -rounds "$ROUNDS" -json benchmark.json -md "$GITHUB_STEP_SUMMARY" \
+            -app base=bin/base -app new=bin/new
+
+      - name: The server's log
+        if: failure()
+        run: docker logs --tail 200 privwa
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: benchmark
+          path: benchmark.json
+          if-no-files-found: ignore
+          retention-days: 90

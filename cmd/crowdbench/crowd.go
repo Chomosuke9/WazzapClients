@@ -1,0 +1,371 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"math/rand/v2"
+	"net"
+	"net/http"
+	"net/url"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	whatsmeow "github.com/polymorfa/hypermeow"
+	waBinary "github.com/polymorfa/hypermeow/binary"
+	"github.com/polymorfa/hypermeow/proto/waE2E"
+	"github.com/polymorfa/hypermeow/store"
+	"github.com/polymorfa/hypermeow/store/sqlstore"
+	"github.com/polymorfa/hypermeow/types"
+	"github.com/polymorfa/hypermeow/types/events"
+	waLog "github.com/polymorfa/hypermeow/util/log"
+	"google.golang.org/protobuf/proto"
+	_ "modernc.org/sqlite"
+)
+
+// crowd is the made-up people: clients of their own, in this process, so
+// what the app costs is measured apart from them.
+type crowd struct {
+	ctx    context.Context
+	srv    *server
+	db     *sql.DB
+	store  *sqlstore.Container
+	people []*person
+	talk   int // the first so many write
+
+	sent sync.Map // message ID to the time.Time it was sent, until its receipt
+	mu   sync.Mutex
+	took []time.Duration // from a private message's sending to its receipt
+}
+
+type person struct {
+	n     int
+	phone string
+	cli   *whatsmeow.Client
+	up    chan struct{} // closed once it's logged in
+	once  sync.Once
+	rnd   *rand.Rand
+}
+
+// server is a PrivWa server and its panel. Everything here goes there,
+// whatever host it asks for: a test must never reach WhatsApp.
+type server struct {
+	addr string // host:port
+	pass string
+	ca   [32]byte
+	http *http.Client
+}
+
+func newServer(ctx context.Context, addr, pass string) (*server, error) {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.Proxy = nil
+	d := &net.Dialer{Timeout: 15 * time.Second}
+	t.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return d.DialContext(ctx, network, addr)
+	}
+	s := &server{addr: addr, pass: pass, http: &http.Client{Transport: t}}
+	var noise struct {
+		CA string `json:"ca_root_public"`
+	}
+	if err := s.api(ctx, "GET", "/api/noise", nil, &noise); err != nil {
+		return nil, err
+	}
+	ca, err := hex.DecodeString(noise.CA)
+	if err != nil || len(ca) != len(s.ca) {
+		return nil, fmt.Errorf("the server's Noise key: %q", noise.CA)
+	}
+	s.ca = [32]byte(ca)
+	return s, nil
+}
+
+func (s *server) api(ctx context.Context, method, path string, body, out any) error {
+	var b bytes.Buffer
+	if body != nil {
+		if err := json.NewEncoder(&b).Encode(body); err != nil {
+			return err
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, method, "http://"+s.addr+path, &b)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.SetBasicAuth("admin", s.pass)
+	resp, err := s.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("%s %s: HTTP %s", method, path, resp.Status)
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+// approve has the server's simulated phone accept phone's pairing code.
+func (s *server) approve(ctx context.Context, phone, code string) error {
+	var list struct {
+		Pending []struct {
+			Ref   string `json:"ref_id"`
+			Phone string `json:"phone"`
+		} `json:"pending"`
+	}
+	if err := s.api(ctx, "GET", "/api/pairings", nil, &list); err != nil {
+		return err
+	}
+	for _, r := range list.Pending {
+		if r.Phone == phone {
+			var ok struct{}
+			return s.api(ctx, "POST", "/api/pairings/"+url.PathEscape(r.Ref)+"/approve", map[string]string{"code": code}, &ok)
+		}
+	}
+	return fmt.Errorf("the server has no pairing of %s", phone)
+}
+
+// gather links n people, or brings back those dir has.
+func gather(ctx context.Context, srv *server, dir string, n, talk int) (*crowd, error) {
+	c := &crowd{ctx: ctx, srv: srv, talk: talk}
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "crowd.db")+
+		"?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(30000)&_pragma=synchronous(OFF)")
+	if err != nil {
+		return nil, err
+	}
+	c.db = db
+	db.SetMaxOpenConns(4)
+	c.store = sqlstore.NewWithDB(db, "sqlite", waLog.Noop)
+	if err := c.store.Upgrade(ctx); err != nil {
+		return nil, err
+	}
+	devices, err := c.store.GetAllDevices(ctx)
+	if err != nil {
+		return nil, err
+	}
+	known := map[string]*store.Device{}
+	for _, d := range devices {
+		if d.ID != nil {
+			known[d.ID.User] = d
+		}
+	}
+	for i := range n {
+		c.people = append(c.people, &person{n: i, phone: fmt.Sprintf("628990000%03d", i+1),
+			up: make(chan struct{}), rnd: rand.New(rand.NewPCG(1, uint64(i)))})
+	}
+	// A few at a time: linking is mostly waiting for the server.
+	var (
+		wg   sync.WaitGroup
+		next atomic.Int64
+		errs = make(chan error, 6)
+	)
+	for range cap(errs) {
+		wg.Go(func() {
+			for {
+				i := int(next.Add(1)) - 1
+				if i >= n {
+					return
+				}
+				p := c.people[i]
+				if err := c.join(p, known[p.phone]); err != nil {
+					errs <- fmt.Errorf("%s: %w", p.phone, err)
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+	select {
+	case err := <-errs:
+		return nil, err
+	default:
+		return c, nil
+	}
+}
+
+func (c *crowd) leave() {
+	for _, p := range c.people {
+		if p.cli != nil {
+			p.cli.Disconnect()
+		}
+	}
+	c.db.Close()
+}
+
+func (c *crowd) join(p *person, dev *store.Device) error {
+	linked := dev != nil
+	if !linked {
+		dev = c.store.NewDevice()
+	}
+	dev.PushName = nameOf(p.n)
+	p.cli = whatsmeow.NewClient(dev, waLog.Noop)
+	p.cli.SocketConfig = &whatsmeow.SocketConfig{URL: "ws://" + c.srv.addr + "/ws/chat", NoiseCertificateAuthority: &c.srv.ca}
+	p.cli.SetWebsocketHTTPClient(c.srv.http)
+	p.cli.SetPreLoginHTTPClient(c.srv.http)
+	p.cli.SetMediaHTTPClient(c.srv.http)
+	p.cli.RawNodeHandler = ignoreGroups
+	p.cli.AddEventHandler(func(evt any) {
+		switch evt := evt.(type) {
+		case *events.Connected:
+			p.once.Do(func() { close(p.up) })
+			go p.cli.SendPresence(c.ctx, types.PresenceAvailable) // brings the name too
+		case *events.Receipt:
+			c.receipt(evt)
+		}
+	})
+	if err := p.cli.Connect(); err != nil {
+		return err
+	}
+	if !linked {
+		time.Sleep(300 * time.Millisecond) // PrivWa sends no QR code to wait for
+		code, err := p.cli.PairPhone(c.ctx, p.phone, false, whatsmeow.PairClientChrome, "Chrome (Linux)")
+		if err != nil {
+			return err
+		}
+		if err := c.srv.approve(c.ctx, p.phone, code); err != nil {
+			return err
+		}
+	}
+	// The server closes the connection once it's linked, and now and then
+	// the client doesn't come back by itself.
+	for range 12 {
+		select {
+		case <-p.up:
+			return nil
+		case <-c.ctx.Done():
+			return c.ctx.Err()
+		case <-time.After(4 * time.Second):
+		}
+		if p.cli.Store.ID != nil {
+			p.cli.Disconnect()
+			p.cli.Connect()
+		}
+	}
+	return errors.New("didn't get online")
+}
+
+// ignoreGroups drops what comes from groups, before it's decrypted: the
+// crowd's own 127 copies of each message would take most of the computer.
+func ignoreGroups(_ context.Context, n *waBinary.Node) (*waBinary.Node, bool) {
+	ag := n.AttrGetter()
+	return nil, ag.OptionalJIDOrEmpty("from").Server == types.GroupServer &&
+		(n.Tag == "message" || n.Tag == "receipt" && ag.OptionalString("type") != "retry")
+}
+
+func (c *crowd) receipt(r *events.Receipt) {
+	for _, id := range r.MessageIDs {
+		if at, ok := c.sent.LoadAndDelete(id); ok {
+			c.mu.Lock()
+			c.took = append(c.took, time.Since(at.(time.Time)))
+			c.mu.Unlock()
+		}
+	}
+}
+
+// latencies hands out the times measured since the last call.
+func (c *crowd) latencies() []time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	t := c.took
+	c.took = nil
+	c.sent.Clear()
+	return t
+}
+
+// group makes a group of everyone and phone.
+func (c *crowd) group(phone string) (types.JID, error) {
+	all := []types.JID{types.NewJID(phone, types.DefaultUserServer)}
+	for _, p := range c.people[1:] {
+		all = append(all, types.NewJID(p.phone, types.DefaultUserServer))
+	}
+	info, err := c.people[0].cli.CreateGroup(c.ctx, whatsmeow.ReqCreateGroup{Name: "Busy group", Participants: all})
+	if err != nil {
+		return types.JID{}, err
+	}
+	if got := len(info.Participants); got != len(c.people)+1 {
+		return types.JID{}, fmt.Errorf("the group has %d people, not %d", got, len(c.people)+1)
+	}
+	return info.JID, nil
+}
+
+// say has the talkers send n messages, one in two to the group, rate a
+// second (0: as fast as they go), and returns the IDs.
+func (c *crowd) say(phone string, group types.JID, n int, rate float64) ([]string, error) {
+	type job struct {
+		n  int
+		at time.Time
+	}
+	var (
+		wg    sync.WaitGroup
+		mu    sync.Mutex
+		ids   []string
+		first error
+		start = time.Now()
+		last  = map[int]line{} // each talker's latest, for the next to answer
+	)
+	for t := range c.talk {
+		p := c.people[t]
+		wg.Go(func() {
+			// Each talker has its own messages, the same in every run.
+			for i := t; i < n; i += c.talk {
+				j := job{n: i, at: start}
+				if rate > 0 {
+					j.at = start.Add(time.Duration(float64(i) / rate * float64(time.Second)))
+				}
+				select {
+				case <-c.ctx.Done():
+					return
+				case <-time.After(time.Until(j.at)):
+				}
+				// Talkers take turns: an even lap writes to the group, an
+				// odd one in private, half the talkers each way around.
+				toGroup := (i/c.talk+t)%2 == 0
+				to, text := types.NewJID(phone, types.DefaultUserServer), privateText(p.rnd)
+				if toGroup {
+					to, text = group, groupText(p.rnd)
+				}
+				msg := &waE2E.Message{Conversation: proto.String(text)}
+				if toGroup && p.rnd.IntN(4) == 0 {
+					mu.Lock()
+					old, ok := last[(t+1)%c.talk]
+					mu.Unlock()
+					if ok {
+						text = pick(p.rnd, answers)
+						msg = &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: proto.String(text), ContextInfo: &waE2E.ContextInfo{
+							StanzaID: proto.String(old.id), Participant: proto.String(old.from),
+							QuotedMessage: &waE2E.Message{Conversation: proto.String(old.text)},
+						}}}
+					}
+				}
+				id := p.cli.GenerateMessageID()
+				if !toGroup {
+					c.sent.Store(id, time.Now())
+				}
+				_, err := p.cli.SendMessage(c.ctx, to, msg, whatsmeow.SendRequestExtra{ID: id})
+				mu.Lock()
+				if err != nil {
+					if first == nil {
+						first = fmt.Errorf("%s couldn't send: %w", p.phone, err)
+						log.Print(first)
+					}
+				} else {
+					ids = append(ids, id)
+					if toGroup {
+						last[t] = line{id, p.phone + "@" + types.DefaultUserServer, text}
+					}
+				}
+				mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	return ids, first
+}
+
+type line struct{ id, from, text string }

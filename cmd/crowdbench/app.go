@@ -1,0 +1,270 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+// token is the app's own, for its linking page.
+const token = "crowdbench"
+
+// app is WazzapClients without a window, as anyone would start it, with an
+// account on the test's server.
+type app struct {
+	exe, dir, phone string
+	port            int
+	cmd             *exec.Cmd
+	started         time.Time
+	done            chan struct{} // closed once it quit
+
+	mu    sync.Mutex
+	lines []string
+	news  chan struct{} // a line came
+}
+
+func newApp(exe, dir, phone string, srv *server, port int) (*app, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	// The app's own way to another server than WhatsApp (internal/wa/server.go).
+	conf, err := json.Marshal(map[string]string{"url": "ws://" + srv.addr + "/ws/chat", "ca": hex.EncodeToString(srv.ca[:])})
+	if err != nil {
+		return nil, err
+	}
+	return &app{exe: exe, dir: dir, phone: phone, port: port}, os.WriteFile(filepath.Join(dir, "server.json"), conf, 0o600)
+}
+
+func (a *app) start() error {
+	a.cmd = exec.Command(a.exe, "-headless", "-data", a.dir, "-host", "localhost",
+		"-port", strconv.Itoa(a.port), "-token", token)
+	out, err := a.cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	a.cmd.Stderr = a.cmd.Stdout
+	a.mu.Lock()
+	a.lines, a.news = nil, make(chan struct{}, 1)
+	a.mu.Unlock()
+	a.done = make(chan struct{})
+	a.started = time.Now()
+	if err := a.cmd.Start(); err != nil {
+		return err
+	}
+	go func() {
+		defer close(a.done)
+		for s := bufio.NewScanner(out); s.Scan(); {
+			a.mu.Lock()
+			a.lines = append(a.lines, s.Text())
+			a.mu.Unlock()
+			select {
+			case a.news <- struct{}{}:
+			default:
+			}
+		}
+		a.cmd.Wait()
+	}()
+	return nil
+}
+
+// stop quits it as Ctrl+C does.
+func (a *app) stop() {
+	if a.cmd == nil || a.cmd.Process == nil {
+		return
+	}
+	a.cmd.Process.Signal(syscall.SIGTERM)
+	select {
+	case <-a.done:
+	case <-time.After(20 * time.Second):
+		a.cmd.Process.Kill()
+		<-a.done
+	}
+	a.cmd = nil
+}
+
+// line waits for the app to print something that matches.
+func (a *app) line(ctx context.Context, want *regexp.Regexp, within time.Duration) ([]string, error) {
+	late := time.After(within)
+	for n := 0; ; {
+		a.mu.Lock()
+		fresh := a.lines[n:]
+		n = len(a.lines)
+		a.mu.Unlock()
+		for _, l := range fresh {
+			if m := want.FindStringSubmatch(l); m != nil {
+				return m, nil
+			}
+		}
+		select {
+		case <-a.news:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-a.done:
+			return nil, fmt.Errorf("the app quit; it said:\n%s", a.said())
+		case <-late:
+			return nil, fmt.Errorf("the app didn't say %q in %s; it said:\n%s", want, within, a.said())
+		}
+	}
+}
+
+func (a *app) said() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return strings.Join(a.lines, "\n")
+}
+
+var (
+	addressLine = regexp.MustCompile(`^\s*Linking page:`)
+	onlineLine  = regexp.MustCompile(`^Online as`)
+)
+
+// link starts it and links its account; it stays running. The code comes
+// from the linking page's API: -phone asks for one after the first QR code,
+// and PrivWa sends none.
+func (a *app) link(ctx context.Context, srv *server) error {
+	if err := a.start(); err != nil {
+		return err
+	}
+	if _, err := a.line(ctx, addressLine, 30*time.Second); err != nil {
+		return err
+	}
+	code, err := a.pairingCode(ctx)
+	if err != nil {
+		return err
+	}
+	if err := srv.approve(ctx, a.phone, code); err != nil {
+		return err
+	}
+	_, err = a.line(ctx, onlineLine, 60*time.Second)
+	return err
+}
+
+func (a *app) pairingCode(ctx context.Context) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "POST", fmt.Sprintf("http://127.0.0.1:%d/v1/login/code", a.port),
+		strings.NewReader(`{"phone":"`+a.phone+`"}`))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	var r struct {
+		Code  string `json:"code"`
+		Error string `json:"error"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&r); err != nil {
+		return "", err
+	}
+	if r.Code == "" {
+		return "", fmt.Errorf("no pairing code: HTTP %s %s", resp.Status, r.Error)
+	}
+	return r.Code, nil
+}
+
+// stored counts which of ids are in the app's database.
+func (a *app) stored(ids []string) (int, error) {
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(a.dir, "wazzap.db")+"?mode=ro&_pragma=busy_timeout(5000)")
+	if err != nil {
+		return 0, err
+	}
+	defer db.Close()
+	rows, err := db.Query(`SELECT id FROM wz_messages WHERE from_me = 0 AND kind = 0`)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	have := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return 0, err
+		}
+		have[id] = true
+	}
+	n := 0
+	for _, id := range ids {
+		if have[id] {
+			n++
+		}
+	}
+	return n, rows.Err()
+}
+
+// waitStored returns when the app has all of ids, or how many it has once
+// none has come for quiet.
+func (a *app) waitStored(ctx context.Context, ids []string, quiet time.Duration) (int, time.Time, error) {
+	last, since := -1, time.Now()
+	for {
+		n, err := a.stored(ids)
+		if err != nil {
+			return 0, time.Time{}, err
+		}
+		if n != last {
+			last, since = n, time.Now()
+		}
+		if n == len(ids) || time.Since(since) > quiet {
+			return n, since, nil
+		}
+		select {
+		case <-ctx.Done():
+			return n, since, ctx.Err()
+		case <-a.done:
+			return n, since, fmt.Errorf("the app quit; it said:\n%s", a.said())
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+// cpu is the processor time the app has used.
+func (a *app) cpu() (time.Duration, error) {
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", a.cmd.Process.Pid))
+	if err != nil {
+		return 0, err
+	}
+	// The name, in parentheses, may have spaces; utime and stime are the
+	// 12th and 13th fields after it, in hundredths of a second.
+	f := strings.Fields(string(b[strings.LastIndexByte(string(b), ')')+1:]))
+	if len(f) < 13 {
+		return 0, fmt.Errorf("/proc's stat: %q", b)
+	}
+	user, err1 := strconv.Atoi(f[11])
+	sys, err2 := strconv.Atoi(f[12])
+	if err1 != nil || err2 != nil {
+		return 0, fmt.Errorf("/proc's stat: %q", b)
+	}
+	return time.Duration(user+sys) * 10 * time.Millisecond, nil
+}
+
+// memory is a line of /proc's status, such as VmHWM (the most it had) or
+// RssAnon (its own memory, without the executable's pages), in MB.
+func (a *app) memory(key string) (float64, error) {
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", a.cmd.Process.Pid))
+	if err != nil {
+		return 0, err
+	}
+	for l := range strings.Lines(string(b)) {
+		if v, ok := strings.CutPrefix(l, key+":"); ok {
+			kb, err := strconv.ParseFloat(strings.Fields(v)[0], 64)
+			return kb / 1024, err
+		}
+	}
+	return 0, fmt.Errorf("no %s in /proc's status", key)
+}
