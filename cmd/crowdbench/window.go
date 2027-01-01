@@ -124,11 +124,13 @@ func measureWindow(ctx context.Context, c *crowd, a *app, r *result) error {
 	if err := a.online(ctx, time.Minute); err != nil {
 		return err
 	}
-	n, at, err := a.waitStored(ctx, ids, 20*time.Second)
+	_, at, err := a.waitStored(ctx, ids, 20*time.Second)
 	if err != nil {
 		return err
 	}
-	r.Lost += len(ids) - n
+	if err := r.lose(c, a, ids); err != nil {
+		return err
+	}
 	r.set("catchup", ms(at.Sub(a.started)))
 	time.Sleep(2 * time.Second)
 

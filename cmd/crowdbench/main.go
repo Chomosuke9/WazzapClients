@@ -84,6 +84,13 @@ type result struct {
 
 func (r *result) set(key string, v float64) { r.Values[key] = v }
 
+// lose notes which of ids never arrived.
+func (r *result) lose(c *crowd, a *app, ids []string) error {
+	n, err := a.lost(c, ids)
+	r.Lost += n
+	return err
+}
+
 // peak notes the most memory the app has had since it started.
 func (r *result) peak(a *app) error {
 	mb, err := a.memory("VmHWM")
@@ -205,8 +212,11 @@ func prepare(ctx context.Context, c *crowd, a *app, r *result) (types.JID, error
 	if err != nil {
 		return types.JID{}, err
 	}
-	n, _, err := a.waitStored(ctx, ids, 20*time.Second)
-	r.Lost += len(ids) - n
+	_, _, err = a.waitStored(ctx, ids, 20*time.Second)
+	if err != nil {
+		return types.JID{}, err
+	}
+	err = r.lose(c, a, ids)
 	time.Sleep(2 * time.Second)
 	return group, err
 }
@@ -222,11 +232,13 @@ func live(ctx context.Context, c *crowd, a *app, r *result, group types.JID) err
 	if err != nil {
 		return err
 	}
-	n, _, err := a.waitStored(ctx, ids, 20*time.Second)
+	_, _, err = a.waitStored(ctx, ids, 20*time.Second)
 	if err != nil {
 		return err
 	}
-	r.Lost += len(ids) - n
+	if err := r.lose(c, a, ids); err != nil {
+		return err
+	}
 	time.Sleep(time.Second)
 	after, err := a.cpu()
 	if err != nil {
@@ -307,11 +319,13 @@ func measure(ctx context.Context, c *crowd, a *app, r *result) error {
 	if err := a.start(); err != nil {
 		return err
 	}
-	n, at, err := a.waitStored(ctx, ids, 20*time.Second)
+	_, at, err := a.waitStored(ctx, ids, 20*time.Second)
 	if err != nil {
 		return err
 	}
-	r.Lost += len(ids) - n
+	if err := r.lose(c, a, ids); err != nil {
+		return err
+	}
 	r.set("catchup", ms(at.Sub(a.started)))
 	used, err := a.cpu()
 	if err != nil {

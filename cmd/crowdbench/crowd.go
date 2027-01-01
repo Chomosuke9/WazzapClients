@@ -51,9 +51,10 @@ type crowd struct {
 	// reads gets a word for each read receipt the app sends.
 	reads chan struct{}
 
-	sent sync.Map // message ID to the time.Time it was sent, until its receipt
-	mu   sync.Mutex
-	took []time.Duration // from a private message's sending to its receipt
+	about sync.Map // message ID to what it was, for those that get lost
+	sent  sync.Map // message ID to the time.Time it was sent, until its receipt
+	mu    sync.Mutex
+	took  []time.Duration // from a private message's sending to its receipt
 }
 
 type person struct {
@@ -411,6 +412,7 @@ func (c *crowd) say(phone string, group types.JID, n int, rate float64) ([]strin
 				if !toGroup {
 					c.sent.Store(id, time.Now())
 				}
+				c.about.Store(id, fmt.Sprintf("%s to %s, sent %s, %.60q", p.phone, to, time.Now().Format("15:04:05.000"), msg.String()))
 				_, err := p.cli.SendMessage(c.ctx, to, msg, whatsmeow.SendRequestExtra{ID: id})
 				mu.Lock()
 				if err != nil {

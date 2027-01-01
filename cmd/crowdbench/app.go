@@ -255,33 +255,67 @@ func (a *app) online(ctx context.Context, within time.Duration) error {
 	}
 }
 
-// stored counts which of ids are in the app's database.
-func (a *app) stored(ids []string) (int, error) {
+// stored gives the kind of each message the app's database has.
+func (a *app) stored() (map[string]model.Kind, error) {
 	db, err := sql.Open("sqlite", "file:"+filepath.Join(a.dir, "wazzap.db")+"?mode=ro&_pragma=busy_timeout(5000)")
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	defer db.Close()
-	rows, err := db.Query(`SELECT id FROM wz_messages WHERE from_me = 0 AND kind NOT IN (?, ?)`, model.KindWaiting, model.KindSystem)
+	rows, err := db.Query(`SELECT id, kind FROM wz_messages WHERE from_me = 0`)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	defer rows.Close()
-	have := map[string]bool{}
+	have := map[string]model.Kind{}
 	for rows.Next() {
 		var id string
-		if err := rows.Scan(&id); err != nil {
-			return 0, err
+		var kind model.Kind
+		if err := rows.Scan(&id, &kind); err != nil {
+			return nil, err
 		}
-		have[id] = true
+		have[id] = kind
 	}
-	n := 0
+	return have, rows.Err()
+}
+
+// missing are those of ids the app doesn't have, or can't read.
+func (a *app) missing(ids []string) ([]string, map[string]model.Kind, error) {
+	have, err := a.stored()
+	if err != nil {
+		return nil, nil, err
+	}
+	var gone []string
 	for _, id := range ids {
-		if have[id] {
-			n++
+		if k, ok := have[id]; !ok || k == model.KindWaiting || k == model.KindSystem {
+			gone = append(gone, id)
 		}
 	}
-	return n, rows.Err()
+	return gone, have, nil
+}
+
+// lost counts those of ids the app doesn't have, after waiting for them,
+// and says what they were and what the app's log has about them.
+func (a *app) lost(c *crowd, ids []string) (int, error) {
+	gone, have, err := a.missing(ids)
+	if err != nil || len(gone) == 0 {
+		return 0, err
+	}
+	text, _ := os.ReadFile(filepath.Join(a.dir, "wazzap.log"))
+	for _, id := range gone {
+		what, _ := c.about.Load(id)
+		state := "not there"
+		if k, ok := have[id]; ok {
+			state = fmt.Sprintf("there as kind %d", k)
+		}
+		log.Printf("lost %s (%s): %v", id, state, what)
+		for l := range strings.Lines(string(text)) {
+			if strings.Contains(l, id) {
+				log.Printf("\tthe app's log: %.300s", strings.TrimSpace(l))
+			}
+		}
+	}
+	return len(gone), nil
 }
 
 // waitStored returns when the app has all of ids, or how many it has once
@@ -289,10 +323,11 @@ func (a *app) stored(ids []string) (int, error) {
 func (a *app) waitStored(ctx context.Context, ids []string, quiet time.Duration) (int, time.Time, error) {
 	last, since := -1, time.Now()
 	for {
-		n, err := a.stored(ids)
+		gone, _, err := a.missing(ids)
 		if err != nil {
 			return 0, time.Time{}, err
 		}
+		n := len(ids) - len(gone)
 		if n != last {
 			last, since = n, time.Now()
 		}
