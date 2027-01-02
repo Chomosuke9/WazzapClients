@@ -5,7 +5,7 @@ code. It answers from your own account, on this computer, while the app runs (wi
 closed too). Find it in **Settings > Extra features > Bot builder**. Nothing runs until **Run
 bots** is on; saving your first bot turns it on.
 
-With an account that is [linked on another computer](../README.md#use-it-from-another-computer), such
+With an account that is [linked on another computer](remote.md#use-it-from-another-computer), such
 as a headless server, the Bot builder makes and changes the bots of that computer, which is where they
 run, their code included. See [Bots on another computer](#bots-on-another-computer).
 

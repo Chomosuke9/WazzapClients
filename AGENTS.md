@@ -1756,7 +1756,7 @@ WA_API_PASSWORD=... xvfb-run -s "-screen 0 1200x780x24" go run ./cmd/crowdbench 
 # On a private server, for tests: a folder with its server.json (internal/wa/server.go):
 go run ./cmd/wazzap -headless -data <folder> -phone 628123456789
 go run ./cmd/screenshot        # render preview PNGs into ./docs/
-# Every screenshot in README.md (the list is readmeShots in cmd/screenshot/readme.go):
+# Every screenshot in docs/screenshots, the README's too (the list is readmeShots in cmd/screenshot/readme.go):
 go run ./cmd/screenshot -readme -w 1600 -h 1000 -scale 1 -out docs/screenshots
 go run ./cmd/memprobe -demo    # memory benchmark (Windows); -data <copy of the data dir>
 # Scroll the chat list for 1200 frames and print frame times, CPU, GCs, the frame

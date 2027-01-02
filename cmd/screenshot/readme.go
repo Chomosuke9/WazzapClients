@@ -18,7 +18,7 @@ import (
 // demoQR is a made-up pairing payload of realistic length.
 const demoQR = "2@Qm9ndXNQYWlyaW5nUmVmZXJlbmNlRm9yU2NyZWVuc2hvdHNPbmx5X19fX19fX19fX19f,ZmFrZU5vaXNlS2V5X19fX19fX19fX19fX19fX19fXw==,ZmFrZUlkZW50aXR5S2V5X19fX19fX19fX19fX19fXw==,ZmFrZUFkdlNlY3JldF9fX19fX19fX19fX19fX19fXw==,1"
 
-// readmeShot is one of the README's screenshots, rendered from the demo
+// readmeShot is one of the docs' screenshots, rendered from the demo
 // backend with the chat open and then the scene set up.
 type readmeShot struct {
 	name string // the file in docs/screenshots
@@ -33,8 +33,8 @@ type readmeShot struct {
 	scheme string
 }
 
-// readmeShots are every picture in README.md but the hero (heroShot). Add
-// a shot here when the README shows a new one.
+// readmeShots are every picture in docs/screenshots but the README's, the
+// hero (heroShot). Add a shot here when the docs show a new one.
 var readmeShots = []readmeShot{
 	{name: "login.png", scene: "login"},
 	{name: "group-info.png", dark: true, chat: "work", scene: "info"},

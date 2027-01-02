@@ -56,6 +56,7 @@ var docs = []*doc{
 	{ID: "docs-flows", Title: "Flows as files", src: "docs/flows.md"},
 	{ID: "docs-check", Title: "Check a flow", src: "website/check.html"},
 	{ID: "docs-interactive", Title: "Interactive messages", src: "docs/interactive-builder.md", drop: []string{"Layers", "Screenshots"}},
+	{ID: "docs-remote", Title: "Remote access", src: "docs/remote.md"},
 }
 
 func main() {
