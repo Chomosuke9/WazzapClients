@@ -101,7 +101,7 @@ func main() {
 	if err := os.CopyFS("public/img", os.DirFS("img")); err != nil {
 		log.Fatal(err)
 	}
-	for _, name := range []string{"style.css", "calc.js", "slash.js", "interactive.js", "chat.js", "builder.js", "flow.js", "flowview.js", "site.js"} {
+	for _, name := range []string{"style.css", "calc.js", "slash.js", "interactive.js", "chat.js", "builder.js", "flow.js", "flowview.js", "site.js", "motion.js"} {
 		b, err := os.ReadFile(name)
 		if err == nil {
 			err = os.WriteFile(filepath.Join("public", name), b, 0o644)

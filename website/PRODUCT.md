@@ -44,6 +44,11 @@ the README say it once, briefly, and spend their space and pictures on what What
 
 ## Operating Context
 
+- `motion.js` moves what's there as it comes into sight, once, on the landing page only (the owner's wish, January 2027: the
+  page as it was, with the motion of a video told by the clock). Each thing moves as what it stands for: the window drops in,
+  the memory is drawn from left to right and its numbers roll up, the flow is put together, messages pop up, Ctrl, Shift and P
+  go down and cover the chats, a message turns over into its translation, and the header takes the color under it. At rest it
+  all looks as it does without the script, which is how it stays for who asked for less motion.
 - There are two pages: `page.html` (made into `index.html`), with one benchmark, the main account next to WhatsApp Web (the
   owner's wish, January 2027), and `benchmarks.html` with all of them and how they were measured.
 - The site is static. `go run .` in this folder builds `public/` from `page.html`, `benchmarks.html`,

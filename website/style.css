@@ -4,7 +4,8 @@
 :root{color-scheme:light dark;
   --page:light-dark(#fff,#161717);--chat:light-dark(#f5f1eb,#1d1f1f);--line:light-dark(#dedad5,#343636);
   --ink:light-dark(#0a0a0a,#fafafa);--soft:light-dark(#5c5c5c,#adadad);--acc:light-dark(#1b8755,#21c063);
-  --mine:light-dark(#d9fdd3,#144d37)}
+  --mine:light-dark(#d9fdd3,#144d37);
+  --spring:linear(0,.36 9%,.86 21%,1.07 33%,1.045 45%,.988 62%,1.003 80%,1)}
 [data-pal]{--mine:color-mix(in srgb,var(--mix) 72%,var(--acc))}
 [data-pal=catppuccin]{--page:light-dark(#eff1f5,#181825);--chat:light-dark(#dce0e8,#1e1e2e);--mix:light-dark(#eff1f5,#1e1e2e);--line:light-dark(#bcc0cc,#45475a);--ink:light-dark(#4c4f69,#cdd6f4);--soft:light-dark(#5f6278,#a6adc8);--acc:light-dark(#8839ef,#cba6f7)}
 [data-pal=tokyonight]{--page:light-dark(#e1e2e7,#16161e);--chat:light-dark(#d0d5e3,#1a1b26);--mix:light-dark(#e1e2e7,#1a1b26);--line:light-dark(#a8aecb,#3b4261);--ink:light-dark(#2f4f9e,#c0caf5);--soft:light-dark(#495789,#a9b1d6);--acc:light-dark(#2e7de9,#7aa2f7);--mine:light-dark(color-mix(in srgb,var(--mix) 78%,var(--acc)),color-mix(in srgb,var(--mix) 72%,var(--acc)))}
@@ -40,6 +41,10 @@ pre code{font-size:0.875rem;overflow-wrap:normal}
 .scroll{overflow-x:auto}
 
 .top{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:20px;min-height:64px;background:var(--mine);transition:background-color .25s}
+/* What's under it gives it its color (motion.js). */
+.top[data-on=chat]{background:var(--chat)}
+.top[data-on=page]{background:var(--page)}
+.top[data-on=night]{color-scheme:dark;--page:#161717;--ink:#fafafa;background:var(--page);color:var(--ink)}
 .top a{text-decoration:none}
 .brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:1.125rem;margin-right:auto}
 .top nav{display:flex;align-items:center;gap:4px}
@@ -179,6 +184,7 @@ figcaption p{color:var(--soft);font-size:1rem;margin-top:4px}
 .peek{position:relative}
 .peek img+img{position:absolute;inset:0;opacity:0;transition:opacity .12s}
 .peek.on img+img{opacity:1}
+.words kbd{--under:color-mix(in srgb,var(--ink) 34%,var(--page));display:inline-block;padding:.1em .5em;border-radius:.32em;background:var(--page);color:var(--ink);font:640 .84em/1.35 "Roboto Flex",sans-serif;box-shadow:0 .16em 0 var(--under),0 0 0 1px var(--line)}
 .cmds{list-style:none;margin:22px 0;padding:0}
 .cmds li{padding:10px 0;border-top:1px solid var(--line);display:grid;grid-template-columns:6.2em minmax(0,1fr);gap:12px;font-size:1rem}
 .cmds code{font-weight:500;font-size:0.9375rem}
@@ -204,6 +210,8 @@ svg[hidden],:is(.demo,.ix)[hidden],:is(.demo,.ix) [hidden]{display:none}
 .talk{flex:1 0 76px;height:0;overflow-y:auto;overscroll-behavior:contain;display:flex;flex-direction:column;gap:6px;padding:14px 16px;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
 .talk:focus-visible{outline-offset:-3px}
 .talk>*{flex:none;animation:say .22s cubic-bezier(.16,1,.3,1)}
+.talk>:is(.bub,.only){animation:pop .5s var(--spring);transform-origin:0 100%}
+.talk>.mine{transform-origin:100% 100%}
 .talk>:first-child{margin-top:auto}
 @keyframes say{from{opacity:0;transform:translateY(8px)}}
 .bub,.only{position:relative;align-self:flex-start;max-width:min(84%,440px);padding:6px 10px 7px;border-radius:8px 8px 8px 0;background:var(--in);overflow-wrap:anywhere}
@@ -649,6 +657,23 @@ summary{padding:8px 0;font-size:0.9375rem;color:var(--soft);cursor:pointer}
 footer{display:flex;flex-wrap:wrap;gap:20px 48px;justify-content:space-between;padding-block:36px 48px;font-size:0.9375rem;color:var(--soft)}
 footer p{margin:0;max-width:62ch}
 footer nav{display:flex;flex-wrap:wrap;gap:8px 20px;align-content:start}
+
+/* What moves by itself. The window drops in and the palettes pop up as the
+   page opens, and motion.js has the rest. */
+.win{animation:fall .9s cubic-bezier(.22,1.15,.36,1) .15s backwards}
+#pals label{animation:pop .62s var(--spring) calc(.75s + var(--i,0)*70ms) backwards}
+@keyframes fall{from{translate:0 -100vh;rotate:-7deg}}
+@keyframes pop{from{opacity:0;scale:.55;translate:0 .7em}30%{opacity:1}}
+.dg{display:inline-block;position:relative;overflow:clip}
+.dg>:first-child{visibility:hidden}
+.dg>:last-child{position:absolute;inset:0 auto auto 0}
+.dg>:last-child>span{display:block}
+figure{position:relative}
+/* A link to one puts it right under the header, which has its color by then. */
+#showcase>section{scroll-margin-top:-20px}
+.turns{position:absolute;inset:0 0 auto;width:100%;height:clamp(220px,23vw,290px);border:1px solid transparent;border-radius:10px;overflow:hidden;font-family:"Roboto Flex",Roboto,sans-serif}
+.turns g{transform-origin:0 111px}
+[data-hide] .turns{display:none}
 
 /* Privacy mode, on the page itself: each line of text is a bar, until pointed at. */
 /* In the builder only the message is covered, not the form. */

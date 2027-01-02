@@ -39,8 +39,8 @@
   let saved = 'default'
   try { saved = localStorage.getItem('palette') || saved } catch {}
   if (!palettes.some(([id]) => id === saved)) saved = 'default'
-  $('pals').insertAdjacentHTML('beforeend', palettes.map(([id, name, acc, chat]) =>
-    `<label><input type="radio" name="pal" id="pal-${id}" value="${id}"${id === saved ? ' checked' : ''}>` +
+  $('pals').insertAdjacentHTML('beforeend', palettes.map(([id, name, acc, chat], i) =>
+    `<label style="--i:${i}"><input type="radio" name="pal" id="pal-${id}" value="${id}"${id === saved ? ' checked' : ''}>` +
     `<i style="background:linear-gradient(115deg,${acc} 50%,${chat} 50%)"></i>${name}</label>`).join(''))
   $('pals').addEventListener('change', (e) => wear(e.target.value))
   if (saved !== 'default' || root.dataset.theme) wear(saved)
