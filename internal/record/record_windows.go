@@ -6,7 +6,7 @@ package record
 // which converts whatever the default microphone records to the format
 // asked for. It is called through syscall, without cgo.
 //
-// Four buffers of 100 ms go to the driver at a time. It fills them in
+// Four buffers of a chunk (100 ms for a voice message) go to the driver at a time. It fills them in
 // order, sets WHDR_DONE and signals an event; the capture goroutine hands
 // each full one to the sink and gives it back. The buffers and their
 // headers are Go memory, pinned while the driver holds them.
@@ -84,7 +84,7 @@ type mic struct {
 	ended atomic.Bool
 }
 
-func openMic(rate int, sink func([]byte), fail func(error)) (source, error) {
+func openMic(rate, chunkMs int, device string, sink func([]byte), fail func(error)) (source, error) {
 	ev, err := windows.CreateEvent(nil, 0, 0, nil)
 	if err != nil {
 		return nil, err
@@ -98,7 +98,7 @@ func openMic(rate int, sink func([]byte), fail func(error)) (source, error) {
 		windows.CloseHandle(ev)
 		return nil, mmError("open the microphone", r)
 	}
-	size := rate / 10 * 2 // 100 ms
+	size := rate * chunkMs / 1000 * 2
 	for i := range m.hdrs {
 		m.bufs[i] = make([]byte, size)
 		m.hdrs[i] = &waveHdr{data: uintptr(unsafe.Pointer(&m.bufs[i][0])), bufferLength: uint32(size)}

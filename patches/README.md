@@ -6,8 +6,9 @@ pictures. `gio.patch` patches Gio (`gioui.org`) so it lets go of pictures it
 drew and keeps work between the frames of a scrolling list. `hypermeow.patch` patches hypermeow (`github.com/polymorfa/hypermeow`)
 so it decrypts status updates, can send to some of status@broadcast, can take scheduled messages back,
 sends stickers with a sound as stickers, chat themes as chat themes and Zaps as Zaps, adds options to polls, sets attributes of your own on a message's stanza,
-can send a group message to some of its members (a group history bundle), reads a group's Send message history setting, reads a user's default disappearing-messages timer (`disappearing_patch.go`), and asks for missed messages in batches. `go.mod` replaces the modules with
-`third_party/typesetting`, `third_party/gio` and `third_party/hypermeow`,
+can send a group message to some of its members (a group history bundle), reads a group's Send message history setting, reads a user's default disappearing-messages timer (`disappearing_patch.go`), and asks for missed messages in batches. `meowcaller.patch` patches meowcaller
+(`github.com/purpshell/meowcaller`, calls) so a group call's offer is one WhatsApp takes. `go.mod` replaces the modules with
+`third_party/typesetting`, `third_party/gio`, `third_party/hypermeow` and `third_party/meowcaller`,
 which `apply.sh` builds from the Go module cache and are not checked in:
 
 ```sh
@@ -290,3 +291,15 @@ cd "$(mktemp -d)" && cp -R "$(go env GOMODCACHE)/github.com/go-text/typesetting@
 
 Gio's patch moves the same way: `gioui.org@<version>` into `third_party/gio`
 and `patches/gio.patch`.
+
+What `meowcaller.patch` does (marked `WazzapClients patch`):
+
+- `signaling/stanza.go`, `signaling/group.go`, `engine_group_api.go`: the
+  offer that starts a group call carries the capability blob WhatsApp Web
+  sends there (`0105f709e0bb53`, from meowcaller's own capture; `…fa53` with
+  video, which no capture shows). With meowcaller's `…bb13` the server
+  refused the offer with error 427 on the caller's own entry, and nobody was
+  rung. One-to-one calls keep `…13`, which works.
+- `engine.go`: a refused group offer (an error `<ack>` from `<call-id>@call`,
+  without an `<error>` child) ends the call. It was dropped, and the call
+  went on "calling" until hung up.

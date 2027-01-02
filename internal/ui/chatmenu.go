@@ -101,11 +101,6 @@ func (u *UI) confirmBlock(id, name string) {
 		dialogButton{label: "Block", primary: true, danger: true, run: func() { u.backend.SetBlocked(id, true) }})
 }
 
-// callsUnsupported answers the call buttons.
-func (u *UI) callsUnsupported() {
-	u.toast("Calls aren't supported in this app yet. Call from your phone.")
-}
-
 // inform shows a notice with a single OK.
 func (u *UI) inform(title, body string) {
 	u.dialog = dialogState{kind: dialogConfirm, title: title, body: body,

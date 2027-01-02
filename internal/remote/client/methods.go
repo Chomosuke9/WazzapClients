@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"errors"
+	"image"
 	"os"
 	"slices"
 	"strings"
@@ -832,3 +833,29 @@ func (b *Backend) ScriptCall(ctx context.Context, name string, args []any) (any,
 	res, err := wire.UnmarshalAny(out)
 	return res, errors.Join(failed, err)
 }
+
+// Calls. Their sound and pictures are of the computer the account is on, so
+// none is made or answered from here: its CallEvents don't come either.
+
+// StartCall implements model.CallBackend.
+func (b *Backend) StartCall(string, bool) {
+	b.notice("Calls can't be made from here with an account that's on another computer. Call from that computer, or your phone.")
+}
+
+// AnswerCall implements model.CallBackend.
+func (b *Backend) AnswerCall() {}
+
+// EndCall implements model.CallBackend.
+func (b *Backend) EndCall() {}
+
+// SetCallMuted implements model.CallBackend.
+func (b *Backend) SetCallMuted(bool) {}
+
+// SetCallCamera implements model.CallBackend.
+func (b *Backend) SetCallCamera(bool) {}
+
+// SetCallCameraSource implements model.CallBackend.
+func (b *Backend) SetCallCameraSource(name string) { b.SetPref(model.PrefCamera, name) }
+
+// CallFrame implements model.CallBackend.
+func (b *Backend) CallFrame(string) (*image.RGBA, uint64) { return nil, 0 }

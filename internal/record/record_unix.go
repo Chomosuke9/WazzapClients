@@ -21,12 +21,15 @@ type mic struct {
 	done     chan struct{}
 }
 
-func openMic(rate int, sink func([]byte), fail func(error)) (source, error) {
+func openMic(rate, chunkMs int, device string, sink func([]byte), fail func(error)) (source, error) {
 	r := strconv.Itoa(rate)
 	var cmd *exec.Cmd
 	switch {
 	case has("parec"):
-		cmd = exec.Command("parec", "--raw", "--format=s16le", "--rate="+r, "--channels=1", "--latency-msec=100")
+		cmd = exec.Command("parec", "--raw", "--format=s16le", "--rate="+r, "--channels=1", "--latency-msec="+strconv.Itoa(chunkMs))
+		if device != "" {
+			cmd.Args = append(cmd.Args, "--device="+device)
+		}
 	case has("arecord"):
 		cmd = exec.Command("arecord", "-q", "-t", "raw", "-f", "S16_LE", "-r", r, "-c", "1")
 	default:
@@ -42,7 +45,7 @@ func openMic(rate int, sink func([]byte), fail func(error)) (source, error) {
 	m := &mic{cmd: cmd, done: make(chan struct{})}
 	go func() {
 		defer close(m.done)
-		buf := make([]byte, rate/10*2) // 100 ms
+		buf := make([]byte, rate*chunkMs/1000*2)
 		for {
 			n, err := io.ReadFull(out, buf)
 			if n > 0 {

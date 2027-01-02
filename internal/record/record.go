@@ -32,6 +32,9 @@ const Rate = 16000
 // levelSamples is how many samples one loudness level covers (50 ms).
 const levelSamples = Rate / 20
 
+// chunkMs is how much sound the capture hands over at a time.
+const chunkMs = 100
+
 // WaveformLen is how many loudness samples a voice message carries, as
 // WhatsApp sends them.
 const WaveformLen = 64
@@ -54,6 +57,23 @@ var Demo bool
 // it hands no more.
 type source interface {
 	stop()
+}
+
+// Capture streams the microphone, as little-endian 16-bit mono samples at
+// rate, to sink (called from a goroutine of its own) in chunks of about
+// chunkMs milliseconds until stop, which waits for the last one. device
+// names the source to record ("" is the default one; only PulseAudio and
+// PipeWire take a name). fail is called when the microphone goes away.
+// Calls use it; voice messages record through Start.
+func Capture(rate, chunkMs int, device string, sink func([]byte), fail func(error)) (stop func(), err error) {
+	if !supported {
+		return nil, ErrUnsupported
+	}
+	src, err := openMic(rate, chunkMs, device, sink, fail)
+	if err != nil {
+		return nil, err
+	}
+	return src.stop, nil
 }
 
 // Check reports why recording can't work here, or nil.
@@ -150,7 +170,7 @@ func (s *Session) Resume() error {
 	if Demo {
 		src = startDemo(s.write)
 	} else {
-		src, err = openMic(Rate, s.write, s.fail)
+		src, err = openMic(Rate, chunkMs, "", s.write, s.fail)
 	}
 	if err != nil {
 		return err

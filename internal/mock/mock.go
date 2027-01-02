@@ -65,6 +65,7 @@ type Backend struct {
 	reactors map[string][]model.Reactor
 	// stickerReacts counts the sticker reactions given, for their IDs.
 	stickerReacts int
+	calls         callState // see calls.go
 	extras
 	// transcripts are voice messages' transcripts, by chat and message ID;
 	// transcriptMu guards them.

@@ -291,3 +291,15 @@ func newTheme() *material.Theme {
 	th.TextSize = 14
 	return th
 }
+
+// callPal is the call window's colors, the same in either theme, sampled
+// from WhatsApp's web calling window.
+var callPal = struct {
+	Bg, Tile, Pill, Badge color.NRGBA // the window, a tile, a button, a tile's badge
+	End, Speaking         color.NRGBA // hang up; the border of a ringing person's tile
+	Text, Sub             color.NRGBA
+}{
+	Bg: rgb(0x0a1011), Tile: rgb(0x232525), Pill: rgb(0x212527), Badge: rgb(0x0b0d0d),
+	End: rgb(0xfe002c), Speaking: rgb(0x9fa4aa),
+	Text: rgb(0xffffff), Sub: rgb(0xa2a2a2),
+}

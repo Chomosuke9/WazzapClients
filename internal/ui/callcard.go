@@ -14,8 +14,8 @@ import (
 // A call (model.Message.Call) is a card in its caller's bubble, as on
 // WhatsApp's phones: its icon in a circle, red when it rang unanswered,
 // what came of it ("Silenced voice call") and a line under it ("While in
-// "Do Not Disturb"", "15 secs · 1 joined"), the time in the corner. The
-// app makes no calls, so clicking it does nothing.
+// "Do Not Disturb"", "15 secs · 1 joined"), the time in the
+// corner. Clicking it does nothing; the calls themselves are in call.go.
 
 // callIcon is a call's icon: a phone or a camera, with an arrow in (↙) for
 // a call to you and out (↗) for yours.

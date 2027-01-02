@@ -19,6 +19,8 @@ WazzapClients is a lightweight, native WhatsApp desktop client written in Go.
   `go.mau.fi/whatsmeow`.
 - **Goal:** look and feel as close to the official WhatsApp Desktop app as possible, while
   using a small fraction of its memory (no WebView, no Electron).
+- **Calls:** [`github.com/purpshell/meowcaller`](https://github.com/purpshell/meowcaller),
+  patched too (`patches/meowcaller.patch`, into `third_party/meowcaller`).
 
 ## Rule #1: read the docs before you write code
 
@@ -461,6 +463,45 @@ Gotchas already found in the pinned version (v0.10.x):
   before a 10-digit timestamp). The name and the group a tap opens both come from the
   JID, so tapping a made-up one says you aren't in that group; no spelling of the
   group's own JID gets a second name.
+- Calls go through [`github.com/purpshell/meowcaller`](https://github.com/purpshell/meowcaller)
+  (`internal/wa/livecall.go`; `calls.go` beside it makes the cards in the chats): pure Go, WhatsApp's call signaling and media (its MLow
+  codec) on the hypermeow client. It reaches into the client's `nodeHandlers` by
+  reflection for `<call>` and `<ack>`, so `setupCalls` runs before the client connects
+  and `TestCallsInstall` fails if a hypermeow bump breaks that. It carries 16 kHz mono
+  frames of 60 ms and H.264 access units (Annex B) and has no devices or codecs for
+  pictures: `internal/callio` has them. Its callbacks come from its own goroutines;
+  call back into it from another (`videoState`). One call at a time; a background
+  account lets the phone ring. Calling a group calls all its members
+  (`GroupCallByIDWithOptions`, experimental in meowcaller; 2 to 31 others): the roster
+  comes through `OnGroupState`, and every video frame with its sender
+  (`OnParticipantVideoFrame`, which fires beside the one `ReceiveVideo` sink, so the
+  sink stands back once a sender came), each sender getting a decoder. Nothing says
+  when a group member's camera goes off, so a video without frames for 4 s is taken
+  down (`watch`). WhatsApp refused meowcaller's group offer with error 427 on the
+  caller's own entry until it carried the capability blob WhatsApp Web sends there
+  (`patches/meowcaller.patch`; an `<ack class="call" error=…>` in `wazzap.log` under
+  `-debug` shows a refusal). The camera is any the system lists (`callio.Cameras`:
+  Video4Linux's, DirectShow's on Windows), chosen on Settings > Video & voice or by
+  the arrow of the call's camera button (`model.PrefCamera`,
+  `SetCallCameraSource`): OBS's virtual camera is one, where there is one (on Linux
+  it needs the v4l2loopback module). The last source, `callio.StreamSource`, needs
+  nothing: the camera's ffmpeg listens as an RTMP server on this computer
+  (`callio.StreamURL`) for OBS, or anything, to stream to. The sound's echo cancellation and noise suppression are the sound
+  server's (`callio.OpenEffects`: module-echo-cancel, loaded for the call), none on
+  Windows yet. This first version was made to work, not
+  to be cheap: each video direction, and your own preview (your camera's H.264 decoded
+  again), is an ffmpeg process, and every picture is a new `image.RGBA`.
+- A call's stanzas don't say that this computer took part in it, so `onCall` would store
+  one answered here as missed: a call started, answered or declined here is taken out of
+  `b.calls` and stored by `callSession.record` as it ends. `model.LiveCall` is the call
+  going on, `model.Call` its card.
+- Calls stay on the computer the account is on: `CallEvent` doesn't go over the wire, and
+  `remote/client`'s `StartCall` only says so.
+- ffmpeg decoding H.264 from a pipe stays 16 frames behind with `-fflags nobuffer`
+  (it never learns there's no reordering). `-flags low_delay -threads 1 -probesize 32`
+  hands each picture out a frame later (`callio.NewDecoder`). The camera's ffmpeg
+  can't be asked for a keyframe, so it makes one a second, and x264's `aud=1` marks
+  where each access unit ends (`splitUnits`).
 - hypermeow doesn't parse a group's `<general_chat/>` (a community's General chat).
   `markGeneralChats` (`internal/wa/communities.go`) asks for the joined groups again
   through `DangerousInternals().SendGroupIQ` on connect and reads it from the raw nodes.
@@ -1283,7 +1324,13 @@ internal/ui/       Gio UI: login/QR, nav rail, pages (chats, status, channels, c
                    the accounts that run in the background (connected, or checked every
                    few minutes) in background.go, and the account switcher, its background
                    mode menu and the accounts' settings pages (Settings > Account) in
-                   accounts.go
+                   accounts.go; voice and video calls, measured on WhatsApp's web calling
+                   window (the header's call button's card with Voice and Video, the info
+                   panel's buttons, and the call over the window in colors of its own,
+                   `callPal`: a rounded tile a person with their video or picture and name,
+                   one person's filling it with your camera small in its corner, a group's
+                   in a grid with you last; and a bar with camera and microphone on the
+                   left, hang up on the right, Decline and Accept while it rings) in call.go
 internal/ui/icon/  Material Symbols from SVG path data (symbols.go is generated) and the
                    wallpaper doodles
 internal/ui/styledtext/  gio-x styledtext, vendored with a fix for bitmap emoji
@@ -1405,7 +1452,8 @@ internal/wa/       hypermeow backend: pairing, events, SQLite message store, nam
                    to polls in polladd.go; location requests in locrequest.go; statuses'
                    songs in statusmusic.go;
                    Zaps (instant photos and videos) in zaps.go; calls (the <call> stanzas
-                   and call log records, stored as callLogMesssages) in calls.go
+                   and call log records, stored as callLogMesssages) in calls.go;
+                   voice and video calls themselves (meowcaller, wired to internal/callio) in livecall.go
 internal/mock/     demo Backend with fake chats (used by -demo and cmd/screenshot); in
                    background.go, what tests of background accounts need (messages kept
                    for the next Start, counted starts and closes)
@@ -1435,6 +1483,9 @@ internal/transcribe/ turns voice messages into text with whisper.cpp, which down
 internal/translate/ translates messages on this computer: Firefox's models in Bergamot's WASM, run
                    by wazero (bergamot/), and fastText's language identification (detect.go). A
                    language downloads, once a translation of it is agreed to, into <data>/translations
+internal/callio/   a call's devices: the microphone (internal/record's capture) and speaker
+                   (pacat or aplay; winmm's waveOut on Windows) as 16 kHz frames, the camera
+                   as H.264 and H.264 back into pictures, both through the system's ffmpeg
 internal/klipy/    searches KLIPY's GIFs (trending, search, the share count) and downloads
                    their media, for the picker's GIF tab
 internal/linkpreview/ reads a page's Open Graph tags (or title) for the preview of a link you
@@ -1504,7 +1555,7 @@ website/           the website (https://chomosuke9.github.io/WazzapClients/), a 
                    on GitHub Pages on a push to main, with the latest releases' numbers from the branch "benchmarks" in
                    website/releases (gitignored; without them that page says so). website/PRODUCT.md says what it's for and
                    what its numbers come from; flow.js follows internal/bot's rules, so change both
-patches/           go-text, Gio and hypermeow patches and apply.sh, which builds third_party/
+patches/           go-text, Gio, hypermeow and meowcaller patches and apply.sh, which builds third_party/
                    (gitignored)
 ```
 
@@ -1797,6 +1848,8 @@ go run ./cmd/screenshot -compare info.png -crop 0,0,795,1597 -win 2560,1600 -rig
 # transcriptlang (a chat's language), transcriptinfo (its row in the chat's info), transcriptsettings;
 # translations: translated (messages translated, kept as they came and translating: -ochat work),
 # translate and translatepick (a chat's translation dialog, and its languages), translateinfo, translatesettings;
+# calls: call (a voice call you're in), callvideo, callring (a video call ringing), callmenu (the header's
+# call card: -at 1050,35), callcams (the camera button's menu: -at 70,660), each -ochat rina; callgroup (a group's video call: -ochat work);
 # a group's info being edited: groupname, groupdesc, groupphoto (its picture's menu); descmore (a long description cut with Read more); statusmore, statuscaption, statuswhole (a long text status and caption, and the caption shown whole); picview (the chat's picture, big); the list column listwide, listnarrow, listhidden; the send view: tray, sendedit, sendcrop, sendfilter, senddoc, sendslash (the command picker over the caption), with
 # WAZZAP_DEMO_PHOTO=<a photo> to edit) into <out>/overlay-<name>.png:
 go run ./cmd/screenshot -overlay msgmenu -at 700,300 -out /tmp/shots
@@ -1826,7 +1879,7 @@ go run ./cmd/screenshot -compare shot.webp -crop 0,0,2000,1250 -scale 1.22 \
 ## Committing
 
 - Stage files by name (`git add path/to/file.go`), never `git add -A` or `git add .`.
-- Never commit `third_party/` (the patched go-text and Gio that `patches/apply.sh`
+- Never commit `third_party/` (the patched go-text, Gio, hypermeow and meowcaller that `patches/apply.sh`
   generates, ~56k lines each) or `.idea/` (IDE settings). Both are gitignored; if either shows up as
   untracked, the `.gitignore` is missing or out of date, so sync with `origin/main`.
 - Check `git diff --cached --stat` before committing. A change of tens of thousands of

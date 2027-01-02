@@ -29,6 +29,7 @@ import (
 	"github.com/polymorfa/hypermeow/types"
 	"github.com/polymorfa/hypermeow/types/events"
 	waLog "github.com/polymorfa/hypermeow/util/log"
+	"github.com/purpshell/meowcaller"
 	"google.golang.org/protobuf/proto"
 	_ "modernc.org/sqlite" // pure-Go SQLite driver, registers "sqlite"
 
@@ -61,6 +62,11 @@ type Backend struct {
 	cliMu  sync.Mutex
 	cli    *whatsmeow.Client
 	calls  calls // the calls ringing (calls.go)
+	debug  bool  // -debug: protocol and call logs
+
+	callMu sync.Mutex
+	caller *meowcaller.Client // the client's calls (livecall.go)
+	live   *callSession       // the call there is, or nil
 	typing outgoingTyping
 
 	pairMu     sync.Mutex
@@ -212,6 +218,7 @@ func Open(dataDir string, debug bool) (*Backend, error) {
 		dataDir:     dataDir,
 		server:      srv,
 		log:         newLogger(logf, debug),
+		debug:       debug,
 		logf:        logf,
 		avatars:     newFetcher(),
 		downloads:   newFetcher(),
@@ -364,6 +371,7 @@ func (b *Backend) useDevice(device *store.Device) {
 	cli.AddEventHandler(b.handle)
 	cli.RawNodeHandler = b.rawNodes
 	cli.PatchMessageForDevice = b.forDevice
+	b.setupCalls(cli)
 	b.cliMu.Lock()
 	b.cli = cli
 	b.cliMu.Unlock()
@@ -597,6 +605,7 @@ func (b *Backend) Close() {
 	b.workMu.Lock()
 	b.closed = true
 	b.workMu.Unlock()
+	b.endCalls()
 	b.cancel()
 	if cli := b.client(); cli != nil {
 		cli.Disconnect()

@@ -34,3 +34,4 @@ build() {
 build github.com/go-text/typesetting typesetting typesetting.patch
 build gioui.org gio gio.patch
 build github.com/polymorfa/hypermeow hypermeow hypermeow.patch
+build github.com/purpshell/meowcaller meowcaller meowcaller.patch

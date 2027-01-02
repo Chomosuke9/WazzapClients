@@ -310,7 +310,6 @@ func (u *UI) layoutConvHeader(gtx C, c *model.Chat) D {
 				if cm != nil {
 					name = cm.Name
 				}
-				// WhatsApp Web's group header has no call button.
 				calls := func(C) D { return D{} }
 				gap := unit.Dp(12) // beside the divider
 				divider := func(gtx C) D {
@@ -333,11 +332,17 @@ func (u *UI) layoutConvHeader(gtx C, c *model.Chat) D {
 						)
 					}
 					if u.btn("conv:voice").Clicked(gtx) {
-						u.callsUnsupported()
+						u.startCall(c, false)
 					}
 				}
 				if c.IsGroup && cm == nil {
+					// WhatsApp Web's group header has no call button. It's here
+					// since nothing else calls a group; it opens the call card.
 					divider = func(C) D { return D{} }
+					if !c.Left {
+						gap = 4
+						calls = func(gtx C) D { return u.iconButton(gtx, &u.conv.video, icVideo, 40, 27, p.IconStrong) }
+					}
 				}
 				if isChannelID(c.ID) || c.Self || isBotChat(c) {
 					// Nobody calls a channel, themselves or an agent.

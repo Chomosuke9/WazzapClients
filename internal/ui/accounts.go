@@ -518,6 +518,7 @@ func (h *host) useBackend(b model.Backend, bg *bgAccount, seed *uiSeed) {
 	loadPerf(b)
 	running := bg != nil && bg.b != nil
 	h.conn, h.queue, h.later = model.ConnEvent{}, nil, nil
+	h.call = model.LiveCall{}
 	h.sync, h.catchUp, h.sending = model.SyncEvent{}, model.CatchUpEvent{}, map[string]bool{}
 	if running && bg.sending != nil {
 		h.sending = bg.sending

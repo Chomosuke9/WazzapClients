@@ -65,6 +65,12 @@ var (
 	icEdit          = icon.Edit
 	icCallLine      = icon.Call
 	icVideoLine     = icon.Videocam
+	icVideoOff      = icon.VideocamOff
+	icMicOff        = icon.MicOff
+	icCallEnd       = icon.CallEnd
+	icCallFill      = icon.CallFill
+	icVideoFill     = icon.VideocamFill
+	icMicFill       = icon.MicFill
 	icPersonAdd     = icon.PersonAdd
 	icPersonAddFill = icon.PersonAddFill
 	icPermMedia     = icon.PermMedia

@@ -2115,6 +2115,7 @@ func (AccountEvent) isEvent()        {}
 func (GroupEvent) isEvent()          {}
 func (InviteEvent) isEvent()         {}
 func (JoinedEvent) isEvent()         {}
+func (CallEvent) isEvent()           {}
 
 // StickerSet is a tab of the sticker picker.
 type StickerSet int
@@ -2235,6 +2236,7 @@ type Backend interface {
 	// "" when it can't be one: a phone number's ("...@s.whatsapp.net")
 	// may have its chat under another.
 	ChatID(id string) string
+	CallBackend
 	Start(notify func())
 	Poll() []Event
 	Chats() []*Chat

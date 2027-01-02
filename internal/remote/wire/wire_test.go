@@ -18,8 +18,9 @@ import (
 func TestEveryEvent(t *testing.T) {
 	files, _ := filepath.Glob("../../model/*.go")
 	re := regexp.MustCompile(`(?m)^func \((\w+)\) isEvent\(\)`)
-	// These have ways of their own; MessagesEvent is made by the client.
-	own := []string{"ChatsEvent", "ScriptEvent", "MessagesEvent", "PrefsEvent"}
+	// These have ways of their own; MessagesEvent is made by the client, and
+	// a call stays on the computer it's on.
+	own := []string{"CallEvent", "ChatsEvent", "ScriptEvent", "MessagesEvent", "PrefsEvent"}
 	n := 0
 	for _, f := range files {
 		src, err := os.ReadFile(f)

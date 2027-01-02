@@ -6,7 +6,7 @@ import "os/exec"
 
 const supported = false
 
-func openMic(rate int, sink func([]byte), fail func(error)) (source, error) {
+func openMic(rate, chunkMs int, device string, sink func([]byte), fail func(error)) (source, error) {
 	return nil, ErrUnsupported
 }
 

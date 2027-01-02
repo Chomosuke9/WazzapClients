@@ -384,6 +384,7 @@ type host struct {
 	conn     model.ConnEvent       // the latest state, for new windows
 	sync     model.SyncEvent       // the history sync's progress, while it goes on
 	catchUp  model.CatchUpEvent    // the missed messages' progress
+	call     model.LiveCall        // the call there is (its chat set), for new windows
 	openChat string                // chat to open in the next window
 	link     string                // a WhatsApp link to open once online
 	drafts   map[string]*chatDraft // the chats' drafts, kept across windows
@@ -516,6 +517,13 @@ func (h *host) poll(invalidate bool) {
 			online = e.State == model.StateOnline
 		case model.AccountEvent:
 			h.noteAccount(nil)
+		case model.CallEvent:
+			h.call = e.Call
+			if e.Call.State == model.CallEnded {
+				h.call = model.LiveCall{}
+			} else if h.win == nil && h.headless == nil && e.Call.State == model.CallRinging {
+				h.show() // only the window can answer it
+			}
 		case model.SyncEvent:
 			h.sync = e
 			if e.Done {
@@ -803,6 +811,9 @@ func (h *host) newUI() {
 	}
 	if h.catchUp.Done < h.catchUp.Total {
 		h.queue = append(h.queue, h.catchUp)
+	}
+	if h.call.ChatID != "" {
+		h.queue = append(h.queue, model.CallEvent{Call: h.call})
 	}
 	if h.notice != "" {
 		h.queue = append(h.queue, model.NoticeEvent{Text: h.notice})

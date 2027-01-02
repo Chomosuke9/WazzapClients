@@ -169,6 +169,7 @@ const (
 	ctxChannelAdd    // the Channels page's ⊕
 	ctxSend          // the composer's send button, right-clicked or held (scheduled.go)
 	ctxFlow          // the blocks to pick from in the flow editor, over it (flowcanvas.go)
+	ctxCallCamera    // a call's camera button's arrow: the cameras to choose from (call.go)
 )
 
 // ctxMenu is the open context menu: a chat's (right-click in the chat
@@ -553,6 +554,8 @@ func (u *UI) layoutCtxMenu(gtx C) {
 			}
 		case ctxStatusAdd:
 			items = u.statusAddItems()
+		case ctxCallCamera:
+			items = u.callCameraItems()
 		case ctxStatusMenu:
 			items = u.statusMenuItems()
 		case ctxStatusRow:

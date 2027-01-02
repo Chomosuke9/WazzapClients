@@ -643,8 +643,11 @@ func (u *UI) infoProfile(gtx C, c *model.Chat, info *model.ChatInfo) D {
 	if u.btn("info-action:search").Clicked(gtx) {
 		u.openChatSearch()
 	}
-	if u.btn("info-action:voice").Clicked(gtx) || u.btn("info-action:video").Clicked(gtx) {
-		u.callsUnsupported()
+	if u.btn("info-action:voice").Clicked(gtx) {
+		u.startCall(u.chatByID(c.ID), false)
+	}
+	if u.btn("info-action:video").Clicked(gtx) {
+		u.startCall(u.chatByID(c.ID), true)
 	}
 
 	photo := u.btn("info:photo")

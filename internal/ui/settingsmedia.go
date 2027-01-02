@@ -3,6 +3,7 @@ package ui
 import (
 	"slices"
 
+	"github.com/chomosuke9/wazzapclients/internal/callio"
 	"github.com/chomosuke9/wazzapclients/internal/desktop"
 	"github.com/chomosuke9/wazzapclients/internal/model"
 )
@@ -10,7 +11,7 @@ import (
 // Preferences of the Video & voice page (Backend.Pref keys): a device's
 // name, or "" for the system's default.
 const (
-	prefCamera     = "device_camera"
+	prefCamera     = model.PrefCamera
 	prefMicrophone = "device_microphone"
 	prefSpeaker    = "device_speaker"
 )
@@ -22,9 +23,8 @@ type mediaDevice struct {
 }
 
 var mediaDevices = []mediaDevice{
-	// Cameras would take starting Media Foundation to list, for calls this
-	// app doesn't make.
-	{"camera", "Camera", "camera", prefCamera, nil},
+	// Any camera the system has, OBS's virtual one among them.
+	{"camera", "Camera", "camera", prefCamera, callio.Cameras},
 	{"mic", "Microphone", "microphone", prefMicrophone, desktop.Microphones},
 	{"speaker", "Speakers", "speaker", prefSpeaker, desktop.Speakers},
 }
@@ -37,7 +37,8 @@ func deviceLabel(name string) string {
 }
 
 // mediaSettings is the Video & voice page: the camera, microphone and
-// speakers calls would use.
+// speakers of calls. Only the camera is chosen here so far: calls use the
+// system's default microphone and speakers.
 func (u *UI) mediaSettings() []settingsSection {
 	b := u.backend
 	link := func(d mediaDevice) settingRow {
@@ -47,7 +48,7 @@ func (u *UI) mediaSettings() []settingsSection {
 	return []settingsSection{
 		{title: "Video", rows: []settingRow{link(mediaDevices[0])}},
 		{title: "Voice", rows: []settingRow{link(mediaDevices[1]), link(mediaDevices[2])},
-			note: "Calls can't be made or answered in " + appName + " yet. These are the devices they'll use."},
+			note: "Calls use the system's default microphone and speakers for now."},
 	}
 }
 
@@ -71,7 +72,13 @@ func (u *UI) deviceChoices(sub string) []settingsSection {
 	sec := settingsSection{title: "Choose a " + d.noun}
 	for _, n := range names {
 		sec.rows = append(sec.rows, settingRow{key: sub + ":" + n, kind: setRadio, title: deviceLabel(n), on: n == cur,
-			run: func() { b.SetPref(d.pref, n) }})
+			run: func() {
+				if d.pref == prefCamera {
+					b.SetCallCameraSource(n) // a call that is on goes on with it
+					return
+				}
+				b.SetPref(d.pref, n)
+			}})
 	}
 	if len(names) == 1 {
 		sec.note = "Calls use the system's default " + d.noun + "."

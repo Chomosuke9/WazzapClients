@@ -256,7 +256,9 @@ type UI struct {
 	transcripts             transcripts   // voice messages' (transcripts.go)
 	translations            translations  // messages' (translations.go)
 	viewer                  mediaViewer
-	picView                 picView // a profile picture shown big (photoview.go)
+	picView                 picView    // a profile picture shown big (photoview.go)
+	call                    callView   // the voice or video call (call.go)
+	callPicker              callPicker // the header's call button's card
 	toastMsg                toastState
 	mouse                   image.Point // last pointer position, in content coordinates
 	mousePress              image.Point // primary press, for locating a clicked thumbnail
@@ -988,6 +990,8 @@ func (u *UI) layoutWindow(gtx C) D {
 	u.layoutGallery(gtx)
 	u.layoutViewer(gtx)
 	u.layoutPicView(gtx)
+	u.layoutCallPicker(gtx)
+	u.layoutCall(gtx)
 	if u.picker.shown() && (u.picker.mode == pickReaction || u.picker.mode == pickMedia || u.picker.mode == pickAudience || u.picker.mode == pickStatus || u.picker.mode == pickGroupReaction) {
 		u.layoutPicker(gtx, image.Point{}, gtx.Constraints.Max.X)
 	}
@@ -1332,7 +1336,11 @@ func (u *UI) update(gtx C) {
 		u.openConvMenu()
 	}
 	if u.conv.video.Clicked(gtx) {
-		u.callsUnsupported()
+		if c := u.selected; c != nil && !c.IsGroup {
+			u.startCall(c, true) // voice has a button of its own beside it
+		} else {
+			u.openCallPicker()
+		}
 	}
 	if u.conv.search.Clicked(gtx) {
 		if u.search.open {
@@ -1620,6 +1628,8 @@ func (u *UI) applyEvents() {
 			u.sched.ver++
 		case model.ChatThemeEvent:
 			u.themes, u.lookPal = nil, lookPal{}
+		case model.CallEvent:
+			u.callEvent(e.Call)
 		case model.PhoneEvent:
 			if !u.slashPhoneEvent(e) && !u.cardPhoneEvent(e) {
 				u.phoneEvent(e)
@@ -2998,6 +3008,30 @@ func (u *UI) ShowOverlay(name string, x, y int) {
 		default:
 			u.ctx = ctxMenu{kind: ctxInfoPhoto, chatID: u.selected.ID, at: u.mouse}
 		}
+	case "call", "callvideo", "callring", "callgroup", "callmenu", "callcams":
+		// Calls (call.go): a voice call you're in, a video call ringing, a
+		// group call (open a group), and the header's call card.
+		switch name {
+		case "callmenu":
+			u.openCallPicker()
+			u.callPicker.anim.snap(true)
+		case "callring":
+			u.callEvent(model.LiveCall{ID: "demo", ChatID: u.selected.ID, People: []model.CallPerson{{ID: u.selected.ID}},
+				Incoming: true, Video: true, State: model.CallRinging})
+		default:
+			// The demo's AnswerCall answers the call for the other side.
+			u.backend.StartCall(u.selected.ID, name != "call")
+			u.backend.AnswerCall()
+			u.applyEvents()
+			u.call.c.Since = u.now().Add(-83 * time.Second)
+			if name == "callcams" {
+				// The camera button's menu, with made-up cameras.
+				u.call.cams = []string{"Integrated Camera", "OBS Virtual Camera"}
+				u.ctx = ctxMenu{kind: ctxCallCamera, at: u.mouse}
+			}
+		}
+		u.applyEvents()
+		u.call.anim.snap(u.call.on)
 	case "picview":
 		// The open chat's picture, shown big.
 		kind := avatarPerson
